@@ -51,11 +51,10 @@ Recorded before autonomous overnight execution began (A1–A8):
 - **Action:** Filed securely via `locker env 1 .env JEV_API_KEY` (chmod 600, gitignored), logged in `~/.agents/key-ledger.md`, and cleared locker. Live Jev integration smoke tests in Phase 2 will be strictly bounded to a tiny payload (<$0.10 total spend) alongside comprehensive offline contract tests.
 
 ### Decision 0.5 — Live Comet Browser Inspection (`claude --chrome`)
-- **Context:** `claude --chrome --permission-mode auto` connected to the browser extension bridge (`"Browser 1"`), which requires creating a new tab group/window (`createIfEmpty: true`) and cannot inspect pre-existing tabs or Workona's sidebar/popup.
-- **Options Considered:**
-  1. **Stop without creating windows/tabs to guarantee zero impact on the owner's live Workona session while asleep**, relying instead on Workona v3.1.35's local `manifest.json`/`background.js` audit + 18 UI videos & keyframes (`03`) + 608-Space real export schema (`04`) **(Chosen)**.
-  2. Open a new window/tab to `workona.com/0/` — rejected because Workona's extension tracks new windows and could create an unsaved Space or mutate live Workona sync state.
-- **Decision:** Chose Option 1. A 6-step read-only checklist remains in `docs/research/04-comet-live-workona-audit.md` if you want to compare live Comet timing in the morning.
+- **Context:** After a strict zero-new-tab pass (`task-181`), the owner asked to inspect Chrome/Comet and authorized creating one dedicated tab. In `task-213`, `claude --chrome` opened `https://workona.com/0/` and `/0/settings/tabs`.
+- **What happened & options considered:** Workona's background extension forcibly claimed each `workona.com/0/*` tab out of the agent's tab group within ~1–2 seconds, dropping browser control. We stopped after two tries per the anti-loop rule (without touching any existing Spaces/tabs), rather than turning off Workona in a live profile or driving OS-level mouse automation while the owner sleeps.
+- **Findings captured before reclaim:** Warm shell + full Space list painted in <1s; Settings opens as a centered overlay modal over the sidebar (`Account`, `Chrome` › `Chrome extensions / Tab management / Tab suspension / Mobile apps`, `Apps`, `Spaces`, `Templates`); Tab Management toggles hide behind an `"Open a space to get started"` empty state outside an open Space (two UX traps Tabla explicitly avoids).
+- **Morning note:** Up to two orphaned `Workona` tabs (`/0/` and `/0/settings/tabs/`) may sit in the Comet window Workona pulled them into — safe to close by hand. Also installed `chrome-devtools` MCP locally for Phases 1–4 debugging (to be removed at wrap-up).
 
 ### Decision 0.6 — Security Boundary for `tabla.pragnyalabs.com`
 - **Context:** `*.pragnyalabs.com` already resolves to Hetzner.
