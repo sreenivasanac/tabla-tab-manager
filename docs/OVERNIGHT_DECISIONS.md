@@ -72,15 +72,33 @@ Recorded before autonomous overnight execution began (A1–A8):
 
 ---
 
-## 3. Harness Run 1 — Master Architecture & Design Doc (`design-doc`)
+## 3. Harness Run 1 — Master Architecture & Design Doc (`35d34f41dcdebf49a2242a18e025615a`)
 
-*(Pending execution — will populate with Run ID, `decidedForYou` options/rationales, plan path, `docs/ARCHITECTURE.md`, and API-price cost.)*
+- **Status:** Completed cleanly (`design-doc` preset; Plan v1 cross-checked by `claude-fable-5-2` + `gpt-6.3-astra`, addressing 34 blocking/major/minor review items).
+- **Artifacts:** `plan-v1.md` promoted and updated to [docs/ARCHITECTURE.md](ARCHITECTURE.md) (`v1.1`) and [PRODUCT.md](../PRODUCT.md).
+- **API-Price Equivalent Cost (`cost.md`):** **$9.04** (`claude-opus-5-5` explore/clarify `$1.02`, `gemini-4-neon-medium` plan/revisions `$1.63`, `claude-fable-5-2` plancheck `$3.95`, `gpt-6.3-astra` plancheck-b `$2.45`).
+- **Overnight Execution Miss:** Run 1 completed in ~18 minutes, but Runs 2–5 did not auto-start overnight because the execution turn omitted the `schedule` wakeup call (lesson permanently recorded in `~/.agents/memory/overnight-workflow-wakeup.md` and `AGENTS.md`).
+
+### Run 1 Autopilot Picks Reviewed & Finalized by Owner (2026-12-18 Morning)
+1. **UI Host Default:** Run 1 picked Side Panel → **Owner revised to Pinned Home Tab default** (Workona muscle memory) **+ modular opt-in Chrome Side Panel** sharing `<TablaApp />`.
+2. **Space Switch Engine:** Run 1 picked Close & Reopen → **Owner revised to Minimized Hidden Vault Window default** (instant zero-reload switches; backed by IDB-first persistence so closing the Vault in Dock loses zero data + works alongside native `tabs.discard`) **+ modular opt-in Close & Reopen** reusing the explicit-close path.
+3. **Ad-Hoc / Untitled Windows:** When switching from an unbound browser window, **open the target Space in a new window AND automatically track/persist/snapshot/sync the current ad-hoc window as an open Untitled Space** (`domain + N` fallback + 1-click Rename / AI name suggestion) so unnamed tabs are never lost.
+4. **New Tab Page:** Run 1 picked dual `build:newtab` build → **Owner dropped New Tab page for v1** to focus purely on Tab Management and AI-native features.
+5. **AI Availability:** Run 1 picked Mac-only AI → **Owner revised to Hybrid**: Mac Companion ($0 Apple Intelligence `FoundationModels` + local embeddings + `tabla-mcp`) **plus** standalone extension BYO LLM / TypeSafe Jev keys in Settings.
+6. **Share Link Privacy (`/s/<token>`):** Run 1 picked server-readable previews → **Owner revised to Zero-Knowledge E2E Share Links** (`/s/<token>#k=<key>`, encrypted client-side with AES-256-GCM; server stores ciphertext only; browser JS decrypts preview from `location.hash`).
+7. **Fonts & Density:** Run 1 picked modernized calm density with bundled **IBM Plex Sans + IBM Plex Mono** (SIL OFL) — baseline carried into Phase 1, where **2–3 fresh-eyes visual/UX directions** with rendered screenshots will be presented for owner pick before `build`.
+8. **MCP Write Gate:** Preview & single-use confirmation for bulk (>5 tabs) or destructive/restore actions + 7-day forward-op undo journal.
+9. **Naming:** Keep `Tabla - Tab Manager` for GitHub & unpacked development (`hgurb/TABLA-Tab-Session-Manager` collision noted in `05-oss-implementation-audit.md`; revisit only before Chrome Web Store publication).
+
+### 5-Repo OSS Source-Code Merit Audit (`docs/research/05-oss-implementation-audit.md`)
+- Audited `arsprengel/open-workspaces` (MIT), `hgurb/TABLA-Tab-Session-Manager` (MIT), `TabSlate-dev/TabSlate` (AGPL-3.0, clean-room concepts only), `caijinyc/pin-tabs` (MIT), and `sonnylazuardi/tabla` (unlicensed, skipped).
+- Folded **28 clean-room hardening improvements** into `docs/ARCHITECTURE.md` (`v1.1`): split Flow B restart vs extension reload, `meta.deviceId` first-run check, 30 s OS-shutdown burst freeze (Invariant 11), two-sided global 1:1 re-bind + `windows.onCreated`, durable recovery deadlines, `tabs.onReplaced` ID swap, `isRestorableUrl()` blocking `chrome://quit`, strict incognito exclusion, Web Locks (`tabla:win:<id>` + `tabla:commit`), `pushedHlc` CAS outbox + halt-on-reject, non-cascading Space tombstones, forward-op undo, IME `isComposing` guard, and local-only search frecency boost.
 
 ---
 
 ## 4. Harness Run 2 — Phase 1: Core Chromium MV3 Extension MVP
 
-*(Pending execution — will populate with Run ID, PR link, merge status, `decidedForYou` options/rationales, real 608-space/6,729-tab import & search latency benchmark, and API-price cost.)*
+*(Launching interactively with `autopilot: false` and `claude-fable-5-2` medium builder; will record design mockup pick, clarifying/decision answers, PR link, merge status, 608-Space / 7,351-link benchmark, and API-price cost here.)*
 
 ---
 
