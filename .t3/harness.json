@@ -1,0 +1,11 @@
+{
+  "harness": "full",
+  "models": "default",
+  "roles": {
+    "build": {
+      "instanceId": "claudeAgent",
+      "model": "claude-fable-5-2",
+      "options": [{ "id": "effort", "value": "medium" }]
+    }
+  }
+}

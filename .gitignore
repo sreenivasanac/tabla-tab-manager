@@ -1,0 +1,13 @@
+.research-local/
+.impeccable/reference/
+node_modules/
+dist/
+.build/
+target/
+.env
+.env.*
+.DS_Store
+*.crx
+*.zip
+.t3/harness/runs/
+.t3/harness/follow-ups.json
