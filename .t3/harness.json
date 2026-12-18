@@ -6,6 +6,11 @@
       "instanceId": "claudeAgent",
       "model": "claude-fable-5-2",
       "options": [{ "id": "effort", "value": "medium" }]
+    },
+    "risk": {
+      "instanceId": "codex",
+      "model": "gpt-6.3-astra",
+      "options": [{ "id": "reasoningEffort", "value": "high" }]
     }
   }
 }
