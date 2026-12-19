@@ -22,15 +22,17 @@ const hlcFields = {
   pushedHlcByBackend: z.record(z.string(), HlcSchema).optional(),
 };
 
-export const SpaceGroupSchema = z.looseObject({
+const SpaceGroupShape = z.object({
   ...hlcFields,
   title: z.string(),
   order: z.number(),
   collapsed: z.boolean(),
 });
-export type SpaceGroup = z.infer<typeof SpaceGroupSchema>;
+/** Parsing keeps fields a newer build added; the TypeScript type lists only the known ones. */
+export const SpaceGroupSchema = SpaceGroupShape.loose();
+export type SpaceGroup = z.infer<typeof SpaceGroupShape>;
 
-export const SpaceSchema = z.looseObject({
+const SpaceShape = z.object({
   ...hlcFields,
   groupId: z.string().nullable(),
   title: z.string(),
@@ -50,9 +52,11 @@ export const SpaceSchema = z.looseObject({
   closedAt: z.number().optional(),
   createdAt: z.number(),
 });
-export type Space = z.infer<typeof SpaceSchema>;
+/** Parsing keeps fields a newer build added; the TypeScript type lists only the known ones. */
+export const SpaceSchema = SpaceShape.loose();
+export type Space = z.infer<typeof SpaceShape>;
 
-export const TabRecordSchema = z.looseObject({
+const TabRecordShape = z.object({
   ...hlcFields,
   spaceId: z.string(),
   url: z.string().max(8192),
@@ -69,17 +73,21 @@ export const TabRecordSchema = z.looseObject({
   splitViewPairId: z.string().optional(),
   lastActiveAt: z.number(),
 });
-export type TabRecord = z.infer<typeof TabRecordSchema>;
+/** Parsing keeps fields a newer build added; the TypeScript type lists only the known ones. */
+export const TabRecordSchema = TabRecordShape.loose();
+export type TabRecord = z.infer<typeof TabRecordShape>;
 
 export const TabGroupColorSchema = z.enum(['grey', 'blue', 'red', 'yellow', 'green', 'pink', 'purple', 'cyan', 'orange']);
-export const TabGroupRecordSchema = z.looseObject({
+const TabGroupRecordShape = z.object({
   ...hlcFields,
   spaceId: z.string(),
   title: z.string(),
   color: TabGroupColorSchema,
   collapsed: z.boolean(),
 });
-export type TabGroupRecord = z.infer<typeof TabGroupRecordSchema>;
+/** Parsing keeps fields a newer build added; the TypeScript type lists only the known ones. */
+export const TabGroupRecordSchema = TabGroupRecordShape.loose();
+export type TabGroupRecord = z.infer<typeof TabGroupRecordShape>;
 
 export type SyncedEntity = SpaceGroup | Space | TabRecord | TabGroupRecord;
 export const ENTITY_STORES = ['spaceGroups', 'spaces', 'tabs', 'tabGroups'] as const;

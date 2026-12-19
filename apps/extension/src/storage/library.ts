@@ -1,0 +1,216 @@
+import { ulid } from 'ulid';
+import { LOCK, UNDO_RETENTION_DAYS, createHlcClock, stampNew, stampPatch, type EntityByStore, type EntityStore, type HlcClock, type LibraryView, type TabGroupRecord, type TabRecord } from '@tabla/shared-schema';
+import type { Platform } from '../platform';
+import type { Db, UndoOp, UndoRow } from './db';
+import { groupFields, spaceFields, tabFields } from './fields';
+
+type AnyEntity = EntityByStore[EntityStore];
+const STORES: EntityStore[] = ['spaceGroups', 'spaces', 'tabs', 'tabGroups'];
+const DAY_MS = 86_400_000;
+
+function same(a: unknown, b: unknown): boolean {
+  return a === b || JSON.stringify(a) === JSON.stringify(b);
+}
+
+/**
+ * Buffers the writes of one commit. Nothing reaches IndexedDB until the commit function returns,
+ * then every entity, the undo record and the meta keys land in a single transaction.
+ */
+export class Writer {
+  readonly ops = new Map<string, { store: EntityStore; pre: AnyEntity | null; post: AnyEntity }>();
+  readonly meta = new Map<string, unknown>();
+  constructor(private readonly lib: Library) {}
+
+  private key(store: EntityStore, id: string) {
+    return `${store}/${id}`;
+  }
+
+  async get<S extends EntityStore>(store: S, id: string): Promise<EntityByStore[S] | undefined> {
+    const pending = this.ops.get(this.key(store, id));
+    return (pending ? pending.post : await this.lib.get(store, id)) as EntityByStore[S] | undefined;
+  }
+
+  create<S extends EntityStore>(store: S, fields: Omit<EntityByStore[S], 'hlc' | 'fieldHlcs'>): EntityByStore[S] {
+    const post = stampNew<EntityByStore[S]>(fields, this.lib.hlc.tick());
+    this.ops.set(this.key(store, post.id), { store, pre: null, post });
+    return post;
+  }
+
+  /** Patches an entity; returns it unchanged (and records nothing) when no field differs. */
+  patch<S extends EntityStore>(store: S, entity: EntityByStore[S], patch: Partial<EntityByStore[S]>): EntityByStore[S] {
+    const k = this.key(store, entity.id);
+    const existing = this.ops.get(k);
+    const base = (existing?.post ?? entity) as EntityByStore[S];
+    const post = stampPatch(base, patch, this.lib.hlc.tick());
+    if (post === base) return base;
+    this.ops.set(k, { store, pre: existing ? existing.pre : entity, post });
+    return post;
+  }
+
+  /** Writes an entity exactly as given (import of a backup, merge results). */
+  putRaw<S extends EntityStore>(store: S, post: EntityByStore[S], pre: EntityByStore[S] | null): void {
+    this.ops.set(this.key(store, post.id), { store, pre, post });
+  }
+
+  setMeta(key: string, value: unknown): void {
+    this.meta.set(key, value);
+  }
+}
+
+export interface CommitOptions {
+  /** When set, the commit is recorded in the 7-day undo journal under this label. */
+  undoLabel?: string;
+  windowContext?: number;
+}
+
+export class Library {
+  hlc!: HlcClock;
+  deviceId = '';
+  private changed: { [S in EntityStore]: Map<string, EntityByStore[S]> } = { spaceGroups: new Map(), spaces: new Map(), tabs: new Map(), tabGroups: new Map() };
+
+  constructor(readonly db: Db, private readonly p: Platform) {}
+
+  get deviceId8(): string {
+    return this.deviceId.slice(-8).toLowerCase();
+  }
+
+  /** Call once the device id is known; seeds the clock past everything already stored. */
+  async init(deviceId: string): Promise<void> {
+    this.deviceId = deviceId;
+    const seed = await this.getMeta<string>('libraryHlc');
+    this.hlc = createHlcClock(this.deviceId8, () => this.p.clock.now(), seed);
+  }
+
+  getMeta<T>(key: string): Promise<T | undefined> {
+    return this.db.get('meta', key) as Promise<T | undefined>;
+  }
+
+  async setMeta(key: string, value: unknown): Promise<void> {
+    await this.db.put('meta', value, key);
+  }
+
+  get<S extends EntityStore>(store: S, id: string): Promise<EntityByStore[S] | undefined> {
+    return this.db.get(store, id) as Promise<EntityByStore[S] | undefined>;
+  }
+
+  all<S extends EntityStore>(store: S): Promise<EntityByStore[S][]> {
+    return this.db.getAll(store) as Promise<EntityByStore[S][]>;
+  }
+
+  /** Live (state 0) tabs of a Space in display order. */
+  async tabsOf(spaceId: string): Promise<TabRecord[]> {
+    const rows = await this.db.getAllFromIndex('tabs', 'bySpace', spaceId);
+    return rows.filter((t) => t.state === 0).sort((a, b) => a.order - b.order || (a.id < b.id ? -1 : 1));
+  }
+
+  async tabGroupsOf(spaceId: string): Promise<TabGroupRecord[]> {
+    return (await this.db.getAllFromIndex('tabGroups', 'bySpace', spaceId)).filter((g) => g.state === 0);
+  }
+
+  async view(): Promise<LibraryView> {
+    const [spaceGroups, spaces, tabs, tabGroups] = await Promise.all([this.all('spaceGroups'), this.all('spaces'), this.all('tabs'), this.all('tabGroups')]);
+    const alive = <T extends { state: number }>(rows: T[]) => rows.filter((r) => r.state !== 2);
+    return { spaceGroups: alive(spaceGroups), spaces: alive(spaces), tabs: alive(tabs), tabGroups: alive(tabGroups) };
+  }
+
+  /** Entities written since the last call, for the next STATE_PATCH. */
+  takeChanged(): Partial<LibraryView> {
+    const out: Partial<LibraryView> = {};
+    for (const store of STORES) {
+      if (this.changed[store].size) (out as Record<string, unknown>)[store] = [...this.changed[store].values()];
+      this.changed[store].clear();
+    }
+    return out;
+  }
+
+  libraryHlc(): string {
+    return this.hlc.last() ?? '';
+  }
+
+  /**
+   * Runs `fn` under the short global commit lock and writes everything it buffered in one
+   * transaction. Not re-entrant: `fn` must not call commit().
+   */
+  async commit<T>(fn: (w: Writer) => Promise<T> | T, opts: CommitOptions = {}): Promise<{ result: T; batchId?: string }> {
+    return this.p.locks.request(LOCK.commit, async () => {
+      const w = new Writer(this);
+      const result = await fn(w);
+      if (w.ops.size === 0 && w.meta.size === 0) return { result };
+      const now = this.p.clock.now();
+      let batchId: string | undefined;
+      const tx = this.db.transaction(['spaceGroups', 'spaces', 'tabs', 'tabGroups', 'undoJournal', 'meta'], 'readwrite');
+      for (const { store, post } of w.ops.values()) void tx.objectStore(store).put(post as never);
+      if (opts.undoLabel && w.ops.size) {
+        batchId = ulid(now);
+        const ops: UndoOp[] = [...w.ops.values()].map(({ store, pre, post }) => ({ store, id: post.id, pre: pre as Record<string, unknown> | null, post: post as Record<string, unknown> }));
+        const row: UndoRow = { batchId, at: now, expiresAt: now + UNDO_RETENTION_DAYS * DAY_MS, label: opts.undoLabel, ops, windowContext: opts.windowContext };
+        void tx.objectStore('undoJournal').put(row);
+      }
+      for (const [k, v] of w.meta) void tx.objectStore('meta').put(v, k);
+      if (w.ops.size) void tx.objectStore('meta').put(this.libraryHlc(), 'libraryHlc');
+      await tx.done;
+      for (const { store, post } of w.ops.values()) (this.changed[store] as Map<string, AnyEntity>).set(post.id, post);
+      return { result, batchId };
+    });
+  }
+
+  /**
+   * Forward undo: writes new mutations with fresh clocks, field by field, and only where the
+   * current value is still what the original operation left. Fields edited since are skipped.
+   */
+  async undo(batchId: string): Promise<{ reverted: number; skipped: number; affectedSpaceIds: string[] } | null> {
+    const row = await this.db.get('undoJournal', batchId);
+    if (!row || row.undoneAt || row.expiresAt < this.p.clock.now()) return null;
+    let reverted = 0;
+    let skipped = 0;
+    const spaces = new Set<string>();
+    await this.commit(async (w) => {
+      for (const op of row.ops) {
+        const cur = (await w.get(op.store, op.id)) as Record<string, unknown> | undefined;
+        if (!cur) { skipped += 1; continue; }
+        const spaceId = op.store === 'spaces' ? op.id : (cur.spaceId as string | undefined);
+        if (spaceId) spaces.add(spaceId);
+        const patch: Record<string, unknown> = {};
+        if (op.pre === null) {
+          // The operation created this entity: undo removes it unless it was removed or restored since.
+          if (cur.state === op.post.state) patch.state = 2;
+          else skipped += 1;
+        } else {
+          for (const key of Object.keys(op.post)) {
+            if (key === 'id' || key === 'hlc' || key === 'fieldHlcs') continue;
+            if (same(op.pre[key], op.post[key])) continue;
+            if (same(cur[key], op.post[key])) patch[key] = op.pre[key];
+            else skipped += 1;
+          }
+          if (op.store !== 'spaces' && typeof op.pre.spaceId === 'string') spaces.add(op.pre.spaceId);
+        }
+        if (Object.keys(patch).length) {
+          w.patch(op.store, cur as never, patch as never);
+          reverted += 1;
+        }
+      }
+    });
+    await this.db.put('undoJournal', { ...row, undoneAt: this.p.clock.now() });
+    return { reverted, skipped, affectedSpaceIds: [...spaces] };
+  }
+
+  async listUndo(): Promise<UndoRow[]> {
+    const now = this.p.clock.now();
+    return (await this.db.getAllFromIndex('undoJournal', 'byAt')).filter((r) => r.expiresAt >= now).reverse();
+  }
+
+  /** Drops undo records older than the retention window. Snapshot pruning never touches them. */
+  async pruneUndo(): Promise<number> {
+    const now = this.p.clock.now();
+    const tx = this.db.transaction('undoJournal', 'readwrite');
+    let n = 0;
+    for (const row of await tx.store.getAll()) if (row.expiresAt < now) { void tx.store.delete(row.batchId); n += 1; }
+    await tx.done;
+    return n;
+  }
+
+  // Entity builders live in ./fields; these aliases keep call sites short.
+  spaceFields = spaceFields;
+  tabFields = tabFields;
+  groupFields = groupFields;
+}

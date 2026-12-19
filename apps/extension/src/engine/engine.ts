@@ -1,0 +1,983 @@
+import { ulid } from 'ulid';
+import {
+  ALARM, BRAND, DRAG_LOCK_RETRY_MS, LAZY_MATERIALIZE_NEIGHBORS, PARKED_GROUP_MARKER, PARKED_SOUND_GRACE_MIN, SEARCH_INDEX_MAX_SNAPSHOTS_PER_SPACE, SWITCH_FENCE_SETTLE_MS,
+  SettingsSchema, SwRpcRequestSchema, builtInTheme, domainOf, isNewTabUrl, isRealWebsite, isRestorableUrl, looseUrlKey, normalizeRestorableUrl, parseTheme,
+  smartSessionTitle, strictUrlKey, SchemaVersionError,
+  type BackupStatus, type DuplicateGroup, type ErrorCode, type SnapshotView, type Space, type SwRpcRequest, type SwRpcResponse, type TabRecord, type UiIntent, type UndoEntryView, type UndoToast,
+} from '@tabla/shared-schema';
+import { findDuplicates } from '../importer/duplicates';
+import { InvalidFileError, planWorkonaImport } from '../importer/workona';
+import type { Platform } from '../platform';
+import { BackupManager } from '../storage/backup';
+import { EngineCore, RpcError, soft, type Binding } from './core';
+import { TRANSIENT_TAB_ERROR, pickMaterialized, tabKey } from './pure';
+
+type Tab = chrome.tabs.Tab;
+/** At most this many missing tabs are opened at once after an undo or a move; more stay "not loaded". */
+const SYNC_OPEN_MAX = 12;
+
+export class Engine extends EngineCore {
+  backup!: BackupManager;
+
+  constructor(p: Platform) { super(p); }
+
+  override start(): Promise<void> {
+    const ready = super.start();
+    this.ready = ready.then(async () => {
+      if (this.bootError) return;
+      this.backup = new BackupManager(this.p, this.lib, {
+        profileLabel: () => this.profileLabel,
+        status: () => this.backupStatus,
+        setStatus: async (s) => { this.backupStatus = s; await this.lib.setMeta('backupStatus', s); this.scheduleEmit(); },
+      });
+      await soft(() => this.backup.schedule(this.settings.backupEnabled));
+      await soft(() => this.c.alarms.create(ALARM.prune, { periodInMinutes: 24 * 60 }));
+    });
+    return this.ready;
+  }
+
+  // ------------------------------------------------------------------------------------------
+  // Tab operations with the safety rules
+  // ------------------------------------------------------------------------------------------
+
+  /** Chrome refuses tab edits while the person drags a tab: retry 3 times (100/200/300 ms). */
+  private async tabOp<T>(fn: () => Promise<T>): Promise<T> {
+    for (let attempt = 0; ; attempt++) {
+      try { return await fn(); } catch (err) {
+        const wait = DRAG_LOCK_RETRY_MS[attempt];
+        if (wait === undefined || !TRANSIENT_TAB_ERROR.test(String((err as Error)?.message))) throw err;
+        await this.p.clock.sleep(wait);
+      }
+    }
+  }
+
+  /** Removes tabs one at a time so one missing tab cannot abort the rest. Returns the ids that failed. */
+  private async removeTabs(ids: number[]): Promise<number[]> {
+    const results = await Promise.allSettled(ids.map((id) => soft(() => this.tabOp(() => this.c.tabs.remove(id)))));
+    return ids.filter((_, i) => results[i]!.status === 'rejected');
+  }
+
+  /** Chrome closes a window with no tabs: before emptying one, make sure a tab will remain. */
+  private async ensureAnchor(windowId: number, removing: number[]): Promise<void> {
+    const tabs = (await soft(() => this.c.tabs.query({ windowId }))) ?? [];
+    const gone = new Set(removing);
+    if (tabs.length > 0 && tabs.every((t) => gone.has(t.id!))) await this.c.tabs.create({ windowId, active: true });
+  }
+
+  /** Runs `fn` with autosave fenced off for the window, then saves once things are quiet. */
+  private async fenced<T>(windowId: number, fn: () => Promise<T>): Promise<T> {
+    const nested = this.fences.has(windowId);
+    this.fences.add(windowId);
+    this.epochs.set(windowId, (this.epochs.get(windowId) ?? 0) + 1);
+    try { return await fn(); } finally {
+      if (!nested) { this.fences.delete(windowId); await this.saveWindow(windowId, 'settle'); }
+    }
+  }
+
+  // ------------------------------------------------------------------------------------------
+  // Vault
+  // ------------------------------------------------------------------------------------------
+
+  /** The minimized window that keeps switched-away tabs alive. Recreated on demand if it was closed. */
+  private async ensureVault(): Promise<number> {
+    if (this.vaultWindowId !== null && (await soft(() => this.c.windows.get(this.vaultWindowId!)))) return this.vaultWindowId;
+    this.vaultTabs.clear();
+    this.vaultLru = [];
+    this.expectedWindowCreates += 1;
+    const win = await this.c.windows.create({ url: this.vaultUrl, state: 'minimized' });
+    this.vaultWindowId = win!.id!;
+    const sentinel = win!.tabs?.[0];
+    if (sentinel?.id !== undefined) await soft(() => this.c.tabs.update(sentinel.id!, { pinned: true }));
+    return this.vaultWindowId;
+  }
+
+  private vaultTabsOf(spaceId: string): number[] {
+    return [...this.vaultTabs].filter(([, e]) => e.spaceId === spaceId).map(([cid]) => cid);
+  }
+
+  /**
+   * Keeps the Vault small: beyond 5 Spaces or 150 tabs, the least recently used Space's tabs are
+   * closed, after checking each one is saved. Audible and keep-running tabs are never evicted.
+   */
+  private async enforceVaultCaps(): Promise<void> {
+    const exempt = async (cid: number, e: { tabId: string }) => {
+      const t = await soft(() => this.c.tabs.get(cid));
+      return !!t?.audible || !!(await this.lib.get('tabs', e.tabId))?.keepRunning;
+    };
+    for (let guard = 0; guard < 100; guard++) {
+      const counted: Array<[number, { spaceId: string; tabId: string }]> = [];
+      for (const [cid, e] of this.vaultTabs) if (!(await exempt(cid, e))) counted.push([cid, e]);
+      const spaces = new Set(counted.map(([, e]) => e.spaceId));
+      if (spaces.size <= this.settings.vaultMaxLiveSpaces && counted.length <= this.settings.vaultMaxLiveTabs) return;
+      const victim = this.vaultLru.find((id) => spaces.has(id)) ?? [...spaces][0]!;
+      for (const [cid, e] of counted) {
+        if (e.spaceId !== victim) continue;
+        const rec = await this.lib.get('tabs', e.tabId);
+        if (!rec || rec.state !== 0) continue; // not safely saved: leave the live tab alone
+        this.vaultTabs.delete(cid);
+        await soft(() => this.c.tabs.remove(cid));
+      }
+      if (this.vaultTabsOf(victim).length === 0) { this.vaultLru = this.vaultLru.filter((id) => id !== victim); await this.markSpaceClosed(victim); }
+      else this.vaultLru = [...this.vaultLru.filter((id) => id !== victim), victim];
+    }
+  }
+
+  // ------------------------------------------------------------------------------------------
+  // Bringing a Space into a window, and sending one out
+  // ------------------------------------------------------------------------------------------
+
+  /** Opens saved tabs in the window. Every address passes the isRestorableUrl allowlist first. */
+  private async createTabs(windowId: number, records: TabRecord[], created: number[]): Promise<Record<string, string>> {
+    const map: Record<string, string> = {};
+    const pinnedHere = new Map(((await soft(() => this.c.tabs.query({ windowId, pinned: true }))) ?? []).filter((t) => !this.isFixture(t)).map((t) => [strictUrlKey(this.tabUrl(t)), t.id!]));
+    const byGroup = new Map<string, number[]>();
+    for (const r of records) {
+      // A window-scoped pin that is already pinned here is reused, not opened twice.
+      const existing = r.pinned && r.pinnedScope === 'window' ? pinnedHere.get(r.strictUrlKey) : undefined;
+      if (existing !== undefined) { map[existing] = r.id; pinnedHere.delete(r.strictUrlKey); continue; }
+      const t = await this.tabOp(() => this.c.tabs.create({ windowId, url: normalizeRestorableUrl(r.url), active: false, pinned: r.pinned }));
+      created.push(t.id!);
+      map[t.id!] = r.id;
+      if (r.tabGroupId && !r.pinned) byGroup.set(r.tabGroupId, [...(byGroup.get(r.tabGroupId) ?? []), t.id!]);
+    }
+    for (const [groupUlid, tabIds] of byGroup) {
+      const rec = await this.lib.get('tabGroups', groupUlid);
+      const gid = await soft(() => this.tabOp(() => this.c.tabs.group({ tabIds: tabIds as [number, ...number[]], createProperties: { windowId } })));
+      if (gid === undefined) continue;
+      this.groupMap.set(gid, groupUlid);
+      if (rec) await soft(() => this.c.tabGroups.update(gid, { title: rec.title, color: rec.color, collapsed: rec.collapsed }));
+    }
+    return map;
+  }
+
+  /**
+   * Puts the target Space's tabs into the window: its live Vault (or parked) tabs if it has any,
+   * otherwise fresh tabs from IndexedDB (a large Space loads its active tab and 15 neighbours; the
+   * rest wait as "not loaded yet"). `created` and `movedIn` let a failed switch be rolled back.
+   */
+  private async bringIn(windowId: number, space: Space, created: number[], movedIn: number[]): Promise<{ tabMap: Record<string, string>; deferred: string[] }> {
+    const records = await this.lib.tabsOf(space.id);
+    const liveEntries = [...this.vaultTabs, ...this.parked].filter(([, e]) => e.spaceId === space.id);
+    const tabMap: Record<string, string> = {};
+    if (liveEntries.length) {
+      const order = new Map(records.map((r, i) => [r.id, i]));
+      liveEntries.sort((a, b) => (order.get(a[1].tabId) ?? 0) - (order.get(b[1].tabId) ?? 0));
+      const groups = new Set<number>();
+      for (const [cid, e] of liveEntries) {
+        const t = await soft(() => this.c.tabs.get(cid));
+        const rec = records.find((r) => r.id === e.tabId);
+        if (!t || !rec) { this.vaultTabs.delete(cid); this.parked.delete(cid); if (t) await soft(() => this.c.tabs.remove(cid)); continue; }
+        const inParkedGroup = this.parked.has(cid);
+        if (inParkedGroup) await soft(() => this.c.tabs.ungroup(cid));
+        if (t.windowId !== windowId || inParkedGroup) {
+          if (t.groupId !== undefined && t.groupId >= 0 && !inParkedGroup) {
+            if (!groups.has(t.groupId)) { groups.add(t.groupId); await this.tabOp(() => this.c.tabGroups.move(t.groupId, { windowId, index: -1 })); }
+          } else await this.tabOp(() => this.c.tabs.move(cid, { windowId, index: -1 }));
+          movedIn.push(cid);
+        }
+        if (rec.pinned) await soft(() => this.c.tabs.update(cid, { pinned: true }));
+        if (inParkedGroup) await soft(() => this.c.tabs.update(cid, { autoDiscardable: true }));
+        this.vaultTabs.delete(cid);
+        this.parked.delete(cid);
+        tabMap[cid] = rec.id;
+      }
+      const have = new Set(Object.values(tabMap));
+      return { tabMap, deferred: records.filter((r) => !have.has(r.id)).map((r) => r.id) };
+    }
+    const restorable = records.filter((r) => isRestorableUrl(r.url, { extensionOrigin: this.origin }));
+    const { load } = pickMaterialized(restorable.map((r) => r.id), space.activeTabId, this.settings.lazyThreshold, LAZY_MATERIALIZE_NEIGHBORS);
+    const loadSet = new Set(load);
+    Object.assign(tabMap, await this.createTabs(windowId, restorable.filter((r) => loadSet.has(r.id)), created));
+    const have = new Set(Object.values(tabMap));
+    return { tabMap, deferred: records.filter((r) => !have.has(r.id)).map((r) => r.id) };
+  }
+
+  /** Vault mode: move the outgoing Space's tabs (whole tab groups at a time) into the Vault window. */
+  private async sendToVault(b: Binding, tabs: Tab[], movedOut: number[]): Promise<void> {
+    const vaultId = await this.ensureVault();
+    const groups = new Set<number>();
+    for (const t of tabs) {
+      const rid = b.tabMap[t.id!];
+      if (!rid) continue; // a tab the person opened mid-switch stays and joins the new Space
+      if (t.groupId !== undefined && t.groupId >= 0) {
+        if (!groups.has(t.groupId)) { groups.add(t.groupId); await this.tabOp(() => this.c.tabGroups.move(t.groupId, { windowId: vaultId, index: -1 })); }
+      } else await this.tabOp(() => this.c.tabs.move(t.id!, { windowId: vaultId, index: -1 }));
+      movedOut.push(t.id!);
+      this.vaultTabs.set(t.id!, { spaceId: b.spaceId, tabId: rid });
+    }
+    this.vaultLru = [...this.vaultLru.filter((id) => id !== b.spaceId), b.spaceId];
+  }
+
+  /**
+   * Close mode: audible and keep-running tabs are parked in one collapsed tab group (protected
+   * from Memory Saver); every other outgoing tab is closed, one by one, after re-reading its
+   * address so a page the person just navigated is saved as it is now.
+   */
+  private async closeOut(b: Binding, tabs: Tab[]): Promise<void> {
+    const park: Tab[] = [];
+    const close: Tab[] = [];
+    for (const t of tabs) {
+      const rid = b.tabMap[t.id!];
+      if (!rid) continue;
+      const rec = await this.lib.get('tabs', rid);
+      (t.audible || rec?.keepRunning ? park : close).push(t);
+    }
+    if (park.length) {
+      for (const t of park) if (t.pinned) await soft(() => this.c.tabs.update(t.id!, { pinned: false }));
+      const gid = await soft(() => this.tabOp(() => this.c.tabs.group({ tabIds: park.map((t) => t.id!) as [number, ...number[]], createProperties: { windowId: b.windowId } })));
+      const space = await this.lib.get('spaces', b.spaceId);
+      if (gid !== undefined) await soft(() => this.c.tabGroups.update(gid, { title: `${space?.title ?? 'Space'}${PARKED_GROUP_MARKER}`, collapsed: true, color: 'grey' }));
+      for (const t of park) { await soft(() => this.c.tabs.update(t.id!, { autoDiscardable: false })); this.parked.set(t.id!, { spaceId: b.spaceId, tabId: b.tabMap[t.id!]! }); }
+      await soft(() => this.c.alarms.create(ALARM.parkedGrace, { periodInMinutes: 1 }));
+    }
+    for (const t of close) {
+      const now = await soft(() => this.c.tabs.get(t.id!));
+      const rec = await this.lib.get('tabs', b.tabMap[t.id!]!);
+      if (now && rec && tabKey(!!now.pinned, this.tabUrl(now)) !== tabKey(rec.pinned, rec.url)) {
+        const url = this.tabUrl(now);
+        await this.lib.commit((w) => w.patch('tabs', rec, { url, strictUrlKey: strictUrlKey(url), looseUrlKey: looseUrlKey(url), title: now.title ?? rec.title }));
+      }
+    }
+    const failed = await this.removeTabs(close.map((t) => t.id!));
+    if (failed.length) throw new RpcError('PARTIAL', `${failed.length} tabs could not be closed.`);
+  }
+
+  /** Parked tabs that have been silent for 5 minutes (and are not keep-running) are let go. */
+  private async sweepParked(): Promise<void> {
+    const now = this.now();
+    for (const [cid, e] of [...this.parked]) {
+      const t = await soft(() => this.c.tabs.get(cid));
+      const rec = await this.lib.get('tabs', e.tabId);
+      if (!t) { this.parked.delete(cid); continue; }
+      if (t.audible || rec?.keepRunning) { e.quietSince = undefined; continue; }
+      e.quietSince ??= now;
+      if (now - e.quietSince >= PARKED_SOUND_GRACE_MIN * 60_000 && rec?.state === 0) { this.parked.delete(cid); await soft(() => this.c.tabs.remove(cid)); }
+    }
+    if (this.parked.size === 0) await soft(() => this.c.alarms.clear(ALARM.parkedGrace));
+    await this.persistRuntime();
+  }
+
+  // ------------------------------------------------------------------------------------------
+  // Switch
+  // ------------------------------------------------------------------------------------------
+
+  async switchSpace(windowId: number, targetSpaceId: string, openInNewWindow = false): Promise<{ windowId: number }> {
+    return this.withWindow(windowId, async () => {
+      const target = await this.lib.get('spaces', targetSpaceId);
+      if (!target || target.state === 2) throw new RpcError('NOT_FOUND', 'That space no longer exists.');
+      // Already open somewhere: go to that window, after checking the window is really still there.
+      const other = this.windowOfSpace(targetSpaceId);
+      if (other !== undefined) {
+        if (other === windowId) return { windowId };
+        if (await soft(() => this.c.windows.get(other))) { await soft(() => this.c.windows.update(other, { focused: true })); return { windowId: other }; }
+        await this.finalizeWindowClosed(other);
+      }
+      let cur = this.bindings.get(windowId);
+      if (!cur) {
+        // An unmanaged or not-yet-tracked window: capture it as an unnamed session so nothing in it is lost.
+        this.unmanaged.delete(windowId);
+        this.pendingClass.delete(windowId);
+        cur = await this.captureWindow(windowId);
+      }
+      const curSpace = cur ? await this.lib.get('spaces', cur.spaceId) : undefined;
+      // An unnamed session is never displaced: the target opens beside it in a new window.
+      if (openInNewWindow || curSpace?.isTemporary) return { windowId: await this.openInNewWindow(target) };
+      return { windowId: await this.swap(windowId, cur, target) };
+    });
+  }
+
+  /** Turns an unbound window that shows real pages into a tracked unnamed session. */
+  private async captureWindow(windowId: number): Promise<Binding | undefined> {
+    const win = await this.getWindow(windowId);
+    if (!this.isManageable(win)) return undefined;
+    const real = (win.tabs ?? []).filter((t) => !this.isFixture(t) && isRealWebsite(this.tabUrl(t)));
+    if (real.length === 0) return undefined;
+    const { result: space } = await this.lib.commit((w) => w.create('spaces', this.lib.spaceFields(this.now(), { title: smartSessionTitle(real.map((t) => this.tabUrl(t))), isTemporary: true })));
+    const b = await this.bind(windowId, space.id);
+    await this.ensureHomeTab(windowId);
+    await this.saveWindow(windowId, 'capture', true);
+    return b;
+  }
+
+  private async openInNewWindow(target: Space): Promise<number> {
+    this.expectedWindowCreates += 1;
+    const home = this.settings.hostMode === 'homeTab';
+    const win = await this.c.windows.create({ ...(home ? { url: this.homeUrl } : {}), focused: true });
+    const windowId = win!.id!;
+    this.engineWindows.add(windowId);
+    const first = win!.tabs?.[0];
+    if (home && first?.id !== undefined) { await soft(() => this.c.tabs.update(first.id!, { pinned: true })); this.homeTabIds.set(windowId, first.id); }
+    return this.withWindow(windowId, async () => {
+      const created: number[] = [];
+      const { tabMap, deferred } = await this.bringIn(windowId, target, created, []);
+      this.fences.add(windowId);
+      try {
+        await this.bind(windowId, target.id, tabMap, deferred);
+        if (!home && first?.id !== undefined && Object.keys(tabMap).length > 0) await soft(() => this.c.tabs.remove(first.id!));
+        await this.activate(windowId, target, tabMap);
+        this.vaultLru = this.vaultLru.filter((id) => id !== target.id);
+        await this.persistRuntime();
+        await this.p.clock.sleep(SWITCH_FENCE_SETTLE_MS);
+      } finally { this.fences.delete(windowId); }
+      await this.saveWindow(windowId, 'switch', true);
+      await this.emit({ message: `Opened ${target.title} in a new window` });
+      return windowId;
+    });
+  }
+
+  private async activate(windowId: number, space: Space, tabMap: Record<string, string>): Promise<void> {
+    const entry = Object.entries(tabMap).find(([, rid]) => rid === space.activeTabId) ?? Object.entries(tabMap)[0];
+    if (entry) await soft(() => this.c.tabs.update(Number(entry[0]), { active: true }));
+    else if (this.homeTabIds.has(windowId)) await soft(() => this.c.tabs.update(this.homeTabIds.get(windowId)!, { active: true }));
+  }
+
+  /**
+   * The fenced switch inside one window. Order matters for safety: save the outgoing Space first,
+   * bring the target's tabs in, and only then send the old tabs out, so the window is never empty
+   * and nothing is closed before its replacement exists. On failure everything moved is put back.
+   */
+  private async swap(windowId: number, cur: Binding | undefined, target: Space): Promise<number> {
+    const opId = ulid(this.now());
+    await this.lib.db.put('wal', { opId, op: 'switch', windowId, fromSpaceId: cur?.spaceId, toSpaceId: target.id, status: 'pending', createdAt: this.now() });
+    this.epochs.set(windowId, (this.epochs.get(windowId) ?? 0) + 1);
+    this.fences.add(windowId);
+    const created: number[] = [];
+    const movedIn: number[] = [];
+    const movedOut: number[] = [];
+    const vaultMode = this.settings.switchMode === 'vault';
+    try {
+      if (cur) { await this.saveWindow(windowId, 'switch', true, { ignoreFence: true }); }
+      const before = (await this.getWindow(windowId))?.tabs ?? [];
+      const keepPins = this.settings.pinScope === 'window';
+      const outgoing = cur ? before.filter((t) => !this.isFixture(t, cur.spaceId) && !(keepPins && t.pinned) && cur.tabMap[t.id!] !== undefined) : [];
+      const { tabMap, deferred } = await this.bringIn(windowId, target, created, movedIn);
+      if (cur) {
+        await this.ensureAnchor(windowId, outgoing.map((t) => t.id!).filter(() => Object.keys(tabMap).length === 0 && !this.homeTabIds.has(windowId)));
+        if (vaultMode) await this.sendToVault(cur, outgoing, movedOut);
+        else await this.closeOut(cur, outgoing);
+        // Window-scoped pins stay: they now belong to the target Space's view of this window as well.
+      }
+      this.bindings.delete(windowId);
+      await this.bind(windowId, target.id, tabMap, deferred);
+      if (cur && !vaultMode) await this.markSpaceClosed(cur.spaceId);
+      this.vaultLru = this.vaultLru.filter((id) => id !== target.id);
+      await this.enforceVaultCaps();
+      await this.ensureHomeTab(windowId);
+      await this.activate(windowId, target, tabMap);
+      await this.persistRuntime();
+      await this.p.clock.sleep(SWITCH_FENCE_SETTLE_MS);
+      this.fences.delete(windowId);
+      // Anything the person opened during the switch is picked up here and joins the target Space.
+      await this.saveWindow(windowId, 'switch', true);
+      await this.lib.db.put('wal', { opId, op: 'switch', windowId, fromSpaceId: cur?.spaceId, toSpaceId: target.id, status: 'committed', createdAt: this.now() });
+      await this.emit({ message: `Switched to ${target.title}`, ...(cur ? { switchBack: { windowId, spaceId: cur.spaceId } } : {}) } as UndoToast);
+      return windowId;
+    } catch (err) {
+      await this.rollbackSwap(windowId, cur, target, created, movedIn, movedOut);
+      await this.lib.db.put('wal', { opId, op: 'switch', windowId, fromSpaceId: cur?.spaceId, toSpaceId: target.id, status: 'partial', createdAt: this.now(), note: String((err as Error)?.message ?? err) });
+      this.fences.delete(windowId);
+      await this.saveWindow(windowId, 'partial-recovery', true);
+      await this.emit();
+      if (err instanceof RpcError) throw err;
+      throw new RpcError('PARTIAL', 'The switch did not finish. Nothing was lost: your tabs are back where they were.');
+    }
+  }
+
+  /** PartialRecovery: undo what the failed switch had done so far, without deleting any saved tab. */
+  private async rollbackSwap(windowId: number, cur: Binding | undefined, target: Space, created: number[], movedIn: number[], movedOut: number[]): Promise<void> {
+    await soft(() => this.removeTabs(created));
+    if (movedIn.length && this.settings.switchMode === 'vault') {
+      const vaultId = await soft(() => this.ensureVault());
+      const records = new Map((await this.lib.tabsOf(target.id)).map((r) => [tabKey(r.pinned, r.url), r.id]));
+      for (const cid of movedIn) {
+        const t = await soft(() => this.c.tabs.get(cid));
+        const rid = t ? records.get(tabKey(!!t.pinned, this.tabUrl(t))) : undefined;
+        const ok = vaultId !== undefined && rid && (await soft(() => this.c.tabs.move(cid, { windowId: vaultId, index: -1 })).catch(() => undefined));
+        if (ok) this.vaultTabs.set(cid, { spaceId: target.id, tabId: rid }); else if (t) await soft(() => this.c.tabs.remove(cid));
+      }
+    }
+    if (cur) {
+      for (const cid of movedOut) {
+        this.vaultTabs.delete(cid);
+        const back = await soft(() => this.c.tabs.move(cid, { windowId, index: -1 })).catch(() => undefined);
+        if (!back) {
+          // It could not come back: keep its saved tab as "not loaded yet" rather than drop it.
+          const rid = cur.tabMap[cid];
+          if (rid) cur.deferredTabIds = [...new Set([...cur.deferredTabIds, rid])];
+          delete cur.tabMap[cid];
+          await soft(() => this.c.tabs.remove(cid));
+        }
+      }
+      // Close mode may already have closed some outgoing tabs: their saved tabs stay, as "not loaded yet".
+      const here = new Set((((await this.getWindow(windowId))?.tabs) ?? []).map((t) => String(t.id)));
+      for (const [cid, rid] of Object.entries(cur.tabMap)) {
+        if (here.has(cid)) continue;
+        delete cur.tabMap[cid];
+        cur.deferredTabIds = [...new Set([...cur.deferredTabIds, rid])];
+      }
+      this.bindings.set(windowId, cur);
+    }
+    await this.persistRuntime();
+  }
+
+  // ------------------------------------------------------------------------------------------
+  // Closing, adopting, creating
+  // ------------------------------------------------------------------------------------------
+
+  /** "Close space" pauses it: the window or Vault tabs go away, every saved tab stays. */
+  async closeSpace(spaceId: string): Promise<void> {
+    const windowId = this.windowOfSpace(spaceId);
+    if (windowId === undefined) {
+      const ids = [...this.vaultTabsOf(spaceId), ...[...this.parked].filter(([, e]) => e.spaceId === spaceId).map(([cid]) => cid)];
+      for (const cid of ids) {
+        const e = this.vaultTabs.get(cid) ?? this.parked.get(cid);
+        if (e && (await this.lib.get('tabs', e.tabId))?.state === 0) { this.vaultTabs.delete(cid); this.parked.delete(cid); await soft(() => this.c.tabs.remove(cid)); }
+      }
+      this.vaultLru = this.vaultLru.filter((id) => id !== spaceId);
+      await this.markSpaceClosed(spaceId);
+      await this.persistRuntime();
+      return;
+    }
+    await this.withWindow(windowId, async () => {
+      await this.saveWindow(windowId, 'close-space', true);
+      const others = (await this.normalWindows()).filter((w) => w.id !== windowId);
+      const b = this.bindings.get(windowId)!;
+      if (others.length > 0) {
+        this.expectedWindowCloses.add(windowId);
+        await this.finalizeWindowClosed(windowId);
+        await soft(() => this.c.windows.remove(windowId));
+        return;
+      }
+      // The last window: closing it would quit the browser, so empty it instead.
+      this.engineWindows.add(windowId);
+      this.bindings.delete(windowId);
+      await this.markSpaceClosed(spaceId);
+      const tabs = ((await this.getWindow(windowId))?.tabs ?? []).filter((t) => b.tabMap[t.id!] !== undefined);
+      await this.ensureAnchor(windowId, tabs.map((t) => t.id!));
+      await this.removeTabs(tabs.map((t) => t.id!));
+      this.engineWindows.delete(windowId);
+      await this.persistRuntime();
+    });
+  }
+
+  async adoptWindow(windowId: number, title?: string, color?: Space['color'], groupId?: string): Promise<{ spaceId: string; batchId?: string }> {
+    return this.withWindow(windowId, async () => {
+      const existing = this.bindings.get(windowId);
+      const win = await this.getWindow(windowId);
+      if (!this.isManageable(win)) throw new RpcError('NOT_FOUND', 'That window is no longer open.');
+      const urls = (win.tabs ?? []).filter((t) => !this.isFixture(t)).map((t) => this.tabUrl(t));
+      const { result: space, batchId } = await this.lib.commit(async (w) => {
+        const cur = existing ? await w.get('spaces', existing.spaceId) : undefined;
+        if (cur) return w.patch('spaces', cur, { isTemporary: false, ...(title ? { title } : {}), ...(color ? { color } : {}) });
+        return w.create('spaces', this.lib.spaceFields(this.now(), { title: title?.trim() || smartSessionTitle(urls), color: color ?? 'blue', groupId }));
+      }, { undoLabel: 'Adopt window as a space', windowContext: windowId });
+      if (!existing) await this.bind(windowId, space.id);
+      await this.ensureHomeTab(windowId);
+      await this.saveWindow(windowId, 'adopt', true);
+      return { spaceId: space.id, batchId };
+    });
+  }
+
+  // ------------------------------------------------------------------------------------------
+  // Keeping live tabs in step with library edits (move, close, undo, restore)
+  // ------------------------------------------------------------------------------------------
+
+  /**
+   * After the library changed under an open Space: close browser tabs whose saved tab is gone or
+   * moved away, and open saved tabs that have no browser tab (a few at once; more stay not-loaded).
+   */
+  async syncLive(spaceId: string, openAll = false): Promise<void> {
+    const windowId = this.windowOfSpace(spaceId);
+    const records = await this.lib.tabsOf(spaceId);
+    const alive = new Set(records.map((r) => r.id));
+    if (windowId === undefined) {
+      for (const [cid, e] of [...this.vaultTabs, ...this.parked]) {
+        if (e.spaceId === spaceId && !alive.has(e.tabId)) { this.vaultTabs.delete(cid); this.parked.delete(cid); await soft(() => this.c.tabs.remove(cid)); }
+      }
+      return;
+    }
+    await this.fenced(windowId, async () => {
+      const b = this.bindings.get(windowId);
+      if (!b) return;
+      const gone = Object.entries(b.tabMap).filter(([, rid]) => !alive.has(rid));
+      const closing: number[] = [];
+      for (const [cid, rid] of gone) {
+        delete b.tabMap[cid];
+        const rec = await this.lib.get('tabs', rid);
+        const dest = rec && rec.state === 0 ? this.bindings.get(this.windowOfSpace(rec.spaceId) ?? -1) : undefined;
+        if (dest) {
+          // Moved to a Space that is open in another window: move the live tab there too.
+          const moved = await soft(() => this.tabOp(() => this.c.tabs.move(Number(cid), { windowId: dest.windowId, index: -1 })));
+          if (moved) { dest.tabMap[cid] = rid; continue; }
+        }
+        closing.push(Number(cid));
+      }
+      await this.ensureAnchor(windowId, closing);
+      await this.removeTabs(closing);
+      const mapped = new Set(Object.values(b.tabMap));
+      const skip = new Set([...b.deferredTabIds, ...(b.heldRemovals ?? [])]);
+      const missing = records.filter((r) => !mapped.has(r.id) && !skip.has(r.id));
+      const openable = missing.filter((r) => isRestorableUrl(r.url, { extensionOrigin: this.origin }));
+      if (openAll || openable.length <= SYNC_OPEN_MAX) Object.assign(b.tabMap, await this.createTabs(windowId, openable, []));
+      const now = new Set(Object.values(b.tabMap));
+      b.deferredTabIds = [...new Set([...b.deferredTabIds.filter((id) => alive.has(id)), ...missing.filter((r) => !now.has(r.id)).map((r) => r.id)])];
+      await this.persistRuntime();
+    });
+  }
+
+  private async syncMany(spaceIds: Iterable<string>): Promise<void> {
+    for (const id of new Set(spaceIds)) await this.syncLive(id);
+  }
+
+  private async closeTabs(spaceId: string, tabIds: string[], label: string): Promise<string | undefined> {
+    const { batchId } = await this.lib.commit(async (w) => {
+      for (const id of tabIds) { const r = await w.get('tabs', id); if (r && r.spaceId === spaceId && r.state === 0) w.patch('tabs', r, { state: 2 }); }
+    }, { undoLabel: label });
+    const b = this.bindings.get(this.windowOfSpace(spaceId) ?? -1);
+    if (b) b.deferredTabIds = b.deferredTabIds.filter((id) => !tabIds.includes(id));
+    await this.syncLive(spaceId);
+    return batchId;
+  }
+
+  private async moveTabs(tabIds: string[], fromSpaceId: string, toSpaceId: string, copy = false): Promise<string | undefined> {
+    if (fromSpaceId === toSpaceId) return undefined;
+    const to = await this.lib.get('spaces', toSpaceId);
+    if (!to || to.state === 2) throw new RpcError('NOT_FOUND', 'That space no longer exists.');
+    const end = (await this.lib.tabsOf(toSpaceId)).length;
+    const { batchId } = await this.lib.commit(async (w) => {
+      let i = 0;
+      for (const id of tabIds) {
+        const r = await w.get('tabs', id);
+        if (!r || r.spaceId !== fromSpaceId || r.state !== 0) continue;
+        if (copy) w.create('tabs', this.lib.tabFields(this.now(), toSpaceId, { url: r.url, title: r.title, order: end + i++, favIconUrl: r.favIconUrl }));
+        else w.patch('tabs', r, { spaceId: toSpaceId, order: end + i++, tabGroupId: undefined, pinned: false });
+      }
+    }, { undoLabel: `${copy ? 'Copy' : 'Move'} ${tabIds.length} tab${tabIds.length === 1 ? '' : 's'} to ${to.title}` });
+    const fromB = this.bindings.get(this.windowOfSpace(fromSpaceId) ?? -1);
+    if (fromB && !copy) fromB.deferredTabIds = fromB.deferredTabIds.filter((id) => !tabIds.includes(id));
+    await this.syncMany([fromSpaceId, toSpaceId]);
+    return batchId;
+  }
+
+  /** Moves a browser tab (the "current tab" of a shortcut) into a Space, saving it first if needed. */
+  private async moveChromeTab(chromeTabId: number, toSpaceId: string, copy = false): Promise<string | undefined> {
+    const tab = await soft(() => this.c.tabs.get(chromeTabId));
+    if (!tab || this.isFixture(tab)) throw new RpcError('NOT_FOUND', 'That tab is no longer open.');
+    let b = this.bindings.get(tab.windowId);
+    if (!b) b = await this.withWindow(tab.windowId, () => this.captureWindow(tab.windowId));
+    if (!b) throw new RpcError('NOT_FOUND', 'That tab cannot be moved.');
+    await this.saveWindow(tab.windowId, 'quick-move', true);
+    const rid = b.tabMap[chromeTabId];
+    if (!rid) throw new RpcError('NOT_FOUND', 'That tab cannot be moved.');
+    return this.moveTabs([rid], b.spaceId, toSpaceId, copy);
+  }
+
+  // ------------------------------------------------------------------------------------------
+  // Shortcuts and the toolbar button
+  // ------------------------------------------------------------------------------------------
+
+  /** Brings Tabla's UI to the front of a window: its Home Tab, or a new Tabla tab if there is none. */
+  async openUi(windowId: number): Promise<void> {
+    if (this.settings.hostMode === 'sidePanel') return;
+    const tabs = (await soft(() => this.c.tabs.query({ windowId }))) ?? [];
+    const home = tabs.find((t) => this.isHome(t));
+    if (home) {
+      if (home.discarded || home.status === 'unloaded') await soft(() => this.c.tabs.reload(home.id!));
+      await soft(() => this.c.tabs.update(home.id!, { active: true }));
+    } else await soft(() => this.c.tabs.create({ windowId, url: this.homeUrl, active: true, ...(this.bindings.has(windowId) ? { pinned: true, index: 0 } : {}) }));
+    await soft(() => this.c.windows.update(windowId, { focused: true }));
+  }
+
+  /**
+   * A keyboard command. The intent is written to storage.session before anything else, so a worker
+   * that was asleep still opens the right overlay once the UI connects. `tab` is the active tab at
+   * the time of the keypress: for "move current tab" that is the subject, unless it is Tabla itself.
+   */
+  async onCommand(command: string, tab?: Tab): Promise<void> {
+    const windowId = tab?.windowId ?? (await soft(() => this.c.windows.getLastFocused()))?.id;
+    if (windowId === undefined) return;
+    const intents: Record<string, UiIntent['intent']> = { 'universal-search': 'search', 'quick-switcher': 'switcher', 'new-space': 'new-space', 'quick-save-move': 'quick-move', 'open-manager': 'palette', 'close-space': 'close-space' };
+    if (command === 'collapse-other-groups') return this.collapseOtherGroups(windowId, tab);
+    const intentName = intents[command];
+    if (!intentName) return;
+    const stored = (await this.c.storage.session.get('lastActive')).lastActive as typeof this.lastActive | undefined;
+    const fixture = !tab || tab.url?.startsWith(this.origin) || tab.pendingUrl?.startsWith(this.origin);
+    const subjectTabId = fixture ? stored?.[windowId]?.chromeTabId : tab.id;
+    const intent: UiIntent = { windowId, intent: intentName, at: this.p.clock.now(), ...(subjectTabId !== undefined ? { subjectTabId } : {}) };
+    await this.c.storage.session.set({ [`uiIntent:${windowId}`]: intent });
+    await this.ready;
+    if (this.bootError) return;
+    if (command === 'close-space') {
+      const b = this.bindings.get(windowId);
+      await this.c.storage.session.remove(`uiIntent:${windowId}`);
+      if (b) { await this.closeSpace(b.spaceId); await this.emit(); }
+      return;
+    }
+    for (const port of this.ports) { try { port.postMessage({ type: 'UI_INTENT', intent }); } catch { /* port closed */ } }
+    await this.openUi(windowId);
+  }
+
+  async onActionClicked(tab?: Tab): Promise<void> {
+    await this.ready;
+    const windowId = tab?.windowId ?? (await soft(() => this.c.windows.getLastFocused()))?.id;
+    if (windowId !== undefined) await this.openUi(windowId);
+  }
+
+  private async collapseOtherGroups(windowId: number, tab?: Tab): Promise<void> {
+    for (const g of (await soft(() => this.c.tabGroups.query({ windowId }))) ?? []) if (g.id !== tab?.groupId) await soft(() => this.c.tabGroups.update(g.id, { collapsed: true }));
+  }
+
+  override async onAlarm(alarm: { name: string }): Promise<void> {
+    await super.onAlarm(alarm);
+    if (this.bootError) return;
+    if (alarm.name === ALARM.backup && this.settings.backupEnabled && !this.frozen()) await this.backup.run().catch((e) => this.p.log('backup failed', e));
+    if (alarm.name === ALARM.parkedGrace) await this.sweepParked();
+  }
+
+  onDownloadChanged(delta: { id: number; state?: { current?: string } }): void { this.backup?.onDownloadChanged(delta); }
+
+  onConnect(port: chrome.runtime.Port): void {
+    this.ports.add(port);
+    port.onDisconnect.addListener(() => this.ports.delete(port));
+  }
+
+  // ------------------------------------------------------------------------------------------
+  // RPC
+  // ------------------------------------------------------------------------------------------
+
+  async handleMessage(message: unknown): Promise<SwRpcResponse> {
+    try {
+      await this.ready;
+      if (this.bootError) throw this.bootError;
+      const parsed = SwRpcRequestSchema.safeParse(message);
+      if (!parsed.success) throw new RpcError('BAD_REQUEST', 'Unknown or malformed request.');
+      return { ok: true, data: await this.rpc(parsed.data) };
+    } catch (err) {
+      const code: ErrorCode = err instanceof RpcError ? err.code : err instanceof SchemaVersionError ? 'SCHEMA_VERSION' : err instanceof InvalidFileError ? 'INVALID_FILE' : 'INTERNAL';
+      if (code === 'INTERNAL') this.p.log('rpc failed', (message as { type?: string })?.type, err);
+      return { ok: false, code, message: (err as Error)?.message ?? 'Something went wrong.' };
+    }
+  }
+
+  /** Destructive confirmations carry the library clock they were opened at; a change since then refuses. */
+  private guard(expected: string | undefined): void {
+    if (expected !== undefined && expected !== this.lib.libraryHlc()) throw new RpcError('STALE', 'Your spaces changed while this was open. Check again and confirm.');
+  }
+
+  private async rpc(req: SwRpcRequest): Promise<unknown> {
+    const readOnly = req.type === 'GET_STATE' || req.type === 'UI_READY' || req.type.startsWith('LIST_') || req.type === 'PREVIEW_WORKONA';
+    await this.checkDeadlines(!readOnly);
+    if (this.restoring && !readOnly) throw new RpcError('RECOVERING', 'Tabla is restoring your windows. Try again in a moment.');
+    const toast = (message: string, batchId?: string) => this.emit({ message, ...(batchId ? { batchId } : {}) });
+    const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
+
+    switch (req.type) {
+      case 'GET_STATE':
+        if (req.sinceRev !== undefined && req.sinceRev === this.stateRev) return { upToDate: true, stateRev: this.stateRev, intent: req.windowId === undefined ? undefined : await this.takeIntent(req.windowId) };
+        return this.fullState(req.windowId);
+      case 'UI_READY':
+        if (req.usageBytes !== undefined) this.storageInfo = { usageBytes: req.usageBytes, persisted: !!req.persisted };
+        return { ok: true };
+      case 'SWITCH_SPACE': return this.switchSpace(req.windowId, req.targetSpaceId, req.openInNewWindow);
+      case 'ADOPT_WINDOW': {
+        const r = await this.adoptWindow(req.windowId, req.title, req.color, req.groupId);
+        await toast('Window adopted as a space', r.batchId);
+        return r;
+      }
+      case 'DISMISS_FIRST_RUN':
+        if (this.firstRunOffer) { this.firstRunOffer = { ...this.firstRunOffer, dismissed: true }; await this.lib.setMeta('firstRunOffer', this.firstRunOffer); }
+        return this.emit();
+      case 'CLOSE_SPACE': await this.closeSpace(req.spaceId); return this.emit();
+      case 'CLOSE_ALL_SPACES':
+      case 'CLOSE_ALL_UNSAVED_SPACES': {
+        const onlyTemp = req.type === 'CLOSE_ALL_UNSAVED_SPACES';
+        const open = new Set([...[...this.bindings.values()].filter((b) => b.windowId !== req.exceptWindowId).map((b) => b.spaceId), ...[...this.vaultTabs.values()].map((e) => e.spaceId)]);
+        for (const id of open) { const s = await this.lib.get('spaces', id); if (s && (!onlyTemp || s.isTemporary)) await this.closeSpace(id); }
+        return this.emit();
+      }
+      case 'CLEAR_UNSAVED_CLOSED': {
+        this.guard(req.expectedLibraryHlc);
+        const bound = new Set([...this.bindings.values()].map((b) => b.spaceId));
+        const { result: n, batchId } = await this.lib.commit(async (w) => {
+          let count = 0;
+          for (const s of await this.lib.all('spaces')) if (s.isTemporary && s.state === 0 && !bound.has(s.id)) { w.patch('spaces', s, { state: 2 }); count += 1; }
+          return count;
+        }, { undoLabel: 'Clear unsaved' });
+        return toast(`Cleared ${plural(n, 'unsaved window')}`, batchId);
+      }
+      case 'CREATE_SPACE': {
+        const { result: space, batchId } = await this.lib.commit((w) => w.create('spaces', this.lib.spaceFields(this.now(), { title: req.title.trim() || 'Untitled', groupId: req.groupId, color: req.color ?? 'blue', isTemporary: req.isTemporary, spaceKind: req.spaceKind })), { undoLabel: `Create space ${req.title}` });
+        if (req.fromTabIds?.length && req.fromSpaceId) await this.moveTabs(req.fromTabIds, req.fromSpaceId, space.id);
+        if (req.openInWindowId !== undefined) await this.switchSpace(req.openInWindowId, space.id); else await toast(`Created ${space.title}`, batchId);
+        return { spaceId: space.id };
+      }
+      case 'UPDATE_SPACE': {
+        this.guard(req.expectedLibraryHlc);
+        const space = await this.lib.get('spaces', req.spaceId);
+        if (!space) throw new RpcError('NOT_FOUND', 'That space no longer exists.');
+        const patch: Partial<Space> = { ...req.patch };
+        if (patch.title !== undefined) { patch.title = patch.title.trim() || space.title; patch.isTemporary = false; patch.closedAt = undefined; } // naming an Unsaved session keeps it
+        if (patch.spaceKind !== undefined) { patch.spaceKindSource = 'user'; if (patch.spaceKind !== 'knowledge') patch.koshaSyncEnabled = false; }
+        const { batchId } = await this.lib.commit((w) => w.patch('spaces', space, patch), { undoLabel: `Edit ${space.title}` });
+        return toast(patch.title && patch.title !== space.title ? `Renamed to ${patch.title}` : 'Space updated', batchId);
+      }
+      case 'DUPLICATE_SPACE': {
+        const space = await this.lib.get('spaces', req.spaceId);
+        if (!space) throw new RpcError('NOT_FOUND', 'That space no longer exists.');
+        const tabs = await this.lib.tabsOf(space.id);
+        const { result: copy, batchId } = await this.lib.commit((w) => {
+          const s = w.create('spaces', { ...this.lib.spaceFields(this.now(), { title: `${space.title} copy`, groupId: space.groupId, color: space.color, spaceKind: space.spaceKind }), closedAt: undefined });
+          tabs.forEach((t, i) => w.create('tabs', this.lib.tabFields(this.now(), s.id, { url: t.url, title: t.title, order: i, pinned: t.pinned, favIconUrl: t.favIconUrl })));
+          return s;
+        }, { undoLabel: `Duplicate ${space.title}` });
+        await toast(`Duplicated as ${copy.title}`, batchId);
+        return { spaceId: copy.id };
+      }
+      case 'ARCHIVE_SPACE':
+      case 'DELETE_SPACE': {
+        this.guard(req.expectedLibraryHlc);
+        const space = await this.lib.get('spaces', req.spaceId);
+        if (!space) throw new RpcError('NOT_FOUND', 'That space no longer exists.');
+        const state = req.type === 'DELETE_SPACE' ? 2 : req.archived ? 1 : 0;
+        if (state !== 0) await this.closeSpace(space.id);
+        // One write on the Space row only: its tabs keep their own state and follow the parent when read.
+        const fresh = (await this.lib.get('spaces', req.spaceId))!;
+        const { batchId } = await this.lib.commit((w) => w.patch('spaces', fresh, { state }), { undoLabel: `${state === 2 ? 'Delete' : state === 1 ? 'Archive' : 'Unarchive'} ${space.title}` });
+        return toast(`${state === 2 ? 'Deleted' : state === 1 ? 'Archived' : 'Restored'} ${space.title}`, batchId);
+      }
+      case 'CREATE_GROUP': {
+        const order = (await this.lib.all('spaceGroups')).length;
+        const { result } = await this.lib.commit((w) => w.create('spaceGroups', this.lib.groupFields(this.now(), req.title.trim() || 'New section', order)));
+        await this.emit();
+        return { groupId: result.id };
+      }
+      case 'UPDATE_GROUP':
+      case 'DELETE_GROUP': {
+        const group = await this.lib.get('spaceGroups', req.groupId);
+        if (!group) throw new RpcError('NOT_FOUND', 'That section no longer exists.');
+        const { batchId } = await this.lib.commit(async (w) => {
+          if (req.type === 'UPDATE_GROUP') { w.patch('spaceGroups', group, req.patch); return; }
+          w.patch('spaceGroups', group, { state: 2 });
+          // Its Spaces are kept: they move to the top level.
+          for (const s of await this.lib.all('spaces')) if (s.groupId === group.id) w.patch('spaces', s, { groupId: null });
+        }, req.type === 'DELETE_GROUP' ? { undoLabel: `Delete section ${group.title}` } : {});
+        return req.type === 'DELETE_GROUP' ? toast(`Deleted section ${group.title}`, batchId) : this.emit();
+      }
+      case 'MOVE_TABS': {
+        const batchId = await this.moveTabs(req.tabIds, req.fromSpaceId, req.toSpaceId, req.copy);
+        const to = await this.lib.get('spaces', req.toSpaceId);
+        if (req.openInWindowId !== undefined) await this.switchSpace(req.openInWindowId, req.toSpaceId);
+        return toast(`${req.copy ? 'Copied' : 'Moved'} ${plural(req.tabIds.length, 'tab')} to ${to?.title ?? 'space'}`, batchId);
+      }
+      case 'MOVE_CHROME_TAB': {
+        const batchId = await this.moveChromeTab(req.chromeTabId, req.toSpaceId, req.copy);
+        return toast(`${req.copy ? 'Copied' : 'Moved'} tab to ${(await this.lib.get('spaces', req.toSpaceId))?.title ?? 'space'}`, batchId);
+      }
+      case 'CLOSE_TABS': return toast(`Closed ${plural(req.tabIds.length, 'tab')}`, await this.closeTabs(req.spaceId, req.tabIds, `Close ${plural(req.tabIds.length, 'tab')}`));
+      case 'SORT_TABS': {
+        const tabs = await this.lib.tabsOf(req.spaceId);
+        const key = (t: TabRecord) => (req.by === 'domain' ? `${domainOf(t.url)}\u0000${t.title}` : t.title).toLowerCase();
+        const sorted = [...tabs].sort((a, b) => Number(b.pinned) - Number(a.pinned) || (key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0));
+        const { batchId } = await this.lib.commit((w) => { sorted.forEach((t, i) => w.patch('tabs', t, { order: i })); }, { undoLabel: 'Sort tabs' });
+        const windowId = this.windowOfSpace(req.spaceId);
+        if (windowId !== undefined) await this.fenced(windowId, async () => {
+          const b = this.bindings.get(windowId)!;
+          const cidOf = new Map(Object.entries(b.tabMap).map(([cid, rid]) => [rid, Number(cid)]));
+          for (const t of sorted) { const cid = cidOf.get(t.id); if (cid !== undefined && !t.pinned) await soft(() => this.tabOp(() => this.c.tabs.move(cid, { index: -1 }))); }
+        });
+        return toast('Tabs sorted', batchId);
+      }
+      case 'RELOAD_TABS': {
+        const b = this.bindings.get(this.windowOfSpace(req.spaceId) ?? -1);
+        for (const cid of Object.keys(b?.tabMap ?? {})) await soft(() => this.c.tabs.reload(Number(cid)));
+        return { ok: true };
+      }
+      case 'FOCUS_TAB': {
+        const rec = await this.lib.get('tabs', req.tabId);
+        if (!rec || rec.state !== 0) throw new RpcError('NOT_FOUND', 'That tab is no longer saved.');
+        if (req.newCopy || req.background) {
+          if (!isRestorableUrl(rec.url, { extensionOrigin: this.origin })) throw new RpcError('BAD_REQUEST', 'This address cannot be opened.');
+          await this.c.tabs.create({ windowId: req.windowId, url: normalizeRestorableUrl(rec.url), active: !req.background });
+          return { ok: true };
+        }
+        const space = await this.lib.get('spaces', req.spaceId);
+        if (space) await this.lib.commit((w) => w.patch('spaces', space, { activeTabId: rec.id }));
+        let windowId = this.windowOfSpace(req.spaceId);
+        if (windowId === undefined) windowId = (await this.switchSpace(req.windowId, req.spaceId)).windowId;
+        const b = this.bindings.get(windowId);
+        let cid = Object.entries(b?.tabMap ?? {}).find(([, rid]) => rid === rec.id)?.[0];
+        if (cid === undefined && b?.deferredTabIds.includes(rec.id)) cid = String(await this.loadDeferred(b, rec));
+        if (cid !== undefined) { await soft(() => this.c.tabs.update(Number(cid), { active: true })); await soft(() => this.c.windows.update(windowId!, { focused: true })); }
+        return { ok: true };
+      }
+      case 'OPEN_URL':
+        if (!isRestorableUrl(req.url, { extensionOrigin: this.origin })) throw new RpcError('BAD_REQUEST', 'This address cannot be opened.');
+        await this.c.tabs.create({ windowId: req.windowId, url: normalizeRestorableUrl(req.url), active: !req.background });
+        return { ok: true };
+      case 'MUTE_SPACE_TABS': {
+        // Only this Space's tabs: its Vault or parked tabs, or its window's tabs when it is open.
+        const b = this.bindings.get(this.windowOfSpace(req.spaceId) ?? -1);
+        const ids = b ? Object.keys(b.tabMap).map(Number) : [...this.vaultTabs, ...this.parked].filter(([, e]) => e.spaceId === req.spaceId).map(([cid]) => cid);
+        for (const cid of ids) await soft(() => this.c.tabs.update(cid, { muted: req.muted }));
+        return this.emit();
+      }
+      case 'LOAD_DEFERRED_TAB': {
+        const b = this.bindings.get(this.windowOfSpace(req.spaceId) ?? -1);
+        const rec = await this.lib.get('tabs', req.tabId);
+        if (!b || !rec || !b.deferredTabIds.includes(rec.id)) throw new RpcError('NOT_FOUND', 'That tab is already loaded or gone.');
+        await this.loadDeferred(b, rec);
+        return this.emit();
+      }
+      case 'RESOLVE_SHRINK': {
+        const b = this.bindings.get(req.windowId);
+        if (!b?.shrink) return { ok: true };
+        const held = b.heldRemovals ?? [];
+        b.shrink = undefined;
+        b.heldRemovals = undefined;
+        if (req.action === 'keep') return toast(`Kept the smaller window`, await this.closeTabs(b.spaceId, held, `Remove ${plural(held.length, 'tab')} missing from the window`));
+        await this.syncLive(b.spaceId, true);
+        return toast(`Restored ${plural(held.length, 'tab')}`);
+      }
+      case 'LIST_SNAPSHOTS': return this.snaps.list(req.spaceId) satisfies Promise<SnapshotView[]>;
+      case 'RESTORE_SNAPSHOT': {
+        this.guard(req.expectedLibraryHlc);
+        const snap = await this.snaps.get(req.spaceId, req.snapshotId);
+        if (!snap) throw new RpcError('NOT_FOUND', 'That snapshot is no longer kept.');
+        const wanted = snap.tabs.filter((t) => !req.tabIds || req.tabIds.includes(t.id));
+        const end = (await this.lib.tabsOf(req.spaceId)).length;
+        const { result: n, batchId } = await this.lib.commit(async (w) => {
+          let count = 0;
+          for (const t of wanted) {
+            const rec = await w.get('tabs', t.id);
+            if (rec?.state === 0 && rec.spaceId === req.spaceId) continue; // still open: nothing to restore
+            if (rec && rec.spaceId === req.spaceId) w.patch('tabs', rec, { state: 0, url: t.url, strictUrlKey: strictUrlKey(t.url), looseUrlKey: looseUrlKey(t.url), title: t.title, order: end + count });
+            else w.create('tabs', this.lib.tabFields(this.now(), req.spaceId, { url: t.url, title: t.title, order: end + count, pinned: t.pinned }));
+            count += 1;
+          }
+          return count;
+        }, { undoLabel: `Restore tabs from a snapshot` });
+        await this.syncLive(req.spaceId);
+        await this.snapshot(req.spaceId, 'restore-snapshot', true);
+        await toast(`Restored ${plural(n, 'tab')}`, batchId);
+        return { restored: n };
+      }
+      case 'LIST_UNDO_JOURNAL': return (await this.lib.listUndo()).map((r): UndoEntryView => ({ batchId: r.batchId, at: r.at, label: r.label, undoneAt: r.undoneAt, expiresAt: r.expiresAt }));
+      case 'UNDO_BATCH': {
+        const r = await this.lib.undo(req.batchId);
+        if (!r) throw new RpcError('NOT_FOUND', 'That action can no longer be undone.');
+        await this.syncMany(r.affectedSpaceIds);
+        for (const b of [...this.bindings.values()]) { const s = await this.lib.get('spaces', b.spaceId); if (s?.state === 2) { this.bindings.delete(b.windowId); this.unmanaged.add(b.windowId); } }
+        await this.persistRuntime();
+        await this.emit({ message: r.skipped ? `Undone. ${plural(r.skipped, 'later edit')} left as is.` : 'Undone' });
+        return r;
+      }
+      case 'PREVIEW_WORKONA': return planWorkonaImport(req.rawJson, { includeEmptyArchived: false, importLegacyResourcesAsTabs: false }, this.now()).summary;
+      case 'IMPORT_WORKONA': {
+        const plan = planWorkonaImport(req.rawJson, req.options, this.now());
+        const { batchId } = await this.lib.commit((w) => {
+          for (const g of plan.groups) w.create('spaceGroups', g);
+          for (const s of plan.spaces) w.create('spaces', s);
+          for (const t of plan.tabs) w.create('tabs', t);
+        }, { undoLabel: 'Import from Workona' });
+        await this.snaps.recordGlobal('import', plan.summary, this.now());
+        await toast(`Imported ${plural(plan.summary.spaces + plan.summary.archivedSpaces, 'space')}`, batchId);
+        if (this.settings.backupEnabled) this.spawn(this.backup.run());
+        return { ...plan.summary, batchId };
+      }
+      case 'LIST_DUPLICATES': {
+        const spaces = new Map((await this.lib.all('spaces')).map((s) => [s.id, s]));
+        const tabs = (await this.lib.all('tabs')).filter((t) => t.state === 0 && spaces.get(t.spaceId)?.state !== 2);
+        return findDuplicates(tabs, req.spaceId) satisfies DuplicateGroup[];
+      }
+      case 'APPLY_DUPLICATE_CLEANUP': {
+        const spaces = new Set<string>();
+        const { batchId } = await this.lib.commit(async (w) => {
+          for (const id of req.removals) { const r = await w.get('tabs', id); if (r && r.state === 0) { w.patch('tabs', r, { state: 2 }); spaces.add(r.spaceId); } }
+        }, { undoLabel: `Close ${plural(req.removals.length, 'duplicate tab')}` });
+        await this.syncMany(spaces);
+        return toast(`Closed ${plural(req.removals.length, 'duplicate tab')}`, batchId);
+      }
+      case 'EXPORT_BACKUP': {
+        if (req.download === false) return { json: JSON.stringify(await this.backup.payload()) };
+        return this.backup.run(true) satisfies Promise<BackupStatus>;
+      }
+      case 'RESTORE_BACKUP': {
+        this.guard(req.expectedLibraryHlc);
+        const r = await this.backup.restore(req.rawJson);
+        await this.snaps.recordGlobal('restore-backup', r.counts, this.now());
+        await this.syncMany([...this.bindings.values()].map((b) => b.spaceId));
+        await toast(`Restored ${plural(r.counts.spaces, 'space')} from the backup`, r.batchId);
+        return r;
+      }
+      case 'CUSTOM_BACKUP_DIR_SET':
+        await this.lib.setMeta('customBackupDirLabel', req.label ?? null);
+        return this.emit();
+      case 'RECORD_FRECENCY': {
+        // Local only: no HLC, never synced.
+        const row = (await this.lib.db.get('localFrecency', req.looseUrlKey)) ?? { looseUrlKey: req.looseUrlKey, openCount: 0, lastOpenedAt: 0 };
+        await this.lib.db.put('localFrecency', { ...row, openCount: row.openCount + 1, lastOpenedAt: this.now() });
+        return { ok: true };
+      }
+      case 'LIST_FRECENCY': return this.lib.db.getAll('localFrecency');
+      case 'LIST_SEARCH_SNAPSHOT_TABS': return this.closedSnapshotTabs();
+      case 'UPDATE_SETTINGS': {
+        const { profileLabel, ...patch } = req.patch;
+        const before = this.settings;
+        this.settings = SettingsSchema.parse({ ...before, ...patch });
+        await this.lib.setMeta('settings', this.settings);
+        if (profileLabel && profileLabel !== this.profileLabel) {
+          // A new label means a new backup folder; the old one stays on disk and is listed in Settings.
+          const prior = this.backup.folder();
+          this.profileLabel = profileLabel;
+          await this.lib.setMeta('profileLabel', profileLabel);
+          this.backupStatus = { ...this.backupStatus, priorFolders: [...new Set([...this.backupStatus.priorFolders, prior])] };
+          await this.lib.setMeta('backupStatus', this.backupStatus);
+        }
+        if (before.hostMode !== this.settings.hostMode) await this.applyHostMode(true);
+        await soft(() => this.backup.schedule(this.settings.backupEnabled));
+        return this.emit();
+      }
+      case 'UPDATE_THEME': {
+        const custom = req.customTheme === undefined ? undefined : parseTheme(req.customTheme);
+        this.themeConfig = custom ? { presetId: custom.id, customTheme: custom } : { presetId: builtInTheme(req.presetId ?? this.themeConfig.presetId).id };
+        await this.lib.setMeta('themeConfig', this.themeConfig);
+        return this.emit();
+      }
+    }
+  }
+
+  private async loadDeferred(b: Binding, rec: TabRecord): Promise<number> {
+    if (!isRestorableUrl(rec.url, { extensionOrigin: this.origin })) throw new RpcError('BAD_REQUEST', 'This address cannot be opened by an extension.');
+    return this.fenced(b.windowId, async () => {
+      const t = await this.tabOp(() => this.c.tabs.create({ windowId: b.windowId, url: normalizeRestorableUrl(rec.url), active: true, pinned: rec.pinned }));
+      b.tabMap[t.id!] = rec.id;
+      b.deferredTabIds = b.deferredTabIds.filter((id) => id !== rec.id);
+      await this.persistRuntime();
+      return t.id!;
+    });
+  }
+
+  /**
+   * Search source: tabs that appear in a Space's recent snapshots but are not in it now, one entry
+   * per page (loose key), from the newest 20 snapshots of each Space.
+   */
+  private async closedSnapshotTabs(): Promise<Array<{ spaceId: string; url: string; title: string; at: number }>> {
+    const out: Array<{ spaceId: string; url: string; title: string; at: number }> = [];
+    for (const space of await this.lib.all('spaces')) {
+      if (space.state === 2) continue;
+      const open = new Set((await this.lib.tabsOf(space.id)).map((t) => t.looseUrlKey));
+      const seen = new Set<string>();
+      for (const snap of await this.snaps.list(space.id, SEARCH_INDEX_MAX_SNAPSHOTS_PER_SPACE)) {
+        for (const t of snap.tabs) {
+          const key = looseUrlKey(t.url);
+          if (open.has(key) || seen.has(key) || isNewTabUrl(t.url)) continue;
+          seen.add(key);
+          out.push({ spaceId: space.id, url: t.url, title: t.title, at: snap.at });
+        }
+      }
+    }
+    return out;
+  }
+
+  static readonly vaultTitle = BRAND.vaultTitle;
+}

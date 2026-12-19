@@ -15,7 +15,7 @@ export const THEME_ROLES = BASE_ROLES;
 
 const baseColors = Object.fromEntries(BASE_ROLES.map((r) => [r, ColorTokenSchema])) as Record<ThemeRole, typeof ColorTokenSchema>;
 const SpaceColorsSchema = z.object(Object.fromEntries(SPACE_COLORS.map((c) => [c, ColorTokenSchema])) as Record<SpaceColor, typeof ColorTokenSchema>);
-const VariantSchema = z.looseObject({
+const VariantSchema = z.object({
   ...(Object.fromEntries(BASE_ROLES.map((r) => [r, ColorTokenSchema.optional()])) as Record<ThemeRole, z.ZodOptional<typeof ColorTokenSchema>>),
   /** Text colour on top of `accent`. */
   accentInk: ColorTokenSchema.optional(),
@@ -23,17 +23,18 @@ const VariantSchema = z.looseObject({
 });
 
 export const THEME_FONTS = ['Inter', 'IBM Plex Sans', 'System UI', 'JetBrains Mono'] as const;
-export const ThemeSchemaV1 = z.looseObject({
+const ThemeShape = z.object({
   schemaVersion: z.literal(SCHEMA_VERSION),
   id: z.string().min(1).max(64),
   name: z.string().min(1).max(64),
   fontFamily: z.enum(THEME_FONTS),
   fontSizePx: z.number().int().min(12).max(18),
   density: z.enum(['compact', 'comfortable']),
-  colors: z.looseObject(baseColors),
+  colors: z.object(baseColors),
   variants: z.object({ dark: VariantSchema, light: VariantSchema }),
 });
-export type ThemeV1 = z.infer<typeof ThemeSchemaV1>;
+export const ThemeSchemaV1 = ThemeShape.loose();
+export type ThemeV1 = z.infer<typeof ThemeShape>;
 export type ThemeMode = 'dark' | 'light';
 export type Appearance = ThemeMode | 'system';
 
@@ -134,5 +135,5 @@ export function assertSchemaVersion(payload: unknown, what: string): void {
 
 export function parseTheme(raw: unknown): ThemeV1 {
   assertSchemaVersion(raw, 'This theme');
-  return ThemeSchemaV1.parse(raw);
+  return ThemeSchemaV1.parse(raw) as ThemeV1;
 }

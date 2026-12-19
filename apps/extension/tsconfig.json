@@ -1,0 +1,12 @@
+{
+  "extends": "./.wxt/tsconfig.json",
+  "compilerOptions": {
+    "jsx": "react-jsx",
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "skipLibCheck": true,
+    "resolveJsonModule": true,
+    "types": ["chrome", "node"]
+  },
+  "include": ["entrypoints", "src", "tests", "*.ts", "../../tests/fixtures/*.ts", ".wxt/types"]
+}

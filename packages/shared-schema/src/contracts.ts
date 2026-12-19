@@ -92,7 +92,7 @@ export type ShareBundle = z.infer<typeof ShareBundleV1>;
 export const ShortcutBindingSchema = z.object({ code: z.string(), alt: z.boolean(), ctrl: z.boolean(), meta: z.boolean(), shift: z.boolean() });
 export type ShortcutBinding = z.infer<typeof ShortcutBindingSchema>;
 
-export const SettingsSchema = z.looseObject({
+const SettingsShape = z.object({
   hostMode: z.enum(['homeTab', 'sidePanel']).default('homeTab'),
   switchMode: z.enum(['vault', 'close']).default('vault'),
   appearance: z.enum(['dark', 'light', 'system']).default(DEFAULT_APPEARANCE),
@@ -105,8 +105,9 @@ export const SettingsSchema = z.looseObject({
   backupEnabled: z.boolean().default(true),
   shortcuts: z.record(z.string(), ShortcutBindingSchema).default({}),
 });
-export type Settings = z.infer<typeof SettingsSchema>;
-export const DEFAULT_SETTINGS: Settings = SettingsSchema.parse({});
+export const SettingsSchema = SettingsShape.loose();
+export type Settings = z.infer<typeof SettingsShape>;
+export const DEFAULT_SETTINGS: Settings = SettingsShape.parse({});
 
 export const ThemeConfigSchema = z.object({ presetId: z.string().default(DEFAULT_THEME_ID), customTheme: ThemeSchemaV1.optional() });
 export type ThemeConfig = { presetId: string; customTheme?: ThemeV1 };
@@ -168,7 +169,7 @@ export interface DuplicateGroup { key: string; match: 'strict' | 'loose'; spaceI
 const id = z.string().min(1);
 const win = z.number().int();
 const hlcGuard = z.string().optional();
-const SpacePatch = SpaceSchema.pick({ title: true, description: true, color: true, groupId: true, order: true, spaceKind: true, koshaSyncEnabled: true }).partial();
+const SpacePatch = SpaceSchema.strip().pick({ title: true, description: true, color: true, groupId: true, order: true, spaceKind: true, koshaSyncEnabled: true }).partial();
 
 export const SwRpcRequestSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('GET_STATE'), sinceRev: z.number().optional(), windowId: win.optional() }),
@@ -185,7 +186,7 @@ export const SwRpcRequestSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('ARCHIVE_SPACE'), spaceId: id, archived: z.boolean(), expectedLibraryHlc: hlcGuard }),
   z.object({ type: z.literal('DELETE_SPACE'), spaceId: id, expectedLibraryHlc: hlcGuard }),
   z.object({ type: z.literal('CREATE_GROUP'), title: z.string() }),
-  z.object({ type: z.literal('UPDATE_GROUP'), groupId: id, patch: SpaceGroupSchema.pick({ title: true, order: true, collapsed: true }).partial() }),
+  z.object({ type: z.literal('UPDATE_GROUP'), groupId: id, patch: SpaceGroupSchema.strip().pick({ title: true, order: true, collapsed: true }).partial() }),
   z.object({ type: z.literal('DELETE_GROUP'), groupId: id }),
   z.object({ type: z.literal('MOVE_TABS'), tabIds: z.array(id), fromSpaceId: id, toSpaceId: id, copy: z.boolean().optional(), openInWindowId: win.optional() }),
   z.object({ type: z.literal('MOVE_CHROME_TAB'), chromeTabId: z.number().int(), toSpaceId: id, copy: z.boolean().optional() }),
@@ -211,7 +212,7 @@ export const SwRpcRequestSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('RECORD_FRECENCY'), looseUrlKey: z.string() }),
   z.object({ type: z.literal('LIST_FRECENCY') }),
   z.object({ type: z.literal('LIST_SEARCH_SNAPSHOT_TABS') }),
-  z.object({ type: z.literal('UPDATE_SETTINGS'), patch: SettingsSchema.partial().extend({ profileLabel: z.string().min(1).max(40).optional() }) }),
+  z.object({ type: z.literal('UPDATE_SETTINGS'), patch: SettingsShape.partial().extend({ profileLabel: z.string().min(1).max(40).optional() }) }),
   z.object({ type: z.literal('UPDATE_THEME'), presetId: z.string().optional(), customTheme: z.unknown().optional() }),
   z.object({ type: z.literal('UI_READY'), windowId: win, persisted: z.boolean().optional(), usageBytes: z.number().optional() }),
 ]);
@@ -244,7 +245,7 @@ export const McpTools = {
 // Backup file
 // ---------------------------------------------------------------------------------------------
 
-export const BackupFileV1 = z.looseObject({
+const BackupFileShape = z.object({
   schemaVersion: z.literal(SCHEMA_VERSION),
   app: z.literal('tabla'),
   exportedAt: z.number(),
@@ -255,4 +256,5 @@ export const BackupFileV1 = z.looseObject({
   tabs: z.array(TabRecordSchema),
   tabGroups: z.array(TabGroupRecordSchema),
 });
-export type BackupFile = z.infer<typeof BackupFileV1>;
+export const BackupFileV1 = BackupFileShape.loose();
+export type BackupFile = z.infer<typeof BackupFileShape>;
