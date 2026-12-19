@@ -1,8 +1,7 @@
-import { ulid } from 'ulid';
 import { LOCK, UNDO_RETENTION_DAYS, createHlcClock, stampNew, stampPatch, type EntityByStore, type EntityStore, type HlcClock, type LibraryView, type TabGroupRecord, type TabRecord } from '@tabla/shared-schema';
 import type { Platform } from '../platform';
 import type { Db, UndoOp, UndoRow } from './db';
-import { groupFields, spaceFields, tabFields } from './fields';
+import { groupFields, newId, spaceFields, tabFields } from './fields';
 
 type AnyEntity = EntityByStore[EntityStore];
 const STORES: EntityStore[] = ['spaceGroups', 'spaces', 'tabs', 'tabGroups'];
@@ -141,7 +140,7 @@ export class Library {
       const tx = this.db.transaction(['spaceGroups', 'spaces', 'tabs', 'tabGroups', 'undoJournal', 'meta'], 'readwrite');
       for (const { store, post } of w.ops.values()) void tx.objectStore(store).put(post as never);
       if (opts.undoLabel && w.ops.size) {
-        batchId = ulid(now);
+        batchId = newId(now); // monotonic, so two commits in one millisecond still list newest first
         const ops: UndoOp[] = [...w.ops.values()].map(({ store, pre, post }) => ({ store, id: post.id, pre: pre as Record<string, unknown> | null, post: post as Record<string, unknown> }));
         const row: UndoRow = { batchId, at: now, expiresAt: now + UNDO_RETENTION_DAYS * DAY_MS, label: opts.undoLabel, ops, windowContext: opts.windowContext };
         void tx.objectStore('undoJournal').put(row);

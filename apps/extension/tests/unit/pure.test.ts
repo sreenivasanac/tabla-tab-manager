@@ -23,6 +23,12 @@ describe('re-bind scoring', () => {
     expect(isRebindMatch(scoreMatch([...space, ...keys('x', 1)], space), 10, 0.5)).toBe(true); // 10/11 containment
     expect(isRebindMatch(scoreMatch([...space.slice(0, 4), ...keys('x', 2)], space), 10, 0.5)).toBe(false); // containment 0.67, coverage 0.4
     expect(isRebindMatch(scoreMatch(space.slice(0, 5), space), 10, 0.5)).toBe(true);
+    // Containment alone: six of the Space's tabs but four strangers (0.6 of the window).
+    expect(scoreMatch([...space.slice(0, 6), ...keys('x', 4)], space)).toEqual({ overlap: 6, containment: 0.6, coverage: 0.6 });
+    expect(isRebindMatch(scoreMatch([...space.slice(0, 6), ...keys('x', 4)], space), 10, 0.5)).toBe(false);
+    // Overlap alone: two tabs of a four-tab Space pass both ratios but are too few to trust.
+    expect(scoreMatch(space.slice(0, 2), space.slice(0, 4))).toEqual({ overlap: 2, containment: 1, coverage: 0.5 });
+    expect(isRebindMatch(scoreMatch(space.slice(0, 2), space.slice(0, 4)), 4, 0.5)).toBe(false);
     expect(isRebindMatch(scoreMatch(space.slice(0, 5), space), 10, 0.8)).toBe(false); // post-boot is stricter
   });
 

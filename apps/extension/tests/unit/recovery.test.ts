@@ -78,6 +78,7 @@ describe('B1: browser restart', () => {
     await w.fx.userOpenTab(anyWin.id, u('a/0'));
     await w.fx.userCloseTab(anyWin.tabs.at(-1)!.id);
     await w.fx.advance(2000);
+    await engine.saveWindow(anyWin.id, 'forced', true); // even a direct save is refused while frozen
     expect(engine.lib.libraryHlc()).toBe(hlcBefore);
     expect(await rpc(engine, { type: 'GET_STATE' })).toMatchObject({ runtime: { restoring: true } });
     expect((await engine.handleMessage({ type: 'CLOSE_SPACE', spaceId: a.spaceId }))).toMatchObject({ ok: false, code: 'RECOVERING' });

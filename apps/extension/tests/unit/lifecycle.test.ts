@@ -141,14 +141,30 @@ describe('new windows and Unsaved', () => {
 
   it('two identical accidental windows dedupe to one Unsaved entry', async () => {
     const w = await installed();
-    for (let i = 0; i < 2; i++) {
-      const win = await w.fx.userOpenWindow([u('shop/cart'), u('shop/item')]);
-      await w.fx.advance(4000);
-      // Close one window while the other still exists so each close is an ordinary close.
-      await w.fx.userCloseWindow(win);
-      await w.fx.advance(1500);
-    }
-    expect(await unsavedClosed(w.engine)).toHaveLength(1);
+    const first = await w.fx.userOpenWindow([u('shop/cart'), u('shop/item')]);
+    const second = await w.fx.userOpenWindow([u('shop/cart'), u('shop/item')]);
+    await w.fx.advance(4000);
+    expect(w.engine.bindings.get(first)!.spaceId).not.toBe(w.engine.bindings.get(second)!.spaceId);
+    await w.fx.userCloseWindow(first);
+    await w.fx.advance(1500);
+    w.fx.clock.t += 60_000;
+    await w.fx.userCloseWindow(second);
+    await w.fx.advance(1500);
+    const closed = await unsavedClosed(w.engine);
+    expect(closed).toHaveLength(1);
+    expect(w.fx.clock.t - closed[0]!.closedAt!).toBeLessThan(5000); // the kept entry carries the latest close time
+  });
+
+  it('an unnamed session that ends up with no real page leaves nothing behind', async () => {
+    const w = await installed();
+    const win = await w.fx.userOpenWindow([u('docs/a')]);
+    await w.fx.advance(4000);
+    const tab = w.fx.windows.get(win)!.tabs.find((t) => t.url === u('docs/a'))!;
+    await w.fx.userNavigate(tab.id, 'chrome://extensions/');
+    await w.fx.advance(2000);
+    await w.fx.userCloseWindow(win);
+    await w.fx.advance(1500);
+    expect(await unsavedClosed(w.engine)).toHaveLength(0);
   });
 
   it('Ctrl+Shift+T: a reopened window re-binds to its Space and creates no Unsaved session', async () => {

@@ -62,7 +62,7 @@ export class FakeLocks implements LockApi {
 export class FakeChrome {
   readonly extId = 'fakeextensionidfakeextensionidfa';
   readonly clock = new FakeClock();
-  readonly locks = new FakeLocks();
+  locks = new FakeLocks();
   windows = new Map<number, FakeWindow>();
   groups = new Map<number, FakeGroup>();
   session: Record<string, unknown> = {};
@@ -248,7 +248,7 @@ export class FakeChrome {
 
   platform(dbName: string): Platform {
     return {
-      chrome: this.api as unknown as typeof chrome, clock: this.clock, locks: this.locks, dbName,
+      chrome: this.api as unknown as typeof chrome, clock: this.clock, locks: { request: (name, cb) => this.locks.request(name, cb) }, dbName,
       makeBlobUrl: async (json) => { const url = `blob:fake/${this.blobs.size + 1}`; this.blobs.set(url, json); return url; },
       revokeBlobUrl: async () => undefined,
       browserBrand: () => 'Chromium',

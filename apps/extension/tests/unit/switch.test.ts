@@ -266,6 +266,22 @@ describe('Vault switch (default)', () => {
     expect(w.fx.tab(audible.id)!.mutedInfo.muted).toBe(true);
     expect(w.fx.allTabs().filter((t) => t.mutedInfo.muted)).toHaveLength(1);
   });
+
+  it('never evicts a Vault tab whose saved copy is missing', async () => {
+    const { w, a, b } = await twoSpaces();
+    await rpc(w.engine, { type: 'SWITCH_SPACE', windowId: a.windowId, targetSpaceId: b.spaceId });
+    await w.fx.settle();
+    const [cid, entry] = [...w.engine.vaultTabs][0]!;
+    const rec = (await w.engine.lib.get('tabs', entry.tabId))!;
+    await w.engine.lib.db.put('tabs', { ...rec, state: 2 }); // simulate a save that never landed
+    await rpc(w.engine, { type: 'UPDATE_SETTINGS', patch: { vaultMaxLiveSpaces: 0, vaultMaxLiveTabs: 0 } });
+    const c = await namedSpace(w, 'C', urls('c', 1));
+    await rpc(w.engine, { type: 'CLOSE_SPACE', spaceId: c.spaceId });
+    await rpc(w.engine, { type: 'SWITCH_SPACE', windowId: a.windowId, targetSpaceId: c.spaceId });
+    await w.fx.settle();
+    expect(w.fx.tab(cid)).toBeDefined(); // the only copy of that page is the live tab: it stays
+    expect(w.fx.allTabs().filter((t) => t.url.includes('/a/'))).toHaveLength(1);
+  });
 });
 
 describe('Close-on-switch (opt-in)', () => {
