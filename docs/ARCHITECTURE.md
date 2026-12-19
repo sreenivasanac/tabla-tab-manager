@@ -152,7 +152,7 @@ tabla-tab-manager/
 ├── apps/extension/                   # Phase 1: WXT MV3 extension
 │   ├── wxt.config.ts                 # Pinned manifest.key, 4 suggested commands, permissions
 │   ├── entrypoints/
-│   │   ├── background.ts             # Single-writer SW, Web Locks, Vault/Close switch, WAL, suspender, alarms, native bridge
+│   │   ├── background.ts             # Single-writer SW, Web Locks, Vault/Close switch, WAL, alarms, native bridge
 │   │   ├── home/                     # Default UI host: Pinned Home Tab (3-pane)
 │   │   ├── sidepanel/                # Opt-in UI host: Chrome Side Panel (same <TablaApp />)
 │   │   ├── vault/                    # Minimized Hidden Vault sentinel ("Tabla — Hidden Tabs (Safe to Close)")
@@ -173,7 +173,7 @@ tabla-tab-manager/
 
 ### 7.2 Data Model, IndexedDB Schema & Universal HLC Rules
 
-Every mutable synced entity (`SpaceGroup`, `Space`, `TabRecord`, `TabGroupRecord`, `ResourceSection`, `ResourceItem`) carries:
+Every mutable synced entity (`SpaceGroup`, `Space`, `TabRecord`, `TabGroupRecord`) carries:
 - `id: string` (ULID)
 - `state: 0 | 1 | 2` (`0 = active`, `1 = archived`, `2 = deleted` permanent tombstone)
 - `hlc: HlcTimestamp` (`"<epochMs_13>:<counter_4hex>:<deviceId_8>"`)
@@ -184,8 +184,6 @@ Every mutable synced entity (`SpaceGroup`, `Space`, `TabRecord`, `TabGroupRecord
 - `Space`: `{ id, groupId, title, description?, color, order, isTemporary, activeTabId, lastOpenedAt, createdAt, state, hlc, fieldHlcs }`
 - `TabRecord`: `{ id, spaceId, url, strictUrlKey, looseUrlKey, title, favIconUrl?, order, pinned, pinnedScope: 'window'|'space', keepRunning, tabGroupId?, splitViewPairId?, lastActiveAt, state, pushedHlcByBackend?, hlc, fieldHlcs }` (`chromeGroupId ↔ tabGroupId` lives ONLY in live session memory, never persisted or synced; `favIconUrl` forbids inline `data:` blobs, rendering via `/_favicon/?pageUrl=`).
 - `TabGroupRecord`: `{ id, spaceId, title, color, collapsed, state, pushedHlcByBackend?, hlc, fieldHlcs }`
-- `ResourceSection`: `{ id, spaceId, title, description?, order, collapsed, state, pushedHlcByBackend?, hlc, fieldHlcs }`
-- `ResourceItem`: `{ id, spaceId, sectionId, url, strictUrlKey, looseUrlKey, title, customTitle, description?, kindLabel, order, state, pushedHlcByBackend?, hlc, fieldHlcs }`
 
 **Local-Only (Never Synced) IndexedDB Stores:**
 - `versions`: Coalesced checkpoint/delta snapshots (`SpaceSnapshot`). Autosave coalesces to **at most 1 snapshot per Space per 5 minutes** unless tab count changes by ≥3 tabs or an explicit event (`switch`, `close-space`, `import`, `sync-pull`, `first-run`, `mass-shrink-guard`, `manual`) occurs. Stores `activeTabId`, `tabGroups`, and `tabs`. Retains 500 per Space + 500 global.
@@ -197,7 +195,7 @@ Every mutable synced entity (`SpaceGroup`, `Space`, `TabRecord`, `TabGroupRecord
 **HLC Convergence & Tombstone Rules:**
 1. **Field-level merge:** For each field `f`, compare `incoming.fieldHlcs[f]` vs `local.fieldHlcs[f]` lexicographically (`epochMs` → `counter` → `deviceId` deterministic tie-break). Higher wins.
 2. **Non-cascading tombstone & visibility isolation:** Visibility (`state`) changes **only** through `fieldHlcs.state`; merges of other fields (like `title`) never alter `state` regardless of their HLC, so a late title edit can never resurrect a deleted Space. Deleting/archiving a Space writes **only the parent Space row** (O(1) IDB & sync write); children inherit visibility at read time, and hard compaction is local-only. Restoring creates a **new ULID** or flips `state` with strictly higher `fieldHlcs.state`.
-3. **Orphan guard:** If a child `TabRecord` or `ResourceItem` arrives whose parent `Space` is `state: 2`, it stays tombstoned/hidden; if parent hasn't arrived yet in a paginated pull, it is held in a pending buffer until page apply finishes.
+3. **Orphan guard:** If a child `TabRecord` arrives whose parent `Space` is `state: 2`, it stays tombstoned/hidden; if parent hasn't arrived yet in a paginated pull, it is held in a pending buffer until page apply finishes.
 4. **IDB Outbox, CAS Ack & Halt-on-Reject Chunking:** Dirty entities are queried from IDB (`hlc > pushedHlcByBackend[backendKey]`). On push ack, set `pushedHlc = pushed.hlc` **only if `row.hlc === pushed.hlc`** (mid-flight edits remain dirty). Push in dependency order (`tombstones → SpaceGroups → Spaces → TabGroups/Sections → Tabs/Resources`) and **halt subsequent chunks on any rejection**; repeatedly rejected items enter `meta.syncBlocked`.
 5. **Serialized Sync Session & Scoped Cursor Atomicity:** Never interleave push and pull per backend; bump `sessionEpoch` on backend/account/E2E-key changes to discard stale in-flight responses; pull waits for rejected-push reconciliation; trigger one authoritative `cursor = 0` full pull on first backend sight, `schemaVersion` bump, or capability change, committing cursor + migration marker in one IDB transaction.
 6. **Schema evolution & URL safety:** IndexedDB `onupgradeneeded` runs transactional migrations; unknown additive fields pass through; `schemaVersion > SUPPORTED_SCHEMA_VERSION` refuses cleanly without wiping local data. Every tab materialization path passes through `packages/shared-schema`'s single `isRestorableUrl()` allowlist (`http`, `https`, own `chrome-extension:`, `about:blank`, safe `chrome://` pages; rewrites `chrome://new-tab-page → chrome://newtab/`; blocks `chrome://quit|restart|crash|kill|hang`, `javascript:`, `data:`; `file://` requires explicit prompt).
@@ -207,7 +205,7 @@ Every mutable synced entity (`SpaceGroup`, `Space`, `TabRecord`, `TabGroupRecord
 All four phases program against these versioned TypeScript contracts (with Swift `Codable` and Rust `serde` mirrors):
 
 1. **`SyncEnvelopeV1` (Server & Cloud Sync):**
-   - `SyncItemV1`: `{ entityType: 'group'|'space'|'tab'|'tabGroup'|'resourceSection'|'resource', entityId: string, hlc: HlcTimestamp, state: 0|1|2, encrypted: boolean, payload: Record<string, unknown> | EncryptedPayloadV1 }`
+   - `SyncItemV1`: `{ entityType: 'group'|'space'|'tab'|'tabGroup', entityId: string, hlc: HlcTimestamp, state: 0|1|2, encrypted: boolean, payload: Record<string, unknown> | EncryptedPayloadV1 }`
    - `SyncPushRequestV1`: `{ schemaVersion: 1, deviceId: string, batchId: string, items: SyncItemV1[] }` (batched to `≤1 MiB` encoded JSON per request)
    - `SyncPushResponseV1`: `{ accepted: number, serverCursor: string, rejected: Array<{ entityType: string, entityId: string, hlc: HlcTimestamp, code: 'invalid'|'too_large'|'schema'|'conflict', message: string }>, conflicts: Array<{ entityType: string, entityId: string, serverItem: SyncItemV1 }> }`
    - `SyncPullResponseV1`: `{ schemaVersion: 1, serverCursor: string, hasMore: boolean, isEmptyStore: boolean, items: SyncItemV1[] }`
@@ -224,9 +222,9 @@ All four phases program against these versioned TypeScript contracts (with Swift
 4. **`FolderSyncV1` (Bidirectional Local Folder & iCloud Drive):**
    - Layout inside chosen folder: `manifest.json` (`{ schemaVersion: 1, devices: Record<deviceId, { label, lastSeenAt }> }`), `ops/<deviceId>.jsonl` (each device appends ONLY to its own file — zero cross-device clobber or iCloud conflict copies), `snapshots/<deviceId>-latest.json` (compacted atomic rename). Every reader merges all `ops/*.jsonl` by HLC.
 5. **`ShareBundleV1` (Read-Only Space Sharing):**
-   - `{ schemaVersion: 1, shareId: string, title: string, description?: string, createdAt: number, expiresAt?: number, spaces: Array<{ title: string, color: SpaceColor, tabs: Array<{ title: string, url: string }>, resourceSections: Array<{ title: string, description?: string, resources: Array<{ title: string, url: string, description?: string }> }> }> }`
+   - `{ schemaVersion: 1, shareId: string, title: string, description?: string, createdAt: number, expiresAt?: number, spaces: Array<{ title: string, color: SpaceColor, tabs: Array<{ title: string, url: string }> }> }`
 6. **`SwRpc` (UI ↔ Service Worker):**
-   - Discriminated union: `GET_STATE`, `SWITCH_SPACE`, `ADOPT_WINDOW`, `CLOSE_SPACE`, `CREATE_SPACE`, `UPDATE_SPACE`, `ARCHIVE_SPACE`, `DELETE_SPACE`, `MOVE_TABS`, `CLOSE_TABS`, `SUSPEND_TABS`, `SAVE_RESOURCES`, `RESTORE_SNAPSHOT`, `UNDO_BATCH`, `IMPORT_WORKONA`, `EXPORT_BACKUP`, `RESTORE_BACKUP`, `SEARCH_QUERY`, `SYNC_NOW`, `CREATE_SHARE`, `LIST_SHARES`, `REVOKE_SHARE`, `UPDATE_SETTINGS`.
+   - Discriminated union: `GET_STATE`, `SWITCH_SPACE`, `ADOPT_WINDOW`, `CLOSE_SPACE`, `CREATE_SPACE`, `UPDATE_SPACE`, `ARCHIVE_SPACE`, `DELETE_SPACE`, `MOVE_TABS`, `CLOSE_TABS`, `RESTORE_SNAPSHOT`, `UNDO_BATCH`, `IMPORT_WORKONA`, `EXPORT_BACKUP`, `RESTORE_BACKUP`, `SEARCH_QUERY`, `SYNC_NOW`, `CREATE_SHARE`, `LIST_SHARES`, `REVOKE_SHARE`, `UPDATE_SETTINGS`.
 7. **`McpTools` (`tabla-mcp`):**
    - `tabla_list_spaces({ includeArchived?: boolean, groupId?: string })`
    - `tabla_search({ query: string, scope?: ('tabs'|'resources'|'snapshots'|'archived')[], limit?: number })`
@@ -287,7 +285,6 @@ All four phases program against these versioned TypeScript contracts (with Swift
 | `REBIND_MIN_OVERLAP` / `CONT` / `COV` | `3` / `0.80` / `0.50` (`0.80` post-boot) | Two-sided global 1:1 re-bind thresholds |
 | `PARKED_SOUND_GRACE_MIN` | `5` | Audible-only parked tab grace in `'close'` mode |
 | `SYNC_RETRY_BASE_MS` / `MAX_MS` | `2000` / `60_000` | Exponential backoff (±20% jitter) + 5×5xx slow-probe |
-| `SUSPEND_KEEP_RECENT_COUNT` | `25` | Default auto-suspender threshold |
 | `LAZY_MATERIALIZE_THRESHOLD` | `30` | Active + 15 neighbors (atomic with groups/splits) |
 | `BRIDGE_CHUNK_BYTES` | `262_144` | 256 KiB chunk size for Native Messaging |
 | `SYNC_PUSH_MAX_BYTES` | `1_048_576` | 1 MiB encoded batch cap per `/api/v1/sync/push` |
@@ -317,7 +314,7 @@ Grounded in Workona's workspace model as **inspiration** (`03-workona-videos-key
 - **Typography (SIL OFL — bundled, MIT-repo safe):** `IBM Plex Sans` (UI) + `IBM Plex Mono` (shortcuts, counts, timestamps) with `tabular-nums`. *(Satoshi dropped due to ITF Free Font License repo-bundling restriction.)*
 - **Surfaces:** Warm-neutral Light (`--bg-canvas: #FAFAFA`, `--bg-surface: #FFFFFF`, `--bg-sidebar: #F4F4F5`, `--border-subtle: #E4E4E7`, `--text-primary: #18181B`, `--text-muted: #71717A`) and calm Charcoal Dark (`--bg-canvas: #111214`, `--bg-surface: #18191D`, `--bg-sidebar: #141518`, `--border-subtle: #27272A`, `--text-primary: #F4F4F5`, `--text-muted: #A1A1AA`).
 - **Space Accent Palette (7 Workona-compatible + neutral, WCAG AA):** `red`, `purple`, `orange`, `green`, `magenta`, `teal`, `blue`, `neutral`.
-- **Semantic Status:** `--status-open` (blue bar), `--status-suspended` (55% opacity + `⏸`), `--status-lazy` (dashed/hollow `○` + muted title), `--status-audible` (emerald glyph), `--status-warning` (amber), `--status-danger` (red).
+- **Semantic Status:** `--status-open` (blue bar), `--status-discarded` (55% opacity + `⏸`, set passively when Chrome's own Memory Saver unloaded the tab), `--status-lazy` (dashed/hollow `○` + muted title), `--status-audible` (emerald glyph), `--status-warning` (amber), `--status-danger` (red).
 - **Motion:** Restrained (`120–180 ms` ease-out, zero animation on keyboard arrows, `prefers-reduced-motion`).
 
 ### 8.4 State Matrix

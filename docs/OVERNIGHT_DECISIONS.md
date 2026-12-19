@@ -98,7 +98,35 @@ Recorded before autonomous overnight execution began (A1–A8):
 
 ## 4. Harness Run 2 — Phase 1: Core Chromium MV3 Extension MVP
 
-*(Launching interactively with `autopilot: false` and `claude-fable-5-2` medium builder; will record design mockup pick, clarifying/decision answers, PR link, merge status, 608-Space / 7,351-link benchmark, and API-price cost here.)*
+Run `b1ed1b747c83aaa77820b41ba4023a25`, interactive (`autopilot: false`), builder `claude-fable-5-2`. Build step finished 2026-12-19 on branch `t3/tabla-core-extension`; PR link and merge status are filled in by the later harness steps.
+
+**Owner decisions applied in the build**
+
+- Plan v2 approved. Mockup pick: "Familiar (Workona, modernised)", search trigger as a header pill, all seven flagged departures from Workona approved.
+- Build notes: the header search pill hints both `Alt+S` and `Ctrl/Cmd+K`; the All / Work / Knowledge control has extra right padding; Workona Slate dark is the default with all six themes built in.
+- Tab Suspender and per-tab Saved Resources are not built (dropped in plan v2).
+
+**Choices the builder made (reversible; listed for review)**
+
+- UI styling uses the approved mockups' own CSS and inline icons instead of Tailwind, shadcn/Base UI, sonner and lucide-react: the design was already drawn in plain CSS tokens, and this added no dependency.
+- The tab-loss guard steps in when one save would drop at least 5 loaded tabs and either 30% of them or more than 20.
+- Window-scoped pinned tabs stay in the window on a switch and remain saved only in the Space they were pinned in.
+- "Exact address" duplicates ignore in-page `#fragments` (the strict URL key drops them), so the synthetic fixture reports 2 exact duplicates, not the 1 written in research note 04 B4.
+- A browser start that arrives without `onStartup` (every known window id is gone) is treated as a restart.
+
+**Measured (Playwright Chromium, Apple Silicon Mac, 608 Spaces / 6,729 tabs; 7,351 links with legacy resources)**
+
+| What | Result | Target |
+|---|---|---|
+| Workona import, in the extension | 0.39 s | under 1.5 s |
+| Workona import of all 7,351 links, unit test | 0.18 s | under 1.5 s |
+| Search: overlay open to first result | 56 ms | under 300 ms |
+| Search: warm query to rendered results, p95 | 7.3 ms | under 10 ms |
+| Sidebar scroll | 60 fps, 31 rows in the DOM | 60 fps |
+| Switch between two 40-tab Spaces, Vault mode | 0.88 s there, 0.70 s back (0.4 s is the settle wait) | no target set |
+| Switch between two 40-tab Spaces, Close mode | 0.91 s there, 1.07 s back | no target set |
+
+Cost of paid services: $0.00.
 
 ---
 
