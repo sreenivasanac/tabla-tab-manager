@@ -358,6 +358,11 @@ export class EngineCore {
     this.startupSeen = true;
     await this.booted;
     if (this.bootError) return;
+    await this.beginStartupFreeze();
+  }
+
+  private async beginStartupFreeze(): Promise<void> {
+    if (this.restoring) return;
     this.restoring = true;
     const now = this.now();
     await this.c.storage.session.set({ startup: { restoreStartedAt: now, lastTabEventAt: now } satisfies StartupState });
@@ -452,6 +457,11 @@ export class EngineCore {
    * the Vault registry are checked against the live browser at once, with no quiet period.
    */
   async recoverAfterReload(): Promise<void> {
+    // No onStartup arrived, yet nothing we knew is still there: the browser restarted after all
+    // (an extension loaded from the command line is re-installed on every launch and gets
+    // onInstalled instead). Take the restart path so session restore is waited for.
+    const known = [...this.bindings.keys(), ...(this.vaultWindowId === null ? [] : [this.vaultWindowId])];
+    if (known.length > 0 && (await Promise.all(known.map((id) => soft(() => this.c.windows.get(id))))).every((w) => !w)) return this.beginStartupFreeze();
     for (const b of [...this.bindings.values()]) {
       const win = await this.getWindow(b.windowId);
       if (!this.isManageable(win)) { await this.finalizeWindowClosed(b.windowId); continue; }
@@ -479,6 +489,10 @@ export class EngineCore {
 
   /** Drops Vault entries whose tab is gone and closes Vault tabs no Space claims. */
   async verifyVault(): Promise<void> {
+    // A Vault window that is not the one on record is a leftover: close it. Its tabs are saved.
+    for (const w of (await soft(() => this.c.windows.getAll({ populate: true }))) ?? []) {
+      if (w.id !== this.vaultWindowId && (w.tabs ?? []).some((t) => this.isVaultSentinel(t))) { this.expectedWindowCloses.add(w.id!); await soft(() => this.c.windows.remove(w.id!)); }
+    }
     const win = this.vaultWindowId === null ? undefined : await this.getWindow(this.vaultWindowId);
     if (!win) { this.vaultWindowId = null; this.vaultTabs.clear(); this.vaultLru = []; return; }
     const live = new Map((win.tabs ?? []).map((t) => [t.id!, t]));

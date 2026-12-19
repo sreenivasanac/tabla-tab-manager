@@ -94,6 +94,21 @@ describe('B1: browser restart', () => {
     expect(await unsavedClosed(engine)).toHaveLength(0);
   });
 
+  it('a restart that arrives without onStartup (every known window id is gone) still takes the restart path', async () => {
+    const { w, a, b, c } = await withVault();
+    w.fx.restartBrowser();
+    const engine = await startWorker(w.fx, w.db); // no startup event: looks like an extension reload
+    expect(engine.restoring).toBe(true);
+    expect((await engine.handleMessage({ type: 'CLOSE_SPACE', spaceId: a.spaceId }))).toMatchObject({ ok: false, code: 'RECOVERING' });
+    await w.fx.advance(4000);
+    expect(engine.restoring).toBe(false);
+    expect(await boundTitles({ ...w, engine })).toEqual(['A', 'B']);
+    expect(w.fx.allTabs().filter((t) => t.url.includes('/vault.html') || /\/(c|d)\//.test(t.url))).toHaveLength(0);
+    expect(await tabUrls(engine, c.spaceId)).toEqual(urls('c', 3));
+    expect(await tabUrls(engine, b.spaceId)).toEqual(urls('b', 3));
+    expect(await unsavedClosed(engine)).toHaveLength(0);
+  });
+
   it('a restore that is still producing tabs after 10 s shows recoveryPending and stays frozen', async () => {
     const w = await installed();
     const a = await namedSpace(w, 'A', urls('a', 6));
