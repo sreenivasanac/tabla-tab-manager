@@ -184,9 +184,13 @@ describe('Vault switch (default)', () => {
     await w.fx.settle();
     // The pin belongs to the window: it stays put instead of travelling to the Vault.
     expect(w.fx.windows.get(win)!.tabs.filter((t) => t.pinned).map((t) => t.url)).toEqual([w.engine.homeUrl, u('pin')]);
+    await w.fx.advance(2000);
+    expect(await tabUrls(w.engine, b.spaceId)).toEqual(urls('b', 2)); // the pin is not copied into B
+    expect(await tabUrls(w.engine, aSpace)).toContain(u('pin')); // and A keeps it
     await rpc(w.engine, { type: 'SWITCH_SPACE', windowId: win, targetSpaceId: aSpace });
-    await w.fx.settle();
+    await w.fx.advance(2000);
     expect(w.fx.windows.get(win)!.tabs.filter((t) => t.url === u('pin'))).toHaveLength(1); // not opened twice
+    expect((await tabUrls(w.engine, aSpace)).filter((x) => x === u('pin'))).toHaveLength(1);
     expect(w.fx.windows.get(win)!.tabs.filter((t) => t.groupId === gid).map((t) => t.url)).toEqual([u('a/0'), u('a/1')]);
     expect((await w.engine.lib.tabGroupsOf(aSpace)).map((g) => g.id)).toEqual([groups[0]!.id]);
   });

@@ -88,7 +88,9 @@ input.ed{outline:none;width:100%}
 :root[data-density=compact] .sec-h{height:34px}
 
 /* overlays sit above the app, positioned against the viewport */
-.toast{position:fixed}
+.toast{position:fixed;left:calc(var(--sb-w) + 20px)!important}
+.sec-h.sub .ib{opacity:0}
+.sec-h.sub:hover .ib,.sec-h.sub:focus-within .ib{opacity:1}
 .toast.err{background:var(--status-danger);color:#fff}
 .peek{position:fixed}
 .pop{position:fixed}
@@ -103,6 +105,8 @@ input.ed{outline:none;width:100%}
 @media (max-width:640px){
   .card.scroll{max-height:none}
   .search{padding:0 10px}
+  .toast{left:10px!important}
+  .sec-h.sub .ib{opacity:1}
   .titlerow input.ed{font-size:22px}
   .unbound{margin:16px 6px 0}
   .app.drawer-open .drawer-scrim{position:absolute;inset:0;background:var(--scrim);z-index:25}

@@ -136,7 +136,7 @@ export function Sidebar({ onNavigate }: { onNavigate: () => void }) {
       }
       case 'open': {
         const { space } = row;
-        if (ui.renaming === space.id) return <div className={`row renaming c-${space.isTemporary ? 'neutral' : space.color} active`}>{rename(space)}</div>;
+        if (ui.renaming === space.id && space.id !== current?.id) return <div className={`row renaming c-${space.isTemporary ? 'neutral' : space.color}`}>{rename(space)}</div>;
         const vault = s.runtime?.vault.spaces[space.id];
         const bound = Object.values(s.runtime?.bindings ?? {}).some((b) => b.spaceId === space.id);
         const active = space.id === current?.id;

@@ -3,7 +3,7 @@ import { createServer, type Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { chromium, test as base, type BrowserContext, type Page, type Worker } from '@playwright/test';
+import { chromium, expect, test as base, type BrowserContext, type Page, type Worker } from '@playwright/test';
 
 export const EXT_DIR = fileURLToPath(new URL('../../.output/chrome-mv3', import.meta.url));
 
@@ -22,7 +22,7 @@ export interface Tabla {
   relaunch(extraArgs?: string[]): Promise<void>;
 }
 
-async function launch(profile: string, extraArgs: string[] = []): Promise<BrowserContext> {
+export async function launch(profile: string, extraArgs: string[] = []): Promise<BrowserContext> {
   return chromium.launchPersistentContext(profile, {
     channel: 'chromium',
     headless: true,
@@ -31,15 +31,23 @@ async function launch(profile: string, extraArgs: string[] = []): Promise<Browse
   });
 }
 
+/** The extension's running service worker. Handles of stopped workers linger in Playwright, so each is probed. */
 async function workerOf(context: BrowserContext): Promise<Worker> {
-  const found = context.serviceWorkers().find((w) => w.url().includes('background'));
-  return found ?? context.waitForEvent('serviceworker', { timeout: 15_000 });
+  const deadline = Date.now() + 15_000;
+  while (Date.now() < deadline) {
+    for (const w of context.serviceWorkers().filter((x) => x.url().includes('background')).reverse()) {
+      const alive = await Promise.race([w.evaluate(() => true).catch(() => false), new Promise<boolean>((r) => setTimeout(() => r(false), 1000))]);
+      if (alive) return w;
+    }
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  throw new Error('The extension service worker is not running');
 }
 
 export const test = base.extend<{ tabla: Tabla; site: string }, { server: { server: Server; url: string } }>({
   server: [async ({}, use) => {
     const server = createServer((req, res) => {
-      const title = decodeURIComponent((req.url ?? '/').replace(/^\//, '').replace(/[/?=&]/g, ' ').trim()) || 'home';
+      const title = decodeURIComponent((req.url ?? '/').split('?')[0]!.replace(/^\//, '').replace(/\//g, ' ').trim()) || 'home';
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
       res.end(`<!doctype html><title>${title.replace(/</g, '')}</title><h1>${title.replace(/</g, '')}</h1>`);
     });
@@ -87,7 +95,7 @@ export const test = base.extend<{ tabla: Tabla; site: string }, { server: { serv
     rmSync(profile, { recursive: true, force: true });
   },
 });
-export { expect } from '@playwright/test';
+export { expect };
 
 /** Opens a normal browser window with these pages (as a person pressing ⌘N would) and returns its id. */
 export async function openWindow(t: Tabla, urls: string[]): Promise<number> {
@@ -109,6 +117,26 @@ export async function nameWindow(t: Tabla, windowId: number, title: string): Pro
   if (!spaceId) throw new Error(`window ${windowId} was never tracked`);
   await t.rpc({ type: 'UPDATE_SPACE', spaceId, patch: { title } });
   return spaceId;
+}
+
+/**
+ * Stops the extension's service worker the way Chrome does after 30 s idle. A visible Tabla page
+ * reconnects at once, which starts a brand-new worker: this resolves when the old one is gone.
+ */
+export async function stopWorker(t: Tabla): Promise<void> {
+  await t.sw(() => { (globalThis as { __tablaMark?: number }).__tablaMark = 1; });
+  const page = await t.home();
+  const cdp = await t.context.newCDPSession(page);
+  const { targetInfos } = await cdp.send('Target.getTargets');
+  const target = targetInfos.find((x) => x.type === 'service_worker' && x.url.includes(t.extId));
+  if (!target) throw new Error('service worker target not found');
+  await cdp.send('Target.closeTarget', { targetId: target.targetId });
+  await cdp.detach();
+  // Wake a worker (as any event would) and confirm it is a new one: the mark is gone.
+  await expect.poll(async () => {
+    await page.evaluate(() => chrome.runtime.sendMessage({ type: 'GET_STATE', sinceRev: -5 })).catch(() => undefined);
+    return t.sw(() => (globalThis as { __tablaMark?: number }).__tablaMark ?? 0).catch(() => 1);
+  }, { timeout: 15_000 }).toBe(0);
 }
 
 export const state = (t: Tabla) => t.rpc<any>({ type: 'GET_STATE' });

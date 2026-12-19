@@ -171,7 +171,9 @@ export function InlineEdit({ initial, placeholder, onCommit, onCancel, className
   return (
     <input
       className={className} aria-label={label} value={value} placeholder={placeholder} autoFocus spellCheck={false}
-      onFocus={(e) => e.currentTarget.select()} onChange={(e) => setValue(e.target.value)} onBlur={() => finish(true)}
+      onFocus={(e) => e.currentTarget.select()} onChange={(e) => setValue(e.target.value)}
+      // Losing focus because the whole window went to the background is not "done typing".
+      onBlur={() => { if (document.hasFocus()) finish(true); }}
       onKeyDown={(e) => {
         e.stopPropagation();
         if (e.key === 'Enter' && !e.nativeEvent.isComposing) finish(true);

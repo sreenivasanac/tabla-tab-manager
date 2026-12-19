@@ -166,8 +166,9 @@ export class Engine extends EngineCore {
       for (const [cid, e] of liveEntries) {
         const t = await soft(() => this.c.tabs.get(cid));
         const rec = records.find((r) => r.id === e.tabId);
-        if (!t || !rec) { this.vaultTabs.delete(cid); this.parked.delete(cid); if (t) await soft(() => this.c.tabs.remove(cid)); continue; }
-        const inParkedGroup = this.parked.has(cid);
+        const kept = this.parked.get(cid);
+        if (!t || !rec) { this.vaultTabs.delete(cid); this.parked.delete(cid); if (t && !kept?.pin) await soft(() => this.c.tabs.remove(cid)); continue; }
+        const inParkedGroup = !!kept && !kept.pin;
         if (inParkedGroup) await soft(() => this.c.tabs.ungroup(cid));
         if (t.windowId !== windowId || inParkedGroup) {
           if (t.groupId !== undefined && t.groupId >= 0 && !inParkedGroup) {
@@ -181,14 +182,21 @@ export class Engine extends EngineCore {
         this.parked.delete(cid);
         tabMap[cid] = rec.id;
       }
-      const have = new Set(Object.values(tabMap));
-      return { tabMap, deferred: records.filter((r) => !have.has(r.id)).map((r) => r.id) };
     }
-    const restorable = records.filter((r) => isRestorableUrl(r.url, { extensionOrigin: this.origin }));
+    // Whatever is not live any more (never loaded, closed on switch, or evicted from the Vault)
+    // is opened from the saved copy; a large remainder loads around the active tab only.
+    const live = new Set(Object.values(tabMap));
+    const restorable = records.filter((r) => !live.has(r.id) && isRestorableUrl(r.url, { extensionOrigin: this.origin }));
     const { load } = pickMaterialized(restorable.map((r) => r.id), space.activeTabId, this.settings.lazyThreshold, LAZY_MATERIALIZE_NEIGHBORS);
     const loadSet = new Set(load);
+    const hadLive = live.size > 0;
     Object.assign(tabMap, await this.createTabs(windowId, restorable.filter((r) => loadSet.has(r.id)), created));
     const have = new Set(Object.values(tabMap));
+    if (hadLive && have.size > live.size) {
+      // Live and reopened tabs were mixed: put them back in the Space's saved order.
+      const cidOf = new Map(Object.entries(tabMap).map(([cid, rid]) => [rid, Number(cid)]));
+      for (const r of records) { const cid = cidOf.get(r.id); if (cid !== undefined && !r.pinned && !r.tabGroupId) await soft(() => this.tabOp(() => this.c.tabs.move(cid, { index: -1 }))); }
+    }
     return { tabMap, deferred: records.filter((r) => !have.has(r.id)).map((r) => r.id) };
   }
 
@@ -249,7 +257,7 @@ export class Engine extends EngineCore {
       const t = await soft(() => this.c.tabs.get(cid));
       const rec = await this.lib.get('tabs', e.tabId);
       if (!t) { this.parked.delete(cid); continue; }
-      if (t.audible || rec?.keepRunning) { e.quietSince = undefined; continue; }
+      if (e.pin || t.audible || rec?.keepRunning) { e.quietSince = undefined; continue; }
       e.quietSince ??= now;
       if (now - e.quietSince >= PARKED_SOUND_GRACE_MIN * 60_000 && rec?.state === 0) { this.parked.delete(cid); await soft(() => this.c.tabs.remove(cid)); }
     }
@@ -352,10 +360,12 @@ export class Engine extends EngineCore {
       const outgoing = cur ? before.filter((t) => !this.isFixture(t, cur.spaceId) && !(keepPins && t.pinned) && cur.tabMap[t.id!] !== undefined) : [];
       const { tabMap, deferred } = await this.bringIn(windowId, target, created, movedIn);
       if (cur) {
+        // Window-scoped pins stay where they are. They still belong to the Space they were saved in,
+        // so they are registered as that Space's tabs and are not copied into the target Space.
+        for (const t of before) if (keepPins && t.pinned && cur.tabMap[t.id!] !== undefined) this.parked.set(t.id!, { spaceId: cur.spaceId, tabId: cur.tabMap[t.id!]!, pin: true });
         await this.ensureAnchor(windowId, outgoing.map((t) => t.id!).filter(() => Object.keys(tabMap).length === 0 && !this.homeTabIds.has(windowId)));
         if (vaultMode) await this.sendToVault(cur, outgoing, movedOut);
         else await this.closeOut(cur, outgoing);
-        // Window-scoped pins stay: they now belong to the target Space's view of this window as well.
       }
       this.bindings.delete(windowId);
       await this.bind(windowId, target.id, tabMap, deferred);
@@ -431,6 +441,7 @@ export class Engine extends EngineCore {
       const ids = [...this.vaultTabsOf(spaceId), ...[...this.parked].filter(([, e]) => e.spaceId === spaceId).map(([cid]) => cid)];
       for (const cid of ids) {
         const e = this.vaultTabs.get(cid) ?? this.parked.get(cid);
+        if (this.parked.get(cid)?.pin) { this.parked.delete(cid); continue; } // a pin stays in the person's window
         if (e && (await this.lib.get('tabs', e.tabId))?.state === 0) { this.vaultTabs.delete(cid); this.parked.delete(cid); await soft(() => this.c.tabs.remove(cid)); }
       }
       this.vaultLru = this.vaultLru.filter((id) => id !== spaceId);
@@ -492,7 +503,11 @@ export class Engine extends EngineCore {
     const alive = new Set(records.map((r) => r.id));
     if (windowId === undefined) {
       for (const [cid, e] of [...this.vaultTabs, ...this.parked]) {
-        if (e.spaceId === spaceId && !alive.has(e.tabId)) { this.vaultTabs.delete(cid); this.parked.delete(cid); await soft(() => this.c.tabs.remove(cid)); }
+        if (e.spaceId !== spaceId || alive.has(e.tabId)) continue;
+        const pin = this.parked.get(cid)?.pin;
+        this.vaultTabs.delete(cid);
+        this.parked.delete(cid);
+        if (!pin) await soft(() => this.c.tabs.remove(cid));
       }
       return;
     }

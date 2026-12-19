@@ -64,8 +64,11 @@ export class EngineCore {
   vaultTabs = new Map<number, VaultEntry>();
   /** Spaces with tabs in the Vault, least recently used first. */
   vaultLru: string[] = [];
-  /** Close-on-switch mode: tabs kept running in a collapsed group. */
-  parked = new Map<number, VaultEntry & { quietSince?: number }>();
+  /**
+   * Tabs of a Space that is not shown but that stay in a window: tabs kept running in a collapsed
+   * group (Close-on-switch), and window-scoped pins (`pin`), which stay put when the window switches.
+   */
+  parked = new Map<number, VaultEntry & { quietSince?: number; pin?: boolean }>();
   /** Windows that existed at first run and were not adopted: Tabla leaves them alone. */
   unmanaged = new Set<number>();
 
@@ -215,7 +218,8 @@ export class EngineCore {
 
   /** Tabs that belong to the window itself, not to the Space shown in it. */
   isFixture(t: Tab, spaceId?: string): boolean {
-    if (this.isHome(t) || this.isVaultSentinel(t)) return true;
+    // Any page of this extension (Home Tab, Vault sentinel, the side panel opened as a tab) is not a saved tab.
+    if (this.tabUrl(t).startsWith(`${this.origin}/`)) return true;
     const parked = t.id !== undefined ? this.parked.get(t.id) : undefined;
     return !!parked && parked.spaceId !== spaceId;
   }
@@ -282,7 +286,7 @@ export class EngineCore {
     const vault: Record<string, VaultSpaceView> = {};
     for (const [cid, e] of [...this.vaultTabs, ...this.parked]) {
       const t = byId.get(cid);
-      if (!t) continue;
+      if (!t || (e as { pin?: boolean }).pin) continue;
       const v = (vault[e.spaceId] ??= { tabCount: 0, audible: false, muted: true });
       v.tabCount += 1;
       if (t.audible) v.audible = true;
@@ -291,7 +295,8 @@ export class EngineCore {
     let offer = this.firstRunOffer;
     if (offer && !offer.dismissed) {
       const wins = (await this.normalWindows(true)).filter((w) => this.unmanaged.has(w.id!));
-      offer = { ...offer, windows: wins.map((w) => { const t = (w.tabs ?? []).filter((x) => !this.isFixture(x)); return { windowId: w.id!, title: smartSessionTitle(t.map((x) => this.tabUrl(x))), tabCount: t.length }; }).filter((x) => x.tabCount > 0) };
+      // Only windows that show at least one real page are worth offering.
+      offer = { ...offer, windows: wins.map((w) => { const t = (w.tabs ?? []).filter((x) => !this.isFixture(x) && !isNewTabUrl(this.tabUrl(x))); return { windowId: w.id!, title: smartSessionTitle(t.map((x) => this.tabUrl(x))), tabCount: t.length, real: t.some((x) => isRealWebsite(this.tabUrl(x))) }; }).filter((x) => x.real).map(({ real: _real, ...x }) => x) };
     }
     return {
       bindings, vault: { windowId: this.vaultWindowId, spaces: vault }, settings: this.settings, themeConfig: this.themeConfig,

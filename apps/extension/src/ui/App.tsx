@@ -28,6 +28,7 @@ export function TablaApp() {
     menu: (anchor, items, label, opts) => setMenu({ anchor, items, label, ...opts }),
     selected, setSelected, renaming, setRenaming,
   }), [overlay, bindings, selected, renaming]);
+  // The Space shown in this window is renamed in the header; any other one inline in the sidebar.
 
   // Theme: applied through CSS custom properties whenever the config or the OS preference changes.
   const themeKey = JSON.stringify(s.runtime?.themeConfig ?? null);
