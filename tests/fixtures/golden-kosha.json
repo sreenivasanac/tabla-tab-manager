@@ -1,0 +1,14 @@
+{
+  "source": "tabla",
+  "kind": "space_upsert",
+  "meta": { "captured_at": "2026-12-19T10:00:00.000Z", "client": "tabla-extension/0.1.0", "schema_version": 1 },
+  "payload": {
+    "spaceId": "01JFGOLDENSPACE00000000001",
+    "spaceTitle": "Reading list",
+    "spaceColor": "blue",
+    "spaceKindSource": "user",
+    "items": [
+      { "tabId": "01JFGOLDENTAB0000000000001", "url": "https://papers.example.org/hlc.pdf", "strictUrlKey": "https://papers.example.org/hlc.pdf", "title": "Hybrid logical clocks", "capturedAt": "2026-12-19T10:00:00.000Z" }
+    ]
+  }
+}

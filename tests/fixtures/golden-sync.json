@@ -1,0 +1,14 @@
+{
+  "kind": "push",
+  "body": {
+    "schemaVersion": 1,
+    "deviceId": "01JFGOLDENDEVICE0000000001",
+    "batchId": "01JFGOLDENBATCH00000000001",
+    "items": [
+      { "entityType": "space", "entityId": "01JFGOLDENSPACE00000000001", "hlc": "1766000000000:0000:dev00001", "state": 0, "encrypted": false,
+        "payload": { "title": "Reading list", "color": "blue", "spaceKind": "knowledge", "futureField": { "kept": true } } },
+      { "entityType": "tab", "entityId": "01JFGOLDENTAB0000000000001", "hlc": "1766000000001:0000:dev00001", "state": 2, "encrypted": true,
+        "payload": { "v": 1, "alg": "AES-256-GCM", "kdf": "PBKDF2-SHA256", "saltB64": "c2FsdHNhbHRzYWx0c2FsdA==", "ivB64": "aXZpdml2aXZpdml2", "aad": "tab:01JFGOLDENTAB0000000000001:1766000000001:0000:dev00001:2", "ctB64": "Y2lwaGVydGV4dA==" } }
+    ]
+  }
+}

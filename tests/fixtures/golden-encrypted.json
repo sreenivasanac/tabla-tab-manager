@@ -1,0 +1,1 @@
+{ "v": 1, "alg": "AES-256-GCM", "kdf": "PBKDF2-SHA256", "saltB64": "c2FsdHNhbHRzYWx0c2FsdA==", "ivB64": "aXZpdml2aXZpdml2", "aad": "space:01JFGOLDENSPACE00000000001:1766000000000:0000:dev00001:0", "ctB64": "Y2lwaGVydGV4dA==" }
