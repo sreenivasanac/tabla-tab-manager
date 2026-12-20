@@ -195,6 +195,13 @@ Run `5fb1e138b9a7875a53b232de1cc440ff`, build step on branch `t3/native-companio
 10. **"Back up now" first delivers pending edits to the Mac app;** whole-library sends run one at a time; the Mac app's abilities are asked again during searches and when Settings opens.
 11. **Still not done: the Kosha backend change** (decision 11 above), for the same reason.
 
+### After the reviews: the Kosha backend and backups
+
+1. **The Kosha backend change now exists, on a local branch only.** Branch `tabla-capture-source` (commit `9b15698`) of `kosha-knowledge-library`, in its own checkout at `~/.t3/worktrees/kosha-knowledge-library/tabla-capture-source`; the main checkout was not touched, nothing was pushed or deployed. It accepts `source: "tabla"`, adds `kosha/parsers/tabla.py`, archives through `archived_at` with `raw.tabla.tabla_archived`, and never un-archives what the person archived in Kosha. `uv run pytest`: 280 passed (271 before, 9 new). This replaces decisions 11 and "still not done" above.
+2. **The real end-to-end check was run:** the extension's own `KoshaMirror` posted to that Kosha app running locally on its test database, and the items were read back through Kosha's API (mirror, archive of a closed tab, archive of the whole Space, re-mirror, a manual archive kept). It is `tests/unit/kosha-live.test.ts`, skipped unless `KOSHA_LIVE_URL` and `KOSHA_LIVE_TOKEN` are set.
+3. **Kosha's tests expect Postgres on port 5544, which did not exist on this Mac.** A container `kosha-test-pg` (`pgvector/pgvector:pg17`, bound to 127.0.0.1, holding only `kosha_test`) was created for them and left stopped; OrbStack was started for it and stopped again.
+4. **Every text in a backup is cleaned of share-link keys** (`BackupManager.payload`), so a key typed into a Space or group name reaches neither the Downloads backup nor the copy sent to the Mac app.
+
 ### Live results (this Mac, macOS 26.7.4, Apple Intelligence available)
 
 - `TablaCompanion --smoke-ai`: name a 60-tab Space 3.3 s; classify 0.8–1.0 s; reorganize 60 tabs into 3 existing Spaces 23–26 s (20/20/20, matching the synthetic split); hybrid search for "distributed clock ordering" returned the clock papers first. Cost $0.00.

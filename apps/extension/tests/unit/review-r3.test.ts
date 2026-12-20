@@ -295,3 +295,19 @@ describe('the library revision', () => {
     expect(w.engine.lib.libraryHlc()).toBe(before);
   });
 });
+
+describe('a backup file never holds a share link\'s key', () => {
+  it('not from a Space name, a group name, a tab title or the kept history', async () => {
+    const w = await installed();
+    const s = await namedSpace(w, 'Notes', urls('n', 2));
+    await rpc(w.engine, { type: 'UPDATE_SPACE', spaceId: s.spaceId, patch: { title: `Notes ${SHARE}` } });
+    await rpc(w.engine, { type: 'CREATE_SPACE', title: `Made ${SHARE}` });
+    await w.engine.lib.commit(async (wr) => { const t = (await w.engine.lib.tabsOf(s.spaceId))[0]!; wr.patch('tabs', t, { title: `Shared ${SHARE}` }); });
+    await w.fx.settle();
+    for (const includeHistory of [false, true]) {
+      const text = JSON.stringify(await w.engine.backup.payload({ includeHistory }));
+      expect(text).not.toContain('SENTINEL_SHARE_KEY_99');
+      expect(text).toContain('Notes https://tabla.pragnyalabs.com/s/tok');
+    }
+  });
+});

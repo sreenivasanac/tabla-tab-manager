@@ -1,5 +1,5 @@
 import {
-  ALARM, BACKUP_DAILY_RETENTION, BACKUP_INTERVAL_MIN, BACKUP_EXCLUDED_KEYS, BRAND, BackupV1, SCHEMA_VERSION, UNINSTALL_URL_MAX, assertSchemaVersion, localOnlyDefaults, mergeEntity, stripLocalOnly,
+  ALARM, BACKUP_DAILY_RETENTION, BACKUP_INTERVAL_MIN, BACKUP_EXCLUDED_KEYS, BRAND, BackupV1, SCHEMA_VERSION, UNINSTALL_URL_MAX, assertSchemaVersion, localOnlyDefaults, mergeEntity, redactShareKey, stripLocalOnly,
   type Backup, type BackupStatus, type EntityStore,
 } from '@tabla/shared-schema';
 import type { Platform } from '../platform';
@@ -59,11 +59,15 @@ export class BackupManager {
   async payload(opts: { includeHistory?: boolean } = {}): Promise<Backup> {
     const [spaceGroups, spaces, tabs, tabGroups] = await Promise.all([this.lib.all('spaceGroups'), this.lib.all('spaces'), this.lib.all('tabs'), this.lib.all('tabGroups')]);
     const strip = <S extends EntityStore>(store: S, rows: Parameters<typeof stripLocalOnly<S>>[1][]) => rows.map((r) => stripLocalOnly(store, r));
-    return {
+    const backup = {
       schemaVersion: SCHEMA_VERSION, app: 'tabla', exportedAt: this.p.clock.now(), deviceId8: this.lib.deviceId8, profileLabel: this.ctx.profileLabel(),
       spaceGroups: strip('spaceGroups', spaceGroups), spaces: strip('spaces', spaces), tabs: strip('tabs', tabs), tabGroups: strip('tabGroups', tabGroups),
       ...(opts.includeHistory ? { snapshots: await this.snaps.exportAll() } : {}),
-    } as unknown as Backup;
+    };
+    // A tab's address loses a share link's key when it is saved, but a name a person types (a Space,
+    // a group) can hold one too. Every text in the backup is cleaned here, so no file and no copy
+    // sent to the Mac app ever carries a key, whichever field it sat in.
+    return JSON.parse(JSON.stringify(backup, (_key, value: unknown) => (typeof value === 'string' ? redactShareKey(value) : value))) as Backup;
   }
 
   onDownloadChanged(delta: { id: number; state?: { current?: string } }): void {
