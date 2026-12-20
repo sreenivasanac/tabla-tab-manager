@@ -6,19 +6,20 @@ import { redactShareKey } from './url';
 import { ThemeSchemaV1, type ThemeV1 } from './theme';
 
 // ---------------------------------------------------------------------------------------------
-// Phase 3: sync server and cloud adapters. DRAFT (v1-draft): these shapes and the share bundle are
-// typed so today's data stays compatible, but none is frozen until its phase ships. Their fixtures
-// live in tests/fixtures/draft-*.json. The bridge and the Kosha envelope shipped with Phase 2 and
-// are frozen: tests/fixtures/golden-bridge.json and golden-kosha.json.
+// Phase 3: sync server and cloud adapters. These shapes and the share bundle shipped with Phase 3
+// and are frozen: tests/fixtures/golden-{sync,share,encrypted}.json, checked by pnpm test, swift
+// test and cargo test. The bridge and the Kosha envelope shipped with Phase 2 and are frozen:
+// tests/fixtures/golden-bridge.json and golden-kosha.json.
 // ---------------------------------------------------------------------------------------------
 
 export const EncryptedPayloadV1 = z.object({
   v: z.literal(1),
   alg: z.literal('AES-256-GCM'),
-  kdf: z.literal('PBKDF2-SHA256'),
+  /** `none`: the key is random and travels apart from the data (a share link's `#k=`); `saltB64` is then empty. */
+  kdf: z.enum(['PBKDF2-SHA256', 'none']),
   saltB64: z.string(),
   ivB64: z.string(),
-  /** UTF8("<entityType>:<entityId>:<hlc>:<state>") so routing metadata is authenticated. */
+  /** UTF8("<entityType>:<entityId>:<hlc>:<state>") so routing metadata is authenticated; `tabla-share:v1:<shareId>` for a share. */
   aad: z.string(),
   ctB64: z.string(),
 });
@@ -31,14 +32,20 @@ export const SyncItemV1 = z.discriminatedUnion('encrypted', [
   z.looseObject({ ...syncItemBase, encrypted: z.literal(true), payload: EncryptedPayloadV1 }),
   z.looseObject({ ...syncItemBase, encrypted: z.literal(false), payload: z.record(z.string(), z.unknown()) }),
 ]);
-export const SyncPushRequestV1 = z.looseObject({ schemaVersion: z.literal(SCHEMA_VERSION), deviceId: z.string(), batchId: z.string(), items: z.array(SyncItemV1) });
+export type SyncItem = z.infer<typeof SyncItemV1>;
+/** `baseServerCursor`: the last server change this device has merged. An item another device changed after it comes back as a conflict instead of being overwritten. */
+export const SyncPushRequestV1 = z.looseObject({ schemaVersion: z.literal(SCHEMA_VERSION), deviceId: z.string(), batchId: z.string(), baseServerCursor: z.string().optional(), items: z.array(SyncItemV1) });
+export type SyncPushRequest = z.infer<typeof SyncPushRequestV1>;
 export const SyncPushResponseV1 = z.object({
   accepted: z.number().int(),
   serverCursor: z.string(),
   rejected: z.array(z.object({ entityType: z.string(), entityId: z.string(), hlc: HlcSchema, code: z.enum(['invalid', 'too_large', 'schema', 'conflict']), message: z.string() })),
   conflicts: z.array(z.object({ entityType: z.string(), entityId: z.string(), serverItem: SyncItemV1 })),
 });
-export const SyncPullResponseV1 = z.looseObject({ schemaVersion: z.literal(SCHEMA_VERSION), serverCursor: z.string(), hasMore: z.boolean(), isEmptyStore: z.boolean(), items: z.array(SyncItemV1) });
+export type SyncPushResponse = z.infer<typeof SyncPushResponseV1>;
+/** `storeId`: which database answered. A server that was reset is another one, even when its sequence is back at the same number. */
+export const SyncPullResponseV1 = z.looseObject({ schemaVersion: z.literal(SCHEMA_VERSION), serverCursor: z.string(), hasMore: z.boolean(), isEmptyStore: z.boolean(), storeId: z.string().optional(), items: z.array(SyncItemV1) });
+export type SyncPullResponse = z.infer<typeof SyncPullResponseV1>;
 export const SyncEnvelopeV1 = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('push'), body: SyncPushRequestV1 }),
   z.object({ kind: z.literal('pushResponse'), body: SyncPushResponseV1 }),
@@ -55,8 +62,17 @@ const SYNC_ENTITY_TYPE: Record<EntityStore, z.infer<typeof SyncEntityTypeSchema>
  */
 export function toSyncItem<S extends EntityStore>(store: S, entity: EntityByStore[S]) {
   const { id, hlc, state, ...payload } = stripLocalOnly(store, entity) as Record<string, unknown> & { id: string; hlc: string; state: 0 | 1 | 2 };
-  for (const key of ['url', 'title', 'strictUrlKey', 'looseUrlKey', 'favIconUrl']) if (typeof payload[key] === 'string') payload[key] = redactShareKey(payload[key] as string);
-  return { entityType: SYNC_ENTITY_TYPE[store], entityId: id, hlc, state, encrypted: false as const, payload };
+  // Every text in the payload, at any depth: an entity can carry fields a newer build (or a
+  // restored backup) added, and a share key in one of those must not travel either. The fields
+  // themselves are kept as they are.
+  return { entityType: SYNC_ENTITY_TYPE[store], entityId: id, hlc, state, encrypted: false as const, payload: redactDeep(payload) as Record<string, unknown> };
+}
+
+function redactDeep(value: unknown): unknown {
+  if (typeof value === 'string') return redactShareKey(value);
+  if (Array.isArray(value)) return value.map(redactDeep);
+  if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, redactDeep(v)]));
+  return value;
 }
 
 const STORE_OF_SYNC_TYPE: Record<z.infer<typeof SyncEntityTypeSchema>, EntityStore> = { group: 'spaceGroups', space: 'spaces', tab: 'tabs', tabGroup: 'tabGroups' };
@@ -194,6 +210,17 @@ export const ShareBundleV1 = z.looseObject({
 });
 export type ShareBundle = z.infer<typeof ShareBundleV1>;
 
+// The share API of the sync server. The server only ever holds `ciphertext`; the key stays in the link.
+export const ShareCreateRequestV1 = z.object({ shareId: z.string().min(1).max(64), ciphertext: EncryptedPayloadV1, passcode: z.string().min(1).max(256).optional(), /** null: the link does not expire. */ expiresInDays: z.number().int().min(1).max(365).nullable().optional() });
+export const ShareMetaV1 = z.looseObject({ token: z.string(), shareId: z.string(), createdAt: z.number(), expiresAt: z.number().nullable(), hasPasscode: z.boolean(), revokedAt: z.number().nullable().optional() });
+export const ShareCreateResponseV1 = ShareMetaV1.extend({ url: z.string() });
+export const ShareListResponseV1 = z.looseObject({ shares: z.array(ShareMetaV1) });
+/** What anyone with the link's token gets: the ciphertext, or `locked` while a passcode is owed. */
+export const SharePublicResponseV1 = z.discriminatedUnion('locked', [
+  z.looseObject({ locked: z.literal(true), expiresAt: z.number().nullable() }),
+  z.looseObject({ locked: z.literal(false), shareId: z.string(), ciphertext: EncryptedPayloadV1, createdAt: z.number(), expiresAt: z.number().nullable() }),
+]);
+
 // ---------------------------------------------------------------------------------------------
 // Local settings and shortcuts (stored in IDB `meta`, never synced)
 // ---------------------------------------------------------------------------------------------
@@ -302,7 +329,21 @@ export interface KoshaView {
   pending: number;
   log: KoshaLogEntry[];
 }
+/** One sync destination as Settings shows it. `locked`: end-to-end encryption needs its key on this device. */
+export type SyncBackendState = 'unset' | 'testing' | 'connected' | 'syncing' | 'offline' | 'unauthorized' | 'tooLarge' | 'locked' | 'permissionRemoved';
+export interface ServerSyncView { url: string; tokenSaved: boolean; state: SyncBackendState; lastSyncedAt?: number; /** Items set aside because the server refused them. */ blocked: number; message?: string }
+export type DriveSyncState = 'unset' | 'connecting' | 'connected' | 'syncing' | 'signInAgain' | 'offline' | 'locked' | 'permissionRemoved';
+export interface DriveSyncView { clientId: string; redirectUri: string; state: DriveSyncState; lastSyncedAt?: number; blocked: number; message?: string }
+export type E2eState = 'off' | 'on' | 'migrating' | 'locked';
+export interface E2eView { state: E2eState; migration?: { done: number; total: number }; /** While migrating: true when the library is being encrypted, false when it is being sent again readable. */ encrypting?: boolean; error?: string }
+export interface SyncView { server: ServerSyncView; drive: DriveSyncView; e2e: E2eView }
+/** A share link this profile made. The title and colour are remembered here only: the server never has them. */
+export interface ShareSummary { token: string; shareId: string; title: string; color: string; /** null: made in another profile, so not known here. */ tabCount: number | null; createdAt: number; expiresAt: number | null; hasPasscode: boolean }
+export interface ShareCreated extends ShareSummary { /** The whole link, key included. Handed to the page once and never stored. */ link: string }
+
 export interface RuntimeView {
+  /** Absent until the sync engine has started. */
+  sync?: SyncView;
   companion: CompanionView;
   ai: AiView;
   kosha: KoshaView;
@@ -417,15 +458,27 @@ export const SwRpcRequestSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('CONFIGURE_FOLDER_SYNC'), mode: z.enum(['off', 'icloud', 'choose']) }),
   z.object({ type: z.literal('TRIGGER_FOLDER_SYNC') }),
   z.object({ type: z.literal('COMPANION_BACKUP_NOW') }),
+  // Phase 3: the sync server, Google Drive, end-to-end encryption and share links.
+  z.object({ type: z.literal('SYNC_NOW'), backend: z.enum(['server', 'gdrive']).optional() }),
+  /** Saves the server address and token (null removes the token and stops syncing) and tests them. The page asks for the site permission first, inside the click. */
+  z.object({ type: z.literal('SYNC_CONFIGURE_SERVER'), url: z.string().max(2048), token: z.string().min(1).max(4096).nullable().optional() }),
+  z.object({ type: z.literal('SYNC_CONFIGURE_GDRIVE'), action: z.enum(['connect', 'disconnect']), clientId: z.string().max(512).optional() }),
+  /** Derives the key for a passphrase and answers with its recovery key; nothing is switched on yet. */
+  z.object({ type: z.literal('SYNC_PREPARE_E2E'), passphrase: z.string().min(1).max(1024) }),
+  z.object({ type: z.literal('SYNC_SET_E2E'), enabled: z.boolean(), recoveryKey: z.string().max(128).optional(), saltB64: z.string().max(128).optional() }),
+  z.object({ type: z.literal('SYNC_UNLOCK_E2E'), secret: z.string().min(1).max(1024) }),
+  z.object({ type: z.literal('SYNC_CLEAR_BLOCKED'), backend: z.enum(['server', 'gdrive']).optional() }),
+  z.object({ type: z.literal('CREATE_SHARE'), spaceId: id, expiresInDays: z.union([z.literal(7), z.literal(30), z.literal(90)]).nullable(), passcode: z.string().min(1).max(256).optional() }),
+  z.object({ type: z.literal('LIST_SHARES') }),
+  z.object({ type: z.literal('REVOKE_SHARE'), token: id }),
+  /** A decrypted share, from a share page (through the content script) or a downloaded file. Always becomes a new Space. */
+  z.object({ type: z.literal('IMPORT_SHARE'), bundle: z.unknown() }),
 ]);
 export type SwRpcRequest = z.infer<typeof SwRpcRequestSchema>;
 export type SwRpcType = SwRpcRequest['type'];
 
-export type ErrorCode = 'BAD_REQUEST' | 'NOT_FOUND' | 'STALE' | 'BUSY' | 'RECOVERING' | 'SCHEMA_VERSION' | 'INVALID_FILE' | 'PARTIAL' | 'INTERNAL' | 'PERMISSION_MISSING' | 'UNAVAILABLE';
+export type ErrorCode = 'BAD_REQUEST' | 'NOT_FOUND' | 'STALE' | 'BUSY' | 'RECOVERING' | 'SCHEMA_VERSION' | 'INVALID_FILE' | 'PARTIAL' | 'INTERNAL' | 'PERMISSION_MISSING' | 'UNAVAILABLE' | 'TOO_LARGE';
 export type SwRpcResponse<T = unknown> = { ok: true; data: T } | { ok: false; code: ErrorCode; message: string };
-
-/** Typed for Phase 3; today's service worker answers these with BAD_REQUEST. */
-export const FutureSwRpcTypes = ['SYNC_NOW', 'CREATE_SHARE', 'LIST_SHARES', 'REVOKE_SHARE'] as const;
 
 /** One move as the reorganize preview shows it. */
 export interface AiMoveView extends AiMove { title: string; url: string; toSpaceTitle: string; toSpaceColor: string }

@@ -1,0 +1,21 @@
+# /etc/systemd/system/tabla.service
+# The access token is never on the server: /home/agent/apps/tabla/.env (mode 600) holds only its
+# SHA-256 as TABLA_AUTH_TOKEN_HASH, with PORT, DATABASE_URL and PUBLIC_BASE_URL. Without a valid
+# hash the binary exits with status 2 and systemd keeps it down (see RestartPreventExitStatus).
+[Unit]
+Description=tabla
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=agent
+WorkingDirectory=/home/agent/apps/tabla
+EnvironmentFile=/home/agent/apps/tabla/.env
+ExecStart=/home/agent/apps/tabla/tabla-sync-server
+Restart=always
+RestartSec=3
+RestartPreventExitStatus=2
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

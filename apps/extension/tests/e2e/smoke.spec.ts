@@ -14,7 +14,8 @@ test('fresh install opens one unpinned Tabla tab with the offer to adopt, and no
 test('the manifest exposes nothing to web pages, and site icons still load inside Tabla', async ({ tabla }) => {
   const manifest = await tabla.sw(() => chrome.runtime.getManifest());
   expect((manifest as { web_accessible_resources?: unknown }).web_accessible_resources).toBeUndefined();
-  expect(manifest.content_scripts).toBeUndefined();
+  // One content script, on the share pages of the built-in server and nowhere else: it lets a share page hand a decrypted share to Tabla.
+  expect(manifest.content_scripts).toEqual([{ js: ['content-scripts/share-bridge.js'], matches: ['https://tabla.pragnyalabs.com/s/*'], run_at: 'document_idle' }]);
   const home = await tabla.home();
   const size = await home.evaluate(async (pageUrl) => {
     const img = new Image();

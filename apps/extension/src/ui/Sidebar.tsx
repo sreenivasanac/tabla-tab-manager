@@ -1,3 +1,5 @@
+import { syncCueOf } from './phase3/SyncSettings';
+import { SyncCue } from './phase3/views';
 import { useMemo, useRef, useState } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import type { Space, SpaceGroup, TabRecord } from '@tabla/shared-schema';
@@ -211,6 +213,7 @@ export function Sidebar({ onNavigate }: { onNavigate: () => void }) {
   };
 
   const backup = s.runtime?.backup;
+  const cue = syncCueOf(useUi((x) => x.runtime?.sync));
   const backupText = !backup || backup.state === 'idle' ? (settings?.backupEnabled === false ? 'Backups off' : 'No backup yet') : backup.state === 'interrupted' ? 'Backup paused' : backup.state === 'running' ? 'Backing up…' : `Backed up ${relativeTime(backup.lastAt ?? Date.now())}`;
   const label = s.runtime?.profileLabel ?? 'Tabla';
   const theme = activeTheme(s.runtime?.themeConfig);
@@ -246,7 +249,11 @@ export function Sidebar({ onNavigate }: { onNavigate: () => void }) {
         </div>
       </div>
       <div className="sb-foot">
-        <button className="bk" style={{ textAlign: 'left' }} onClick={() => ui.open({ kind: 'settings', tab: 'Backups and import' })}><span className={`led ${backup?.state === 'interrupted' ? 'warn' : ''}`} />{backupText}</button>
+        {/* With sync set up, this line says how sync is doing (quietly, never a banner). The backup
+            line takes it back when a backup needs attention; it is always in the profile menu too. */}
+        {cue && backup?.state !== 'interrupted'
+          ? <><SyncCue state={cue.state} at={cue.at} onClick={() => ui.open({ kind: 'settings', tab: 'Sync & Sharing' })} /><span style={{ flex: 1 }} /></>
+          : <button className="bk" style={{ textAlign: 'left' }} onClick={() => ui.open({ kind: 'settings', tab: 'Backups and import' })}><span className={`led ${backup?.state === 'interrupted' ? 'warn' : ''}`} />{backupText}</button>}
         <button className="ib" aria-label="Keyboard shortcuts" title={`Keyboard shortcuts  ${ui.hint('shortcuts')}`} onClick={() => ui.open({ kind: 'shortcuts' })}><Icon name="help" /></button>
         <button className="ib" aria-label="Settings" title={`Settings  ${ui.hint('settings')}`} onClick={() => ui.open({ kind: 'settings' })}><Icon name="sliders" /></button>
       </div>

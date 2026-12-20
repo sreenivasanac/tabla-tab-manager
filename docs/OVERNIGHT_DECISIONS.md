@@ -212,7 +212,80 @@ Run `5fb1e138b9a7875a53b232de1cc440ff`, build step on branch `t3/native-companio
 
 ## 6. Harness Run 4 — Phase 3: Rust Sync & Share Server (`tabla.pragnyalabs.com`) + Multi-Backend Cloud Sync
 
-*(Pending execution — will populate with Run ID, PR link, merge/deploy status, `decidedForYou` options/rationales, live `tabla.pragnyalabs.com` latency/RAM/Playwright verification, and API-price cost.)*
+Run `d42538b1d2807f816749cf5f3f194bdb`, branch `t3/phase-3-sync-share-server-1`. This section is written by the build step. The PR, the deploy to `tabla.pragnyalabs.com`, the live measurements (latency, memory, the checks through nginx and Cloudflare) and the reset of the test database belong to later steps of the run and are added below when they have happened.
+
+### Options the harness picked while the owner was away
+
+- `tabla.pragnyalabs.com` is public for sync and share links; share links expire after 30 days by default; one Space per share; the sync token is delivered as a private file on this Mac (`~/.config/tabla/sync-token.txt`).
+- Sharing is reached from the Space `⋮` menu only; active links are listed and revoked in Settings, Sync & Sharing. Active share rows intentionally offer **Revoke** only (no Copy action), reconciling R7 with the approved stacked mockup, because zero-knowledge share keys (`#k=...`) are shown once at creation and intentionally never stored anywhere.
+- Settings, Sync & Sharing uses stacked sections (one per destination), and the public share page uses the "Space page" layout. The other two drawn options (a destinations list, and a summary beside the tab list) were removed from the code.
+
+### Decisions made during the build
+
+- **The server never merges.** A payload may be ciphertext, so the server only refuses to overwrite: an item whose stored copy has a newer clock, or was changed by another device after the cursor the pushing device names (`baseServerCursor`), comes back as a conflict with the stored copy. The device merges and pushes again.
+- **The outbox is the library.** Each entity carries, per destination, the clock it had when that destination last took it. An acknowledgement is written only if the entity's clock and its field clocks are still what was sent, because a merge can change a field and leave the entity's own clock as it was.
+- **A cycle pulls once more after it pushed.** The server's cursor then covers the device's own writes, which is how a server that was reset is noticed (its cursor is lower than the one seen) and filled again. An empty or reset server never deletes local data.
+- **The recovery key is the key.** The 256-bit key derived from the passphrase (PBKDF2-SHA256, 600,000 rounds, one salt per library) is shown once as `TBLA-` and 13 groups of base32, then stored as a non-extractable `CryptoKey`. A second device unlocks with the passphrase (the salt travels in every envelope) or with the recovery key.
+- **Switching encryption re-sends everything.** Items that come back from the server in the old form are merged but not counted as "the server holds this", so each is sent again in the new form. Turning encryption off keeps the key on the device, so data another device still encrypts stays readable.
+- **A decryption failure locks sync.** Nothing of that page is merged and the cursor does not move. This covers a missing key, a wrong key and a tampered item (type, id, clock and state are authenticated).
+- **The share page is one static file for every token.** The server renders nothing of a share, so its Open Graph tags are generic. The page's script and stylesheet are served from the same origin under `default-src 'self'` with no inline code; tab icons are coloured letters, so the page asks no other site for anything.
+- **Every passcode try counts**, right or wrong, per (address, share), before the share is looked up. The address is `X-Real-IP`, or the socket's peer when the header is absent.
+- **A revoked or expired share loses its ciphertext**; the row stays so the page can say which of the two happened.
+- **Request logs name the route pattern** (`/s/{token}`), never the address asked for, so a share token is not written to a log.
+- **The share-page content script may ask for one thing.** The service worker now checks the sender of every message: Tabla's own pages may ask anything; any other sender may only ask to import a share, and only from an `/s/` page of the built-in server or the one configured in this profile.
+- **A new share host triggers one clean-up.** When a self-hosted server is first saved, links to it that were stored earlier lose their keys in the library, snapshots, undo records, the Kosha queue and log, and the newest backup file is rewritten. Daily backup files from earlier days cannot be rewritten and age out after 14 days.
+- **Google Drive uses `launchWebAuthFlow`** with the person's own client ID and the `drive.appdata` scope, in the same per-device file layout as the Mac folder sync. A 401 is renewed silently once before the person is asked to sign in again.
+- **The sidebar footer shows the sync cue in place of the backup line** once a destination is set up. The backup line returns there when a backup needs attention, and is always in the profile menu.
+- **`rand 0.10`, `argon2 0.6`, `sqlx 0.9`, `axum 0.8`** as planned; `tower-http` was not needed (headers and the request log are 20 lines of middleware).
+
+### Changed in review round 1
+
+- **A destination that changes starts clean.** Another server, another token on it, or a Drive disconnect drops the "held there" marks, the quarantine and any lock that destination caused, so everything is owed to the new one and a lock never outlives the server that caused it.
+- **A merge checks its session under the commit lock** and writes the cursor in the same transaction, so a server disconnected while a merge waited merges nothing.
+- **A push without a cursor has seen nothing** (the server treats it as cursor 0), so it cannot overwrite another device's row.
+- **A device rewrites other devices' items only during its own encryption switch.** Two devices that disagree no longer rewrite each other for ever. Turning encryption off is still per device: a device left on keeps sending ciphertext, which the others can read. A library-wide setting would need a new synced record and was not added.
+- **A switch is not finished while an item is set aside**, and this device's Drive files are rewritten (snapshot in the new form, empty ops file) so no readable line stays under the encrypted ones. Other devices' Drive files change when those devices switch.
+- **Share links are bound to the server that issued them**; hosts of servers used earlier keep losing their link keys; a disconnected self-hosted server is no longer trusted and its page script is unregistered.
+- **Importing from a share page needs a real click** on the page's import button (`isTrusted`), one import per click.
+- **A rejected token or a lost Google sign-in is not retried** by edits or the alarm until the person acts; a wait the server asked for survives an edit.
+- **A restored backup** whose merge leaves an entity's clock unchanged is owed to every destination again and reaches the Mac app.
+
+### Changed in review round 2
+
+- **Round 1 assumed a device may accept the other encryption form as synced once its own switch is over. That was wrong for a device with encryption on.** Now a device that says "on" always re-encrypts readable items it merges, whoever wrote them. A device that is off rewrites encrypted items only during its own switch, so two devices that disagree settle on the encrypted form, and the one that is off says "another device still has encryption on". Turning encryption off for the whole library still means turning it off on each device; a library-wide setting would need a new synced record.
+- **Unlocking a device starts the same migration as switching on**: what it had synced in readable form is owed again, and its own Drive files are rewritten.
+- **The key, the mode and the migration record are saved in one transaction**, with a small key check. A key offered later must open the item that locked sync or that check; with neither, no key is taken.
+- **A lock ends every cycle in flight**, on every destination.
+- **Each destination's cursor is updated inside the commit**, so a server pull and a Drive pull at the same moment cannot overwrite each other's cursor.
+- **A push answer must account for every item** (`accepted` plus the refusals named), or nothing is marked as sent. A batch refused as too large is retried with half as many items, down to one.
+- **The saved share hosts are loaded before the first backup and the first snapshot to the Mac app.**
+- **Another Google client ID is another destination**, with or without a disconnect in between.
+- **Settings shows a stuck switch**: the error, the direction (encrypting or back to readable), a progress count that includes items set aside, and Drive's own "Retry blocked items".
+- **The share page is redrawn only when something happened**, so the keyboard focus stays on the download button.
+
+### Changed in review round 3
+
+- **Round 2 let a device with encryption off keep sending while another device still encrypted, on the assumption that the other device would encrypt it again soon enough. That device can be offline for days.** Now a device that is off and sees encrypted items from another device pauses its own sending and says why; it still receives. The pause ends when it turns encryption back on, or when the other device turns it off (its items then arrive readable).
+- **A lock belongs to the destination that raised it** and is lifted only by unlocking or when that destination goes. The lock and the item a key is proved against are saved in one transaction.
+- **Unlocking with another key than the one the device used re-sends everything under the new key.**
+- **A device's Drive files are rewritten whenever they may be out of step** with the form it sends now (after a switch, a key change, or any new sign-in), not only during a switch that Drive was connected for.
+- **Signing in to Drive always starts clean**: which Google account answered cannot be told with the app-folder scope alone, so no marks or cursors are carried over.
+- **The server names its database** (`storeId`, made once with it). A server that was reset and filled again by another device is noticed even when its sequence is back at the number the device last saw.
+- **Every text in a sync item is redacted, at any depth**, including fields this build does not know. A name or note typed into a Space is stored without a share key in the first place.
+- **A push answer that names an item that was not sent, or one twice, is not acted on at all.** An item set aside is retired when a newer version of it goes through.
+- **Disconnecting the last destination ends a switch that was waiting on it**, and progress counts every destination.
+
+### Verified in this build step (this Mac)
+
+- `pnpm -r typecheck` clean; `pnpm -r test` 62 schema + 441 extension; `cargo test` 24; `swift test` 114.
+- `pnpm test:e2e` including three tests that run the built extension against the built server on `localhost` with a throwaway database: two browser profiles syncing, encryption switched on from Settings (the server's rows checked with `sqlite3` for plaintext), a share created from the Space menu, opened at 390 and 1440 px in Dark and Light, imported with one click, a forged-origin import refused, the link revoked, the passcode page and its limit, and the `.tabla-share.json` fallback in a browser without Tabla.
+- 9 server rules and 20 extension rules were each broken on purpose and the tests failed as expected (two gaps found this way were closed with new tests).
+- Cost: $0.00.
+
+### Not done in this build step
+
+- The Linux build in Docker, the deploy, and every check against `https://tabla.pragnyalabs.com`.
+- Google Drive against Google (waits on the owner's OAuth client ID, Decision 0.3).
 
 ---
 

@@ -18,6 +18,19 @@ function browserBrand(): string {
   return named?.replace(/^Google /, '') ?? 'Chromium';
 }
 
+const SHARE_BRIDGE_ID = 'tabla-share-bridge-custom';
+
+/**
+ * The share-page script is in the manifest for tabla.pragnyalabs.com only. For the person's own
+ * server it is registered here, for that server's share pages and nothing else, once they have
+ * allowed the site; when the address changes or the permission goes, the registration goes too.
+ */
+async function registerShareBridge(matches: string[]): Promise<void> {
+  const existing = await chrome.scripting.getRegisteredContentScripts({ ids: [SHARE_BRIDGE_ID] });
+  if (existing.length) await chrome.scripting.unregisterContentScripts({ ids: [SHARE_BRIDGE_ID] });
+  if (matches.length) await chrome.scripting.registerContentScripts([{ id: SHARE_BRIDGE_ID, matches, js: ['content-scripts/share-bridge.js'], runAt: 'document_idle', persistAcrossSessions: true }]);
+}
+
 const platform: Platform = {
   chrome,
   clock: realClock,
@@ -30,6 +43,9 @@ const platform: Platform = {
   lastError: () => chrome.runtime.lastError?.message,
   hasOriginPermission: (pattern) => chrome.permissions.contains({ origins: [pattern] }),
   fetch: (url, init) => fetch(url, init),
+  launchWebAuthFlow: (url, interactive) => chrome.identity.launchWebAuthFlow({ url, interactive }),
+  authRedirectUrl: () => chrome.identity.getRedirectURL(),
+  registerShareBridge,
   log: (...args) => console.warn('[tabla]', ...args),
 };
 

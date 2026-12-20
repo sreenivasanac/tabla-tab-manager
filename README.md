@@ -2,7 +2,7 @@
 
 Tabla is a free, open-source tab and workspace manager for Chromium browsers (Chrome, Comet, Brave, Edge), modelled on Workona. Each browser window holds one Space; switching Spaces swaps the window's tabs, and every tab is saved on your computer first.
 
-> **Status:** Phase 1 (the browser extension) and Phase 2 (the Mac companion, on-device AI, search by meaning, the Kosha mirror and an MCP server for Claude Code) are built. The extension runs as an unpacked extension and the companion is built and signed on your own Mac. The sync server and the iPhone app are later phases and are not in this repository yet.
+> **Status:** Phase 1 (the browser extension), Phase 2 (the Mac companion, on-device AI, search by meaning, the Kosha mirror and an MCP server for Claude Code) and Phase 3 (a sync and share server you host yourself, Google Drive sync, optional end-to-end encryption and share links) are built. The extension runs as an unpacked extension, the companion is built and signed on your own Mac, and the server is one Rust binary. The iPhone app is a later phase and is not in this repository yet.
 
 ## Screenshots
 
@@ -41,19 +41,27 @@ With the Mac companion running (optional, macOS 26):
 - A second hourly backup in `~/Library/Application Support/Tabla/backups/`, and optional two-way sync through a folder you pick (or iCloud Drive). Off until you choose a folder.
 - An MCP server, so Claude Code can list, search and organize your Spaces. A change touching more than 5 tabs, or one that closes tabs or archives or deletes a Space, waits for you to approve it in the Mac app.
 
+Sync and sharing (optional, off until you set it up in Settings, Sync & Sharing):
+
+- Sync between browsers through a Tabla server you run (`apps/sync-server`), with its address and access token. Edits made on two devices while apart are merged field by field; an empty or reset server never deletes anything on your device.
+- Sync through Google Drive's hidden app folder, with an OAuth client ID you create in your own Google Cloud project. Built and tested against a stand-in for Drive; it has not been run against Google yet.
+- End-to-end encryption, off by default. You choose a passphrase and get a recovery key once; from then on the server holds ciphertext only. A second device stays locked, changing nothing, until it is given the passphrase or the recovery key.
+- Share a Space from its `⋮` menu. The Space is encrypted in your browser and the key is put after the `#` of the link, which a browser never sends to a server. Links expire after 30 days unless you choose otherwise, can require a passcode, and can be turned off in Settings. Whoever opens one sees the tabs decrypted in their own browser and can import them into Tabla with one click, or download a file to import later.
+
 Without a Mac, you can save your own Anthropic or TypeSafe Jev key in Settings, AI & Integrations. A key is used only when you click an AI action; Jev can classify Spaces and suggest moves but cannot write names.
 
 ## Status
 
 Checked in this repository:
 
-- 387 unit tests (`pnpm test`: 56 schema + 331 extension, plus one that runs only against a real Kosha server named in `KOSHA_LIVE_URL`) run the engine against an in-memory browser: first run, browser restart and extension reload recovery, window close and whole-browser quit, both switch modes, the tab-loss guard, undo, snapshots, import, backup and search; and, for Phase 2, the chunked bridge client, a change from another device arriving in a Space that is open, the Kosha mirror's rules, which AI provider may do what, and that a key is never saved without the site permission.
-- 105 Swift tests (`swift test` in `apps/macos-companion`): the same golden fixtures and clock vectors as the TypeScript side, a 5 MB library sent through the real `tabla-bridge` binary with a disconnect in the middle, two browser profiles kept apart, folder sync between two devices, the 14-day backup retention, prompt sizing and the on-device model's error cases, hybrid search ranking, and every MCP tool and approval state over the socket and over stdio.
-- 22 tests (`pnpm test:e2e`) drive the built extension in Chromium: adoption, 40-tab switches in both modes, a real browser restart, backup and restore into a new profile, the keyboard palette and the themes; the Phase 2 screens against a scripted Native Messaging host; and one against the real bridge and companion (a 5 MB library verified by checksum, a change over 1 MiB coming back, and the companion being stopped and started again). That last one is skipped when the Swift binaries have not been built.
+- 507 unit tests (`pnpm test`: 62 schema + 445 extension, plus one that runs only against a real Kosha server named in `KOSHA_LIVE_URL`) run the engine against an in-memory browser: first run, browser restart and extension reload recovery, window close and whole-browser quit, both switch modes, the tab-loss guard, undo, snapshots, import, backup and search; for Phase 2, the chunked bridge client, a change from another device arriving in a Space that is open, the Kosha mirror's rules, which AI provider may do what, and that a key is never saved without the site permission; and, for Phase 3, two devices converging through an in-memory copy of the server's rules, edits and merges that land while a push is in flight, rejected and oversized items, retries, a locked device, an interrupted encryption switch, Google Drive with two devices, share creation and import, and which page may ask the extension for what.
+- 25 Rust tests (`cargo test` in `apps/sync-server`): refusing to start without a valid token hash, the bearer token on every private route, push and pull, conflicts, concurrent writers, the 1 MiB and 6 MiB limits, share expiry, revoke and passcode, the per-address limit on passcode tries, and that no public route can reach synced data.
+- 114 Swift tests (`swift test` in `apps/macos-companion`): the same golden fixtures and clock vectors as the TypeScript side, a 5 MB library sent through the real `tabla-bridge` binary with a disconnect in the middle, two browser profiles kept apart, folder sync between two devices, the 14-day backup retention, prompt sizing and the on-device model's error cases, hybrid search ranking, and every MCP tool and approval state over the socket and over stdio.
+- 25 tests (`pnpm test:e2e`) drive the built extension in Chromium: adoption, 40-tab switches in both modes, a real browser restart, backup and restore into a new profile, the keyboard palette and the themes; the Phase 2 screens against a scripted Native Messaging host; one against the real bridge and companion (a 5 MB library verified by checksum, a change over 1 MiB coming back, and the companion being stopped and started again); and three against the real sync server running on the same machine (two browser profiles syncing, encryption switched on from Settings, a share link created, opened, imported with one click and revoked, the passcode and its limit, and the file fallback in a browser without Tabla). The companion test is skipped when the Swift binaries have not been built, and the server tests when the server has not been built.
 - Measured in Chromium on an Apple Silicon Mac with 608 Spaces and 6,729 tabs: import 0.28–0.39 s, search open to first result 56–96 ms, warm search p95 3.2–7.3 ms, sidebar scroll 60–61 fps. A 40-tab to 40-tab switch takes about 0.9 s, including a 0.4 s settle.
 - On-device AI, measured on the same Mac (macOS 26.7): naming a 60-tab Space 3.3 s, Work or Knowledge 0.8–1.0 s, proposing a reorganization of 60 tabs 23–26 s. Cost: none.
 
-Not yet verified in live hardware: the side panel inside Chrome's real panel frame, Split View restoration on Chrome 155+ (covered on fake browser only), and browser-level shortcuts on a real Comet keyboard. For Phase 2: the companion installed in `/Applications` and signed with a Developer ID, the browser's permission prompt when a key is saved (a test browser cannot click it), the approval window clicked by hand, iCloud Drive as the sync folder, and a real Kosha server, which must first be updated to accept `source: "tabla"` (until then Settings shows "This Kosha server does not accept Tabla yet").
+Not yet verified in live hardware: the side panel inside Chrome's real panel frame, Split View restoration on Chrome 155+ (covered on fake browser only), and browser-level shortcuts on a real Comet keyboard. For Phase 3: the server behind nginx and Cloudflare on a public address, Google Drive against Google itself, and the browser's permission prompt for a server's site (the browser tests load a copy of the extension that already has permission for `localhost`). For Phase 2: the companion installed in `/Applications` and signed with a Developer ID, the browser's permission prompt when a key is saved (a test browser cannot click it), the approval window clicked by hand, iCloud Drive as the sync folder, and a real Kosha server, which must first be updated to accept `source: "tabla"` (until then Settings shows "This Kosha server does not accept Tabla yet").
 
 ## Quick start
 
@@ -83,6 +91,20 @@ claude mcp add tabla -- "/Applications/Tabla Companion.app/Contents/MacOS/tabla-
 ```
 
 Restart the browser after installing. Settings, AI & Integrations then shows the Mac app as connected. To check the companion without clicking through it: `TablaCompanion --status`, `--dump`, `--shot <folder>` (screenshots with demo data) and `--smoke-ai` (runs the on-device model on made-up tabs).
+
+### The sync and share server (optional)
+
+Needs Rust 1.85 or later. The server is one binary with SQLite compiled in; it listens on `127.0.0.1` only and is meant to sit behind a reverse proxy that sets `X-Real-IP`.
+
+```bash
+cd apps/sync-server
+cargo test
+TOKEN=$(openssl rand -base64 32)                                   # keep this: it goes into Tabla's Settings
+export TABLA_AUTH_TOKEN_HASH=$(printf %s "$TOKEN" | shasum -a 256 | cut -d' ' -f1)
+PORT=8070 DATABASE_URL=sqlite://data/tabla.db PUBLIC_BASE_URL=http://localhost:8070 cargo run --release
+```
+
+The server stores only the SHA-256 of the token and refuses to start without one. In Tabla, open Settings, Sync & Sharing, enter the server's address and the token, and press Save and test. `deploy/` holds a systemd unit, an example `.env`, and a Dockerfile that builds the Linux x86_64 binary on your own machine. Behind nginx, set `client_max_body_size 6m;` for the site: the server takes request bodies up to 6 MiB.
 
 ```bash
 pnpm test           # unit tests, both packages
@@ -125,6 +147,7 @@ apps/extension/
   src/bridge/             chunked Native Messaging client for the Mac companion
   src/ai/                 optional Claude and Jev clients, and which provider can do what
   src/kosha/              the one-way Tabla to Kosha mirror
+  src/sync/               sync engine, server and Google Drive adapters, encryption, share links
   tests/                  fake browser, unit tests, Playwright tests
 apps/macos-companion/     SwiftPM package (macOS 26)
   Sources/TablaCore/      Swift mirror of shared-schema: entities, HLC merge, bridge frames, folder sync
@@ -134,7 +157,11 @@ apps/macos-companion/     SwiftPM package (macOS 26)
   Sources/tabla-bridge/   the Native Messaging host the browser starts
   Sources/tabla-mcp/      the MCP server Claude Code starts
   packaging/              Info.plist and the build, sign and install script
-tests/fixtures/           synthetic Workona export, golden contract files (checked in TypeScript and Swift), scale generator
+apps/sync-server/         Rust (axum, SQLite): sync, share storage and the public share page
+  src/routes/             sync push and pull, share management, the public share API and page
+  templates/              the share page: HTML, CSS and the script that decrypts in the browser
+  deploy/                 systemd unit, example .env, Dockerfile for the Linux build
+tests/fixtures/           synthetic Workona export, golden contract files (checked in TypeScript, Swift and Rust), scale generator
 docs/                     architecture, research and design notes
 ```
 
@@ -142,12 +169,15 @@ docs/                     architecture, research and design notes
 
 Everything stays in the browser profile (IndexedDB) and in the backup files above. There is no account. Out of the box the extension asks for no site access and makes no network request.
 
-It reaches the network only for what you set up in Settings, AI & Integrations, and the browser asks your permission for that one site when you save it:
+It reaches the network only for what you set up in Settings (AI & Integrations, and Sync & Sharing), and the browser asks your permission for that one site when you save it:
+
+- your Tabla server or your Google Drive app folder, for sync: every Space and tab, readable by that server unless you turn on end-to-end encryption, in which case it receives ciphertext and only ids, clocks and deleted-or-not stay readable;
+- your Tabla server, for a share link: the encrypted Space. The server cannot read it, and the share page loads nothing from any other site;
 
 - your Kosha server, for Knowledge Spaces: tab titles and addresses of those Spaces;
 - `api.anthropic.com` or `api.typesafe.ai`, with your own key: titles and addresses (without query strings) of the Space you clicked an AI action on, at that moment only.
 
-Keys and tokens are kept in this browser profile's own storage; they are never written to a backup, a sync item or a log. A Tabla share link loses its key before anything is stored or sent.
+Keys and tokens are kept in this browser profile's own storage; they are never written to a backup, a sync item or a log. The encryption key is stored in a form the browser can use but not export. A Tabla share link loses its key before anything is stored or sent, on the built-in share host and on your own server's; when you first point Tabla at your own server, links to it that were saved earlier are cleaned once (daily backup files written before that day keep what they had until they age out after 14 days).
 
 The Mac companion keeps a copy of each browser profile's library in `~/Library/Application Support/Tabla/`, one file per profile, and sends nothing anywhere unless you save a Claude or Jev key in its API keys window (kept in your Keychain). Apple Intelligence and the embeddings used for search run on the Mac.
 

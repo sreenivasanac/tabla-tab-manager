@@ -15,6 +15,7 @@ export type Overlay =
   | { kind: 'history' }
   | { kind: 'settings'; tab?: string; focusLog?: boolean }
   | { kind: 'reorganize'; spaceId: string; mode: 'reorganize' | 'moves' }
+  | { kind: 'share'; spaceId: string }
   | { kind: 'import' }
   | { kind: 'duplicates'; spaceId?: string }
   | { kind: 'shortcuts' };
@@ -126,6 +127,8 @@ export function spaceMenuItems(space: Space, ui: Ui, opts: { isCurrent: boolean;
       { icon: 'plus' as const, label: 'New section…', onSelect: () => ui.open({ kind: 'prompt', title: 'New section', label: 'Section name', confirm: 'Create', run: async (title) => { const r = await rpc<{ groupId: string }>({ type: 'CREATE_GROUP', title }); act.update(space.id, { groupId: r.groupId }); } }) },
     ] },
     { icon: 'dup', label: 'Duplicate', onSelect: () => void rpc({ type: 'DUPLICATE_SPACE', spaceId: space.id }).catch(() => undefined) },
+    // Sharing lives here only: there is no Share button in the Space header. An unnamed window is named first.
+    ...(space.state === 0 && !space.isTemporary ? [{ icon: 'link' as const, label: 'Share space…', onSelect: () => ui.open({ kind: 'share', spaceId: space.id }) }] : []),
     ...aiMenuItems(space, ui),
     'sep',
     ...(opts.isOpen ? [{ icon: 'x' as const, label: 'Close space', hint: ui.hint('close-space'), onSelect: () => act.closeSpace(space.id) }] : []),

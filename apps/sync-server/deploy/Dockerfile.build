@@ -1,0 +1,16 @@
+# Builds the Linux x86_64 release binary on a developer machine, never on the server:
+#
+#   docker build --platform linux/amd64 -f apps/sync-server/deploy/Dockerfile.build -o apps/sync-server/dist apps/sync-server
+#
+# The result is apps/sync-server/dist/tabla-sync-server. Debian 12 (glibc 2.36) is older than the
+# server's Ubuntu 24.04 (glibc 2.39), so the binary runs there; SQLite is compiled in.
+FROM --platform=linux/amd64 rust:1-bookworm AS build
+WORKDIR /src
+COPY Cargo.toml Cargo.lock ./
+COPY migrations ./migrations
+COPY templates ./templates
+COPY src ./src
+RUN cargo build --release --locked --bin tabla-sync-server
+
+FROM scratch
+COPY --from=build /src/target/release/tabla-sync-server /tabla-sync-server

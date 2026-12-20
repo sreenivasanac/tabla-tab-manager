@@ -1,10 +1,11 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import * as fc from 'fast-check';
 import {
   ANTHROPIC_DEFAULT_MODEL, ANTHROPIC_MODELS, BACKUP_EXCLUDED_KEYS, BRIDGE_CHUNK_BYTES, BRIDGE_CHUNK_DATA_BYTES, BRIDGE_CHUNK_THRESHOLD_BYTES, BUILT_IN_THEMES, BackupV1, DEFAULT_SETTINGS, FolderSyncV1, MCP_TOOL_NAMES, McpBridgeRequestSchema, McpTools, McpWriteOpSchema, PINNED_EXTENSION_ID, SpaceGroupSchema, TabGroupRecordSchema, fromSyncItem, originPattern, requiresApproval, EncryptedPayloadV1, KoshaCaptureEnvelopeV1, LOCAL_ONLY_FIELDS, NativeBridgeMessageV1, SchemaVersionError, ShareBundleV1, SpaceKindSchema, SpaceKindSourceSchema, SpaceSchema,
   SwRpcRequestSchema, SyncEnvelopeV1, SyncItemV1, TabRecordSchema, ThemeSchemaV1, WorkonaExportSchema, accentInkFor, compareHlc, createHlcClock, domainOf, formatHlc,
+  ShareCreateRequestV1, SharePublicResponseV1, SyncPushRequestV1, getShareLinkHosts, setShareLinkHosts, shareHostOf,
   hasShareKey, isRestorableUrl, looseUrlKey, mergeEntity, parseHlc, parseTheme, patchChanges, patchChangesSynced, redactShareKey, smartSessionTitle, stampNew, stampPatch, strictUrlKey, stripLocalOnly, themeCssVars, themeSpaceColors, toSyncItem, displayTitle,
   type HlcEntity, type Space, type TabRecord,
 } from '../src';
@@ -147,13 +148,23 @@ describe('URL keys', () => {
 
 describe('fixtures', () => {
   // The theme (Phase 1) and the bridge and Kosha envelope (Phase 2) are frozen ("golden")
-  // contracts, checked in Swift as well. The share, encrypted and sync shapes belong to Phases 3
-  // and 4 and stay drafts: their fixtures show that today's schemas accept today's examples, no more.
-  it('the Phase 3 and 4 draft fixtures still pass their draft schemas', () => {
+  // contracts, checked in Swift as well. The share, encrypted and sync shapes shipped with Phase 3
+  // and are frozen too: Swift and the Rust server read the same three files.
+  it('the golden sync, encrypted and share fixtures round-trip through their schemas unchanged', () => {
     const cases: Array<[string, { parse: (v: unknown) => unknown }]> = [
-      ['draft-sync.json', SyncEnvelopeV1], ['draft-encrypted.json', EncryptedPayloadV1], ['draft-share.json', ShareBundleV1],
+      ['golden-sync.json', SyncEnvelopeV1], ['golden-encrypted.json', EncryptedPayloadV1], ['golden-share.json', ShareBundleV1],
     ];
     for (const [file, schema] of cases) expect(schema.parse(fixture(file)), file).toEqual(fixture(file));
+    // The share payload in the vector file is the same envelope with a random key (kdf none).
+    const vector = fixture('golden-encrypted.vector.json');
+    expect(EncryptedPayloadV1.parse(vector.share.payload)).toEqual(vector.share.payload);
+    expect(JSON.parse(vector.share.plaintext)).toEqual(fixture('golden-share.json'));
+  });
+
+  it('an encrypted envelope names a key derivation this build knows', () => {
+    const payload = fixture('golden-encrypted.json');
+    expect(EncryptedPayloadV1.safeParse({ ...payload, kdf: 'none', saltB64: '' }).success).toBe(true);
+    expect(EncryptedPayloadV1.safeParse({ ...payload, kdf: 'scrypt' }).success).toBe(false);
   });
 
   it('the golden bridge and Kosha fixtures round-trip through their schemas unchanged', () => {
@@ -208,7 +219,7 @@ describe('fixtures', () => {
     const loose = fixture('golden-loose-entities.json');
     const item = toSyncItem('tabs', loose.tab);
     expect(fromSyncItem(item)?.entity).toMatchObject({ id: loose.tab.id, url: loose.tab.url, lastActiveAt: 0 });
-    expect(fromSyncItem({ ...item, encrypted: true, payload: fixture('draft-encrypted.json') })).toBeNull();
+    expect(fromSyncItem({ ...item, encrypted: true, payload: fixture('golden-encrypted.json') })).toBeNull();
     expect(fromSyncItem({ ...item, payload: { ...item.payload, url: 42 } })).toBeNull();
     expect(fromSyncItem({ ...item, hlc: 'not-a-clock' })).toBeNull();
     expect(fromSyncItem('garbage')).toBeNull();
@@ -417,11 +428,11 @@ describe('review round 2 regressions', () => {
     const item = { entityType: 'space', entityId: 'x', hlc: '1766000000000:0000:dev00001', state: 0 };
     expect(SyncItemV1.safeParse({ ...item, encrypted: true, payload: { v: 99 } }).success).toBe(false);
     expect(SyncItemV1.safeParse({ ...item, encrypted: false, payload: { title: 'T' } }).success).toBe(true);
-    expect(SyncItemV1.safeParse({ ...item, encrypted: true, payload: fixture('draft-encrypted.json') }).success).toBe(true);
+    expect(SyncItemV1.safeParse({ ...item, encrypted: true, payload: fixture('golden-encrypted.json') }).success).toBe(true);
   });
 
   it('share bundles keep additive fields at every level', () => {
-    const bundle = fixture('draft-share.json');
+    const bundle = fixture('golden-share.json');
     bundle.futureRoot = 1;
     bundle.spaces[0].futureSpace = [2];
     bundle.spaces[0].tabs[0].futureTab = 'x';
@@ -605,5 +616,57 @@ describe('a clock put back after abandoned work', () => {
     expect(clock.tick()).toBe('1766000000000:0001:dev0000a');
     now += 5;
     expect(clock.tick()).toBe('1766000000005:0000:dev0000a');
+  });
+});
+
+describe('share links on a self-hosted server', () => {
+  afterEach(() => { setShareLinkHosts([]); });
+
+  it('one registry makes every caller strip the key of a custom share host', () => {
+    const link = 'https://tabs.example.org/s/tok#k=SECRET';
+    expect(redactShareKey(link)).toBe(link); // not a share host yet
+    expect(setShareLinkHosts(['tabs.example.org'])).toEqual(['tabs.example.org']);
+    expect(setShareLinkHosts(['Tabs.Example.org'])).toEqual([]); // already known: nothing new to sweep
+    expect(redactShareKey(link)).toBe('https://tabs.example.org/s/tok');
+    expect(hasShareKey(`see ${link}`)).toBe(true);
+    // The built-in host is never dropped by naming another.
+    expect(redactShareKey('https://tabla.pragnyalabs.com/s/tok#k=SECRET')).toBe('https://tabla.pragnyalabs.com/s/tok');
+    expect(getShareLinkHosts()).toEqual(['tabla.pragnyalabs.com', 'tabs.example.org']);
+    setShareLinkHosts([]);
+    expect(redactShareKey(link)).toBe(link);
+  });
+
+  it('the host of a server address is found whatever its port or path, and nothing else is', () => {
+    expect(shareHostOf('https://Tabs.Example.org:8443/base/')).toBe('tabs.example.org');
+    expect(shareHostOf('http://localhost:8070')).toBe('localhost');
+    expect(shareHostOf('ftp://tabs.example.org')).toBeUndefined();
+    expect(shareHostOf('not a url')).toBeUndefined();
+  });
+
+  it('a sync item never carries a share key, in a tab or in a Space description', () => {
+    setShareLinkHosts(['tabs.example.org']);
+    const loose = fixture('golden-loose-entities.json');
+    const keyed = (host: string) => `https://${host}/s/tok#k=SECRET`;
+    for (const host of ['tabla.pragnyalabs.com', 'tabs.example.org']) {
+      const tab = toSyncItem('tabs', { ...loose.tab, url: keyed(host), title: `Shared ${keyed(host)}`, strictUrlKey: keyed(host), looseUrlKey: keyed(host), favIconUrl: keyed(host) });
+      const space = toSyncItem('spaces', { ...loose.space, title: keyed(host), description: `notes ${keyed(host)}` });
+      expect(JSON.stringify([tab, space]), host).not.toContain('SECRET');
+    }
+  });
+
+  it('the share API shapes accept what the server sends and refuse a passcode-locked answer that leaks ciphertext fields as unlocked', () => {
+    const ciphertext = fixture('golden-encrypted.vector.json').share.payload;
+    expect(ShareCreateRequestV1.safeParse({ shareId: 'sh_1', ciphertext, expiresInDays: null }).success).toBe(true);
+    expect(ShareCreateRequestV1.safeParse({ shareId: 'sh_1', ciphertext, expiresInDays: 366 }).success).toBe(false);
+    expect(SharePublicResponseV1.parse({ locked: true, expiresAt: null })).toEqual({ locked: true, expiresAt: null });
+    expect(SharePublicResponseV1.safeParse({ locked: false, expiresAt: null }).success).toBe(false);
+    expect(SharePublicResponseV1.safeParse({ locked: false, shareId: 'sh_1', ciphertext, createdAt: 1, expiresAt: 2 }).success).toBe(true);
+  });
+
+  it('a push may say which server change the device last merged', () => {
+    const push = fixture('golden-sync.json').body;
+    expect(SyncPushRequestV1.parse(push).baseServerCursor).toBe('41');
+    const { baseServerCursor: _, ...older } = push;
+    expect(SyncPushRequestV1.safeParse(older).success).toBe(true);
   });
 });

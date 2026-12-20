@@ -2,7 +2,7 @@ import { ulid } from 'ulid';
 import {
   ALARM, BRAND, DEFAULT_SETTINGS, DEFAULT_THEME_ID, HOME_TAB_REPIN_MAX, HOME_TAB_REPIN_WINDOW_MS, LOCK, NEW_WINDOW_CLASSIFY_FIRST_MS, NEW_WINDOW_CLASSIFY_MS,
   REBIND_COVERAGE, REBIND_POST_BOOT_COVERAGE, SAVE_DEBOUNCE_MS, SCHEMA_VERSION, SHUTDOWN_EARLY_CHECK_MS, SHUTDOWN_FREEZE_MS, SOFT_CLOSE_MS, STARTUP_MAX_MS, STARTUP_QUIET_MS,
-  SWITCH_QUEUE_WATCHDOG_MS, MAX_URL_LENGTH, PARKED_GROUP_MARKER, SettingsSchema, fromSyncItem, mergeEntity, isNewTabUrl, isRealWebsite, looseUrlKey, redactShareKey, smartSessionTitle, strictUrlKey,
+  SWITCH_QUEUE_WATCHDOG_MS, MAX_URL_LENGTH, PARKED_GROUP_MARKER, SettingsSchema, fromSyncItem, mergeEntity, stripLocalOnly, isNewTabUrl, isRealWebsite, looseUrlKey, redactShareKey, smartSessionTitle, strictUrlKey,
   type BackupStatus, type BindingView, type FirstRunOffer, type FullState, type RuntimeView, type Settings, type SnapshotTab, type SnapshotTabGroup, type Space, type StatePatch,
   type TabGroupRecord, type TabRecord, type ThemeConfig, type UiIntent, type UndoToast, type VaultSpaceView,
 } from '@tabla/shared-schema';
@@ -10,6 +10,7 @@ import type { Platform } from '../platform';
 import { openTablaDb, type WalRow } from '../storage/db';
 import { Library, type Writer } from '../storage/library';
 import { Snapshots } from '../storage/snapshots';
+import { NATIVE_BACKEND_KEY, canonicalJson } from '../sync/types';
 import { GONE_ERROR, SHUTDOWN_ERROR, assignWindows, isMassShrink, mergeOrder, planReconcile, sameMultiset, tabKey, type LiveTab } from './pure';
 
 /** `splitViewId` is reported from Chrome 140; older browsers leave it out. */
@@ -1077,12 +1078,17 @@ export class EngineCore {
    * marked "saved, not loaded" for that binding, and a tab another device removed is let go of.
    * No browser tab is ever opened or closed by this: a page that is on screen stays on screen.
    */
-  async applyRemoteDelta(items: unknown[]): Promise<{ applied: number; libraryHlc: string; acceptedKeys: string[] }> {
+  async applyRemoteDelta(items: unknown[], opts: { syncBackendKey?: string; /** `<type>/<id>` of items the source holds in a form it should not keep (readable where it should be encrypted, or the reverse): they stay owed to it. */ owedBack?: ReadonlySet<string>; /** Run first inside the commit, under its lock: throwing drops the whole delta. */ guard?: () => void; /** Meta values (a sync cursor) written in the same transaction as the merge. Asked for inside the commit, under its lock, so they are built from what is current then. */ meta?: () => Record<string, unknown> } = {}): Promise<{ applied: number; libraryHlc: string; acceptedKeys: string[] }> {
+    // Where the items came from. It decides the outbox marks (`pushedHlcByBackend`) below, and it
+    // travels with the commit so the change is not sent back to its own source.
+    const source = opts.syncBackendKey ?? NATIVE_BACKEND_KEY;
     let applied = 0;
     let detached = false;
     const acceptedKeys: string[] = [];
     const syncType = { spaceGroups: 'group', spaces: 'space', tabs: 'tab', tabGroups: 'tabGroup' } as const;
     await this.lib.commit(async (w) => {
+      opts.guard?.();
+      for (const [key, value] of Object.entries(opts.meta?.() ?? {})) w.setMeta(key, value);
       const touched: TabRecord[] = [];
       const readdressed = new Set<string>();
       for (const raw of items) {
@@ -1093,8 +1099,22 @@ export class EngineCore {
         this.lib.hlc.receive(entity.hlc);
         const local = await w.get(store, entity.id);
         const merged = local ? mergeEntity(local as never, entity as never) : entity;
-        if (local && JSON.stringify(merged) === JSON.stringify(local)) continue;
-        w.putRaw(store, merged as never, (local ?? null) as never);
+        const changed = !local || JSON.stringify(merged) !== JSON.stringify(local);
+        // Outbox marks. A merge that changed anything here is news to every other destination, so
+        // their marks go. The source keeps (or gets) its mark only when what it sent is exactly what
+        // is stored now; when this side had something newer, the merged result is owed back to it.
+        // The entity's own clock cannot tell: a merge can change a field and leave that clock as it was.
+        const marks: Record<string, string> = { ...(local?.pushedHlcByBackend ?? {}) };
+        if (changed) for (const key of Object.keys(marks)) if (key !== source) delete marks[key];
+        if (source !== NATIVE_BACKEND_KEY) {
+          if (!opts.owedBack?.has(`${syncType[store]}/${entity.id}`) && canonicalJson(stripLocalOnly(store, merged as never)) === canonicalJson(stripLocalOnly(store, entity as never))) marks[source] = merged.hlc;
+          else delete marks[source];
+        }
+        const marksChanged = canonicalJson(marks) !== canonicalJson(local?.pushedHlcByBackend ?? {});
+        if (!changed && !marksChanged) continue;
+        const { pushedHlcByBackend: _marks, ...unmarked } = merged as typeof merged & { pushedHlcByBackend?: unknown };
+        w.putRaw(store, { ...unmarked, ...(Object.keys(marks).length ? { pushedHlcByBackend: marks } : {}) } as never, (local ?? null) as never);
+        if (!changed) continue; // only bookkeeping: nothing of the library moved
         applied += 1;
         if (store === 'tabs') {
           touched.push(merged as TabRecord);
@@ -1139,7 +1159,7 @@ export class EngineCore {
         }
       }
       this.persistRuntime(w);
-    }, { origin: 'sync' });
+    }, { origin: 'sync', syncBackendKey: source });
     if (detached) await this.releaseDetached();
     if (applied) await this.emit();
     return { applied, libraryHlc: this.lib.libraryHlc(), acceptedKeys };

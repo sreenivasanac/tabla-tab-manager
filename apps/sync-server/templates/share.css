@@ -1,0 +1,142 @@
+/* Public share page (GET /s/{token}). Served as /s/assets/share.css under CSP style-src 'self'.
+   Tokens are the Workona Slate Dark and Light values from packages/shared-schema/src/theme.ts;
+   keep them in step with themeCssVars(). Normal sentence case; no text-transform. */
+:root,[data-mode=dark]{
+--sidebar:#2A2E38;--canvas:#1F2023;--surface:#151618;--surface-raised:#25272C;--text:#ECEDF0;--text-muted:#A1A6B1;--border:#33363E;--accent:#7F8CFF;--accent-ink:#0E1030;
+--sp-red:#E5534B;--sp-purple:#9D7BEA;--sp-orange:#E8913A;--sp-green:#3FB86B;--sp-magenta:#D95BA8;--sp-teal:#2EB5A8;--sp-blue:#5B8DEF;--sp-neutral:#8B8F98;
+--status-open:#4CC37A;--status-warn:#E8B04B;--status-danger:#F07067;
+--mode-shadow:0 12px 32px rgba(0,0,0,.5),0 2px 6px rgba(0,0,0,.35);color-scheme:dark}
+[data-mode=light]{
+--sidebar:#E9ECF2;--canvas:#F5F6F8;--surface:#FFFFFF;--surface-raised:#FFFFFF;--text:#1C1F26;--text-muted:#525865;--border:#DFE2E8;--accent:#4B57D1;--accent-ink:#FFFFFF;
+--sp-red:#C93A33;--sp-purple:#7550D0;--sp-orange:#C26A12;--sp-green:#22894A;--sp-magenta:#B33A84;--sp-teal:#13867B;--sp-blue:#2F65D2;--sp-neutral:#727780;
+--status-open:#1E7A43;--status-warn:#8F5C06;--status-danger:#B3261E;
+--mode-shadow:0 12px 32px rgba(20,24,31,.16),0 2px 6px rgba(20,24,31,.08);color-scheme:light}
+@media (prefers-color-scheme:light){:root:not([data-mode=dark]){
+--sidebar:#E9ECF2;--canvas:#F5F6F8;--surface:#FFFFFF;--surface-raised:#FFFFFF;--text:#1C1F26;--text-muted:#525865;--border:#DFE2E8;--accent:#4B57D1;--accent-ink:#FFFFFF;
+--sp-red:#C93A33;--sp-purple:#7550D0;--sp-orange:#C26A12;--sp-green:#22894A;--sp-magenta:#B33A84;--sp-teal:#13867B;--sp-blue:#2F65D2;--sp-neutral:#727780;
+--status-open:#1E7A43;--status-warn:#8F5C06;--status-danger:#B3261E;
+--mode-shadow:0 12px 32px rgba(20,24,31,.16),0 2px 6px rgba(20,24,31,.08);color-scheme:light}}
+:root{
+--line:color-mix(in oklab,var(--border) 70%,var(--surface));
+--chip:color-mix(in oklab,var(--text) 8%,var(--canvas));
+--row-hover:color-mix(in oklab,var(--text) 5%,var(--surface));
+--warn-bg:color-mix(in oklab,var(--status-warn) 14%,var(--canvas));
+--danger-bg:color-mix(in oklab,var(--status-danger) 14%,var(--canvas));
+--ok-bg:color-mix(in oklab,var(--status-open) 14%,var(--canvas));
+--skel:color-mix(in oklab,var(--text) 9%,var(--surface));
+--r:8px;--r-sm:6px;
+--font-ui:Inter,system-ui,-apple-system,"Segoe UI",sans-serif;
+}
+.c-red{--c:var(--sp-red)}.c-purple{--c:var(--sp-purple)}.c-orange{--c:var(--sp-orange)}.c-green{--c:var(--sp-green)}.c-magenta{--c:var(--sp-magenta)}.c-teal{--c:var(--sp-teal)}.c-blue{--c:var(--sp-blue)}.c-neutral{--c:var(--sp-neutral)}
+*{box-sizing:border-box;margin:0;padding:0}
+html{-webkit-text-size-adjust:100%}
+body{font-family:var(--font-ui);font-size:14px;line-height:1.45;color:var(--text);background:var(--canvas);-webkit-font-smoothing:antialiased;min-height:100vh}
+::selection{background:color-mix(in oklab,var(--accent) 28%,transparent)}
+button,input{font:inherit;color:inherit}
+button{background:none;border:0;cursor:pointer}
+button:disabled{cursor:not-allowed}
+a{color:var(--accent);text-underline-offset:3px}
+:focus{outline:none}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:4px}
+.i{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
+.num{font-variant-numeric:tabular-nums}
+.dot{width:10px;height:10px;border-radius:50%;background:var(--c);flex:none}
+.spin{width:14px;height:14px;border-radius:50%;border:2px solid color-mix(in oklab,currentColor 30%,transparent);border-top-color:currentColor;animation:spin 800ms linear infinite;flex:none}
+@keyframes spin{to{transform:rotate(360deg)}}
+.skel{height:10px;border-radius:5px;background:var(--skel)}
+
+/* Controls (same shapes as the extension's base.css) */
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:7px;height:36px;padding:0 14px;border-radius:var(--r-sm);border:1px solid var(--border);background:var(--surface-raised);color:var(--text);font-weight:500;white-space:nowrap;font-size:13.5px;transition:background-color 140ms ease-out,border-color 140ms ease-out}
+.btn:hover{background:color-mix(in oklab,var(--text) 6%,var(--surface-raised))}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
+.btn.primary:hover{background:color-mix(in oklab,var(--text) 10%,var(--accent))}
+.btn.ghost{background:transparent;border-color:transparent;color:var(--text-muted)}
+.btn.ghost:hover{color:var(--text);background:var(--chip)}
+.btn[disabled]{background:var(--chip);border-color:var(--border);color:var(--text-muted);opacity:.8}
+.ib{width:36px;height:36px;display:grid;place-items:center;border-radius:var(--r-sm);color:var(--text-muted)}
+.ib:hover{background:var(--chip);color:var(--text)}
+.inp{display:flex;align-items:center;height:40px;padding:0 12px;border:1px solid var(--border);border-radius:var(--r-sm);background:var(--surface)}
+.inp input{flex:1;min-width:0;border:0;background:transparent;outline:none;height:100%}
+.inp:focus-within{border-color:var(--accent);box-shadow:0 0 0 3px color-mix(in oklab,var(--accent) 22%,transparent)}
+.inp.bad{border-color:var(--status-danger)}
+.err{display:flex;gap:6px;align-items:flex-start;color:var(--status-danger);font-size:13px}
+.err .i,.note .i{margin-top:2px;width:14px;height:14px}
+.note{display:flex;gap:6px;align-items:flex-start;color:var(--text-muted);font-size:13px}
+
+/* Frame: top bar in the Space's colour, brand, theme toggle */
+.topbar{height:3px;background:var(--c,var(--accent))}
+.top{display:flex;align-items:center;gap:10px;height:56px;padding:0 16px 0 20px}
+.brand{display:flex;align-items:center;gap:9px;font-weight:600;font-size:16px;color:var(--text);text-decoration:none;flex:1}
+.logo{width:22px;height:22px;border-radius:6px;background:var(--accent);color:var(--accent-ink);display:grid;place-items:center;font-weight:700;font-size:13px}
+.wrap{max-width:760px;margin:0 auto;padding:24px 24px 64px}
+
+/* Shared Space: title, facts, import */
+.head{display:flex;flex-direction:column;gap:6px}
+.head .tl{display:flex;align-items:center;gap:12px;min-width:0}
+.head h1{font-size:27px;font-weight:600;letter-spacing:-.01em;line-height:1.2;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.meta{color:var(--text-muted);font-size:13.5px}
+.actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:14px}
+.actions .hint{color:var(--text-muted);font-size:12.5px;flex-basis:100%}
+.done{display:flex;align-items:center;gap:8px;height:36px;padding:0 12px;border-radius:var(--r-sm);background:var(--ok-bg);color:var(--text);font-weight:500}
+.done .i{color:var(--status-open)}
+
+/* Tab list (the extension's Tabs card) */
+.tabs{list-style:none;margin-top:22px;background:var(--surface);border:1px solid var(--border);border-radius:var(--r);overflow:hidden}
+.tabs .gh{display:flex;align-items:center;gap:8px;height:36px;padding:0 14px;color:var(--text-muted);font-size:12.5px;border-bottom:1px solid var(--line);background:color-mix(in oklab,var(--text) 2%,var(--surface))}
+.tabs .gh .dot{width:8px;height:8px}
+.tr{display:flex;align-items:center;gap:12px;min-height:44px;padding:0 14px}
+.tr+.tr{border-top:1px solid var(--line)}
+.tr .tt{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tr .dm{color:var(--text-muted);font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:34%}
+.fav{width:16px;height:16px;border-radius:4px;flex:none;display:grid;place-items:center;font-size:9.5px;font-weight:700;color:#fff;background:var(--fv)}
+.more{padding:12px 14px;color:var(--text-muted);font-size:12.5px;border-top:1px solid var(--line)}
+.zk{display:flex;align-items:center;gap:8px;margin-top:18px;color:var(--text-muted);font-size:12.5px}
+.zk .i{width:14px;height:14px}
+
+/* Passcode, errors, loading: one calm centred block */
+.gate{max-width:400px;margin:9vh auto 0;display:flex;flex-direction:column;gap:14px}
+.gate .ic{width:40px;height:40px;border-radius:10px;display:grid;place-items:center;background:var(--chip);color:var(--text)}
+.gate .ic .i{width:20px;height:20px}
+.gate .ic.warn{background:var(--warn-bg);color:var(--status-warn)}
+.gate h1{font-size:21px;font-weight:600;line-height:1.25}
+/* Only the explanation under the heading is muted: an alert inside the form keeps its own colour. */
+.gate>p{color:var(--text-muted);text-wrap:pretty}
+.gate form{display:flex;flex-direction:column;gap:10px;margin-top:4px}
+.gate label{font-weight:500}
+.gate .row{display:flex;gap:8px}
+.gate .row .inp{flex:1 1 auto}
+.gate .row .btn{height:40px}
+.loading{display:flex;flex-direction:column;gap:12px;margin-top:6px}
+
+@media (max-width:640px){
+  .top{height:52px;padding:0 8px 0 16px}
+  .wrap{padding:16px 16px 120px}
+  .head h1{font-size:22px;white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+  .tr .dm{display:none}
+  .tr{min-height:48px}
+  .btn{height:44px}
+  /* Space layout: import stays under the thumb */
+  [data-layout=space] .actions{position:fixed;left:0;right:0;bottom:0;margin:0;padding:12px 16px calc(12px + env(safe-area-inset-bottom));background:color-mix(in oklab,var(--canvas) 92%,transparent);backdrop-filter:blur(8px);border-top:1px solid var(--border);z-index:5}
+  [data-layout=space] .actions .btn{flex:1}
+  [data-layout=space] .actions .done{flex:1;justify-content:center;height:44px}
+  .gate{margin-top:6vh}
+  /* Tap targets: the theme button, and a tab's link as tall as its row (by line height, so a long title still ends in an ellipsis). */
+  .ib{width:44px;height:44px}
+  .tr a.tt{line-height:44px}
+  .gate .row .btn{height:44px}
+  .gate .row{flex-direction:column}
+  .gate .row .inp{flex:none;height:44px}
+}
+@media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+
+/* Added with share.js: a tab row is a link, the list can be opened in full, and a note under the actions. */
+.tr a.tt{color:inherit;text-decoration:none}
+.tr a.tt:hover{text-decoration:underline}
+.more{display:flex;align-items:center;gap:10px}
+.more button{color:var(--accent);font-weight:500;min-height:28px}
+.actions .err{flex-basis:100%}
+.nojs{max-width:400px;margin:9vh auto 0;padding:0 16px;color:var(--text-muted)}
+.sk-fav{width:16px;height:16px;border-radius:4px;flex:none}
+.sk-row{width:60%}
+.sk-title{width:55%;height:20px}
+.sk-meta{width:30%}

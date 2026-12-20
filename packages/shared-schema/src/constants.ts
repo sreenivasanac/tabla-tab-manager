@@ -64,7 +64,7 @@ export const BACKUP_INTERVAL_MIN = 60;
 export const BACKUP_DAILY_RETENTION = 14;
 export const UNINSTALL_URL_MAX = 1023;
 
-/** Hosts that serve Tabla share links (`/s/<token>#k=<key>`); the key part is never stored. */
+/** Hosts that serve Tabla share links (`/s/<token>#k=<key>`); the key part is never stored. A self-hosted server's host is added at run time with setShareLinkHosts (url.ts). */
 export const SHARE_LINK_HOSTS = ['tabla.pragnyalabs.com'] as const;
 
 export const MAX_URL_LENGTH = 8192;
@@ -96,6 +96,8 @@ export const ALARM = {
   prune: 'tabla:prune',
   /** Recovery sweep for Kosha archives whose 8 s timer died with the service worker. */
   koshaSweep: 'tabla:kosha-sweep',
+  /** Periodic sync with the server and Google Drive; edits in between are pushed after a short pause. */
+  sync: 'tabla:sync',
 } as const;
 
 export const LOCK = {
@@ -158,3 +160,41 @@ export const SYNC_RETRY_MAX_MS = 60_000;
 export const KOSHA_LOG_MAX = 50;
 /** Chrome alarms cannot fire sooner than 30 s: the upper bound for an archive after a worker restart. */
 export const KOSHA_SWEEP_MIN = 0.5;
+
+// ---------------------------------------------------------------------------------------------
+// Phase 3: sync server, Google Drive, end-to-end encryption, share links
+// ---------------------------------------------------------------------------------------------
+
+export const SYNC_DEFAULT_SERVER_URL = 'https://tabla.pragnyalabs.com';
+/** Encoded JSON of one push request stays under this (1 MiB). */
+export const SYNC_PUSH_MAX_BYTES = 1_048_576;
+/** Items asked for in one pull. */
+export const SYNC_PULL_LIMIT = 500;
+/** Encoded JSON body of a share upload stays under this (5 MiB), checked before anything is sent. */
+export const SHARE_MAX_PAYLOAD_BYTES = 5_242_880;
+/** The server and nginx refuse a larger request body (6 MiB). */
+export const HTTP_BODY_LIMIT = 6_291_456;
+export const SHARE_DEFAULT_TTL_DAYS = 30;
+export const SHARE_MAX_TTL_DAYS = 365;
+export const SHARE_PASSCODE_MIN = 6;
+/** Passcode tries on one share link from one address. */
+export const SHARE_UNLOCK_RATE_MAX = 5;
+export const SHARE_UNLOCK_RATE_WINDOW_MS = 600_000;
+/** What a share's ciphertext is bound to: `tabla-share:v1:<shareId>`. */
+export const SHARE_AAD_PREFIX = 'tabla-share:v1:';
+export const SHARE_FILE_SUFFIX = '.tabla-share.json';
+export const E2E_PBKDF2_ITERATIONS = 600_000;
+export const E2E_PASSPHRASE_MIN = 12;
+export const SYNC_ALARM_MIN = 5;
+export const SYNC_PUSH_DEBOUNCE_MS = 2_000;
+/** After this many server errors in a row, sync only probes every SYNC_SLOW_PROBE_MS. */
+export const SYNC_SLOW_PROBE_AFTER = 5;
+export const SYNC_SLOW_PROBE_MS = 300_000;
+/** An item the server calls invalid this many times is set aside instead of retried for ever. */
+export const SYNC_INVALID_STRIKES = 3;
+
+export const GDRIVE_AUTH_URL = 'https://accounts.google.com/o/oauth2/v2/auth';
+export const GDRIVE_API_BASE = 'https://www.googleapis.com';
+export const GDRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.appdata';
+/** A device's own ops file is folded into its snapshot once it holds this many lines. */
+export const GDRIVE_COMPACT_LINES = 2_000;

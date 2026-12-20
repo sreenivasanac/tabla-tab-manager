@@ -1,0 +1,22 @@
+/* Dev-only states page layout. Tokens only. */
+html,body{height:auto;background:var(--canvas)}
+#root{height:auto}
+.states{max-width:1000px;margin:0 auto;padding:24px 20px 80px;display:flex;flex-direction:column;gap:40px}
+.st-h{display:flex;align-items:center;gap:12px}
+.st-h h1{font-size:20px;font-weight:600;flex:1}
+.st-h a{color:var(--accent)}
+.st-g{display:flex;flex-direction:column;gap:16px}
+.st-g h2{font-size:16px;font-weight:600}
+.st-f{display:flex;flex-direction:column;gap:8px}
+.st-f figcaption{color:var(--text-muted);font-size:12.5px}
+.st-f figcaption code{font-family:"IBM Plex Mono",monospace;font-size:11px;margin-left:6px}
+.st-f .smodal.inline{max-width:480px}
+.modal.sframe{position:relative;left:auto;top:auto;transform:none;width:100%;height:auto;max-width:none;max-height:none;min-height:560px;animation:none}
+.cues{display:flex;flex-wrap:wrap;gap:12px}
+.cuesb{width:240px;border-radius:8px;overflow:hidden;background:var(--sidebar)}
+@media (max-width:640px){
+  .states{padding:12px 0 60px}
+  .st-h,.st-g>h2,.st-g>.hint,.st-f figcaption{padding:0 12px}
+  .modal.sframe{position:relative;inset:auto;border-radius:0}
+  .st-f .smodal.inline{margin:0 8px}
+}

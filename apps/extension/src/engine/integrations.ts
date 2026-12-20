@@ -11,6 +11,7 @@ import { capabilityMap, mayRunUnasked, missingFor, providerFor } from '../ai/rou
 import { BridgeClient, BridgeError } from '../bridge/client';
 import { KoshaMirror } from '../kosha/mirror';
 import type { CommitEvent } from '../storage/library';
+import { NATIVE_BACKEND_KEY, clockPrint } from '../sync/types';
 import { RpcError } from './core';
 import type { Engine } from './engine';
 
@@ -166,9 +167,13 @@ export class Integrations {
   private onCommit(event: CommitEvent): void {
     this.kosha.onCommit(event);
     this.scheduleClassify(CLASSIFY_PAUSE_MS);
-    // A change that came from another device is already known to the Mac app: it is not sent back.
-    if (event.origin === 'sync' || this.bridge.state !== 'connected') return;
-    for (const { store, pre, post } of event.ops) if (!pre || pre.hlc !== post.hlc) this.outbox.set(`${store}/${post.id}`, toSyncItem(store, post as never));
+    // A change that came through the Mac app is already known to it: it is not sent back. One that
+    // came from the server or Google Drive is news to the Mac app and goes on to it, once.
+    const fromMac = event.origin === 'sync' && (event.syncBackendKey ?? NATIVE_BACKEND_KEY) === NATIVE_BACKEND_KEY;
+    if (fromMac || this.bridge.state !== 'connected') return;
+    // A merge (from another destination, or a restored backup) can change a field and leave the
+    // entity's own clock where it was, so the field clocks are compared as well.
+    for (const { store, pre, post } of event.ops) if (!pre || pre.hlc !== post.hlc || clockPrint(pre) !== clockPrint(post)) this.outbox.set(`${store}/${post.id}`, toSyncItem(store, post as never));
     this.scheduleFlush();
   }
 
@@ -207,7 +212,7 @@ export class Integrations {
   private async onBridgeRequest(type: BridgeDomainType, payload: Record<string, unknown>): Promise<unknown> {
     await this.e.ready;
     switch (type) {
-      case 'library.remoteDelta': return this.e.applyRemoteDelta(Array.isArray(payload.items) ? payload.items : []);
+      case 'library.remoteDelta': return this.e.applyRemoteDelta(Array.isArray(payload.items) ? payload.items : [], { syncBackendKey: NATIVE_BACKEND_KEY });
       case 'theme.get': return this.e.themeConfig;
       case 'theme.set': {
         const res = await this.e.handleMessage({ type: 'UPDATE_THEME', presetId: payload.presetId, customTheme: payload.customTheme });

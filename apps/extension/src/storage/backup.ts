@@ -211,7 +211,11 @@ export class BackupManager {
         const incoming = stripLocalOnly(store, raw as never) as { id: string; hlc: string };
         this.lib.hlc.receive(incoming.hlc);
         const local = await this.lib.get(store, incoming.id);
-        w.putRaw(store, (local ? mergeEntity(local as never, incoming as never) : { ...localOnlyDefaults(store, incoming), ...incoming }) as never, (local ?? null) as never);
+        const merged = (local ? mergeEntity(local as never, incoming as never) : { ...localOnlyDefaults(store, incoming), ...incoming }) as Record<string, unknown>;
+        // A merge can bring in an older field and leave the entity's own clock where it was. Whatever
+        // the sync destinations hold is then out of date, so their marks go and the entity is sent again.
+        if (local && JSON.stringify(merged) !== JSON.stringify(local)) delete merged.pushedHlcByBackend;
+        w.putRaw(store, merged as never, (local ?? null) as never);
       }
       // validate() checked the file on its own; the merge takes each field by its own clock, so a tab
       // can end up in one Space while its tab group stays in another. Such a tab leaves the group.
