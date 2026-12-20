@@ -2,21 +2,24 @@ import Foundation
 
 /// One end of a Tabla socket connection: the Mac app's side of a browser profile or of `tabla-mcp`,
 /// or `tabla-mcp`'s side of the Mac app.
-/// Writes are serialized by a lock; a large message is split into chunks here, so callers just send.
 ///
-/// Two locks. `lock` serializes writers and guards the transfers awaiting acknowledgement; a writer
-/// holds it across a socket write, which can block when the peer stops reading. `state` guards only
-/// the two flags, and is never held across I/O, so `close()` can always shut the socket down and
-/// with that wake a blocked writer. The descriptor itself is closed by the read loop, under both
-/// locks, when no writer can be using it.
+/// Outbound frames are appended to an ordered queue drained by a single dedicated writer thread, so
+/// neither `send()` nor the read loop (sending `chunk.ack` / `chunk.error`) ever blocks on socket
+/// back-pressure. That prevents deadlocks when both endpoints send large chunked transfers at once.
+/// `close()` shuts the socket down and wakes the writer; the read loop waits for the writer to exit
+/// before closing the descriptor.
 public final class Connection: @unchecked Sendable, Hashable {
     public let id = UUID()
     private let fd: Int32
     private let lock = NSLock()
+    private let writeCond = NSCondition()
     private let state = NSLock()
     private var closed = false
     /// The descriptor has been closed: its number may already be another socket's.
     private var released = false
+    private var outbox: [Data] = []
+    private var writerStarted = false
+    private var writerDone = false
     /// Chunked transfers the peer has not acknowledged yet, kept so a rejected one can be sent again.
     private var unacked: [String: (frames: [BridgeMessage], attempts: Int)] = [:]
 
@@ -27,23 +30,63 @@ public final class Connection: @unchecked Sendable, Hashable {
 
     public var isClosed: Bool { state.withLock { closed } }
 
-    private func writeLocked(_ message: BridgeMessage) -> Bool {
-        guard !isClosed, let data = try? message.data() else { return false }
-        return FrameIO.write(fd, data)
+    private func enqueue(_ payloads: [Data]) -> Bool {
+        guard !payloads.isEmpty else { return true }
+        writeCond.lock()
+        defer { writeCond.unlock() }
+        guard !isClosed else { return false }
+        outbox.append(contentsOf: payloads)
+        if !writerStarted {
+            writerStarted = true
+            Thread.detachNewThread { [self] in self.writerLoop() }
+        }
+        writeCond.signal()
+        return true
     }
 
-    /// Sends one message, in chunks when it is large. Returns false when the peer is gone.
+    private func writerLoop() {
+        while true {
+            writeCond.lock()
+            while outbox.isEmpty && !isClosed { writeCond.wait() }
+            if outbox.isEmpty {
+                writerDone = true
+                writeCond.broadcast()
+                writeCond.unlock()
+                return
+            }
+            let payload = outbox.removeFirst()
+            let shuttingDown = isClosed
+            writeCond.unlock()
+            if shuttingDown || !FrameIO.write(fd, payload) {
+                close()
+                writeCond.lock()
+                outbox.removeAll()
+                writerDone = true
+                writeCond.broadcast()
+                writeCond.unlock()
+                return
+            }
+        }
+    }
+
+    /// Queues one message to send, in chunks when it is large. Returns false when the peer is gone.
     @discardableResult
     public func send(_ message: BridgeMessage) -> Bool {
         guard let data = try? message.data() else { return false }
-        lock.lock()
-        defer { lock.unlock() }
-        guard !isClosed else { return false }
-        guard Chunker.needsChunking(data.count) else { return FrameIO.write(fd, data) }
+        guard Chunker.needsChunking(data.count) else { return enqueue([data]) }
         let transferId = UUID().uuidString
         let frames = Chunker.frames(for: data, messageType: message.type, transferId: transferId)
-        unacked[transferId] = (frames, 0)
-        return frames.allSatisfy { writeLocked($0) }
+        let payloads = frames.compactMap { try? $0.data() }
+        guard payloads.count == frames.count else { return false }
+        lock.withLock {
+            guard !isClosed else { return }
+            unacked[transferId] = (frames, 0)
+        }
+        if !enqueue(payloads) {
+            lock.withLock { unacked[transferId] = nil }
+            return false
+        }
+        return true
     }
 
     /// The peer verified a transfer: forget it.
@@ -51,31 +94,38 @@ public final class Connection: @unchecked Sendable, Hashable {
 
     /// The peer rejected a transfer: send it again, a limited number of times.
     public func rejected(_ transferId: String) {
-        lock.lock()
-        defer { lock.unlock() }
-        guard var entry = unacked.removeValue(forKey: transferId), entry.attempts < Tabla.bridgeChunkRetries else { return }
-        entry.attempts += 1
-        let retryId = UUID().uuidString
-        let frames = entry.frames.map { frame -> BridgeMessage in
-            switch frame {
-            case .chunkBegin(_, let type, let bytes, let chunks, let sha): .chunkBegin(transferId: retryId, messageType: type, totalBytes: bytes, totalChunks: chunks, sha256: sha)
-            case .chunkData(_, let index, let data): .chunkData(transferId: retryId, index: index, dataB64: data)
-            case .chunkCommit: .chunkCommit(transferId: retryId)
-            default: frame
+        let payloads: [Data]? = lock.withLock {
+            guard var entry = unacked.removeValue(forKey: transferId), entry.attempts < Tabla.bridgeChunkRetries else { return nil }
+            entry.attempts += 1
+            let retryId = UUID().uuidString
+            let frames = entry.frames.map { frame -> BridgeMessage in
+                switch frame {
+                case .chunkBegin(_, let type, let bytes, let chunks, let sha): .chunkBegin(transferId: retryId, messageType: type, totalBytes: bytes, totalChunks: chunks, sha256: sha)
+                case .chunkData(_, let index, let data): .chunkData(transferId: retryId, index: index, dataB64: data)
+                case .chunkCommit: .chunkCommit(transferId: retryId)
+                default: frame
+                }
             }
+            let encoded = frames.compactMap { try? $0.data() }
+            guard encoded.count == frames.count else { return nil }
+            unacked[retryId] = (frames, entry.attempts)
+            return encoded
         }
-        unacked[retryId] = (frames, entry.attempts)
-        _ = frames.allSatisfy { writeLocked($0) }
+        if let payloads { _ = enqueue(payloads) }
     }
 
     public func close() {
         state.lock()
-        defer { state.unlock() }
-        guard !closed, !released else { return }
-        closed = true
-        // shutdown() wakes the reader thread out of read(), and a writer out of a write the peer was
-        // not taking; the reader then closes the descriptor.
-        shutdown(fd, SHUT_RDWR)
+        let shouldShutdown = !closed && !released
+        if shouldShutdown { closed = true }
+        state.unlock()
+        if shouldShutdown {
+            // shutdown() wakes the reader thread out of read(), and the writer out of a blocked write.
+            shutdown(fd, SHUT_RDWR)
+            writeCond.lock()
+            writeCond.broadcast()
+            writeCond.unlock()
+        }
     }
 
     /// Reads frames until the peer goes away, handing each whole message to `deliver` in order.
@@ -119,10 +169,13 @@ public final class Connection: @unchecked Sendable, Hashable {
                 }
             }
         }
-        // The peer is gone (or only its sending side is). Shutting the socket down first releases a
-        // writer blocked on a peer that no longer reads, which would otherwise hold `lock` for good.
+        // Shutting the socket down first releases a writer blocked on a peer that stopped reading.
         close()
-        // No writer is mid-write while `lock` is held, and none starts once `closed` is set.
+        writeCond.lock()
+        outbox.removeAll()
+        writeCond.broadcast()
+        while writerStarted && !writerDone { writeCond.wait() }
+        writeCond.unlock()
         lock.lock()
         unacked.removeAll()
         state.withLock { closed = true; released = true; Darwin.close(fd) }

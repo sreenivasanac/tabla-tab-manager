@@ -77,13 +77,26 @@ describe('the Kosha mirror', () => {
     const s = await knowledge(w);
     w.fx.grantedOrigins.add(`${OTHER}/*`);
     kosha.posts.length = 0;
-    // The rename's send is building its envelope (a read of the library) when the address and token change.
-    const get = w.engine.lib.get.bind(w.engine.lib);
+    // The rename's send is building its envelope (an atomic read of spaces+tabs) when the address and token change.
+    const txOrig = w.engine.lib.db.transaction.bind(w.engine.lib.db);
     let release: () => void = () => undefined;
     let held = false;
-    (w.engine.lib as any).get = async (store: string, id: string) => {
-      if (store === 'spaces' && id === s.spaceId && !held && kosha.posts.length === 0 && armed) { held = true; await new Promise<void>((r) => { release = r; }); }
-      return get(store as never, id);
+    (w.engine.lib.db as any).transaction = (stores: unknown, mode: unknown) => {
+      const tx = txOrig(stores as never, mode as never);
+      if (mode === 'readonly' && Array.isArray(stores) && stores.includes('spaces') && stores.includes('tabs') && armed && !held && kosha.posts.length === 0) {
+        const objOrig = tx.objectStore.bind(tx);
+        (tx as any).objectStore = (name: string) => {
+          const os = objOrig(name as never);
+          if (name !== 'spaces') return os;
+          const getOrig = os.get.bind(os);
+          (os as any).get = async (key: string) => {
+            if (key === s.spaceId && !held) { held = true; await new Promise<void>((r) => { release = r; }); }
+            return getOrig(key as never);
+          };
+          return os;
+        };
+      }
+      return tx;
     };
     let armed = false;
     await rpc(w.engine, { type: 'UPDATE_SPACE', spaceId: s.spaceId, patch: { title: 'For the old server' } });
@@ -92,7 +105,7 @@ describe('the Kosha mirror', () => {
     await rpc(w.engine, { type: 'UPDATE_SPACE', spaceId: s.spaceId, patch: { title: 'Still the old server' } });
     await turn(() => held);
     expect(held).toBe(true);
-    (w.engine.lib as any).get = get;
+    (w.engine.lib.db as any).transaction = txOrig;
     await rpc(w.engine, { type: 'SAVE_SECRET_CONFIG', name: 'kosha', value: 'second-token', koshaUrl: OTHER });
     release();
     await w.fx.advance(20_000); await flush(w);

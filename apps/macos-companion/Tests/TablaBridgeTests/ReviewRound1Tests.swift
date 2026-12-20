@@ -14,7 +14,14 @@ private func item(_ id: String, _ title: String, n: Int) throws -> SyncItem { tr
 private func connected() async throws -> (rig: Rig, peer: Peer) {
     let rig = try Rig()
     let peer = try Peer(socketPath: rig.socketPath)
-    peer.autoReplies["library.remoteDelta"] = { payload in .reply(id: "", ["applied": .int(Int64(payload["items"]?.arrayValue?.count ?? 0))]) }
+    peer.autoReplies["library.remoteDelta"] = { payload in
+        let items = payload["items"]?.arrayValue ?? []
+        let keys = items.compactMap { i -> JSONValue? in
+            guard let t = i["entityType"]?.stringValue, let id = i["entityId"]?.stringValue else { return nil }
+            return .string("\(t)/\(id)")
+        }
+        return .reply(id: "", ["applied": .int(Int64(items.count)), "acceptedKeys": .array(keys)])
+    }
     peer.hello(deviceId: deviceA, profileLabel: "Comet")
     _ = peer.next(where: isHello)
     #expect(peer.request("library.syncSnapshot", ["libraryHlc": .string(Synthetic.hlc(5)), "backup": Synthetic.backup(spaces: [Synthetic.space("S1", title: "Recipes")], tabs: [Synthetic.tab("T0", space: "S1", title: "Sourdough starter")])]) != nil)
@@ -64,7 +71,7 @@ private func connected() async throws -> (rig: Rig, peer: Peer) {
         try rig.startServer()
         let again = try Peer(socketPath: rig.socketPath)
         defer { again.close() }
-        again.autoReplies["library.remoteDelta"] = { _ in .reply(id: "", ["applied": 0]) }
+        again.autoReplies["library.remoteDelta"] = { _ in .reply(id: "", ["applied": 0, "acceptedKeys": .array([])]) }
         again.hello(deviceId: deviceA, profileLabel: "Comet")
         _ = again.next(where: isHello)
 
@@ -88,7 +95,12 @@ private func connected() async throws -> (rig: Rig, peer: Peer) {
         // The browser takes a while to answer, as it does with a large change.
         peer.autoReplies["library.remoteDelta"] = { payload in
             Thread.sleep(forTimeInterval: 0.4)
-            return .reply(id: "", ["applied": .int(Int64(payload["items"]?.arrayValue?.count ?? 0))])
+            let items = payload["items"]?.arrayValue ?? []
+            let keys = items.compactMap { i -> JSONValue? in
+                guard let t = i["entityType"]?.stringValue, let id = i["entityId"]?.stringValue else { return nil }
+                return .string("\(t)/\(id)")
+            }
+            return .reply(id: "", ["applied": .int(Int64(items.count)), "acceptedKeys": .array(keys)])
         }
         try FolderSyncStore(root: folder, deviceId: deviceB).append([try item("R1", "From the other Mac", n: 80)])
         async let first: Void = rig.core.pullFromFolder(deviceA)
@@ -110,7 +122,11 @@ private func connected() async throws -> (rig: Rig, peer: Peer) {
             let titles = (payload["items"]?.arrayValue ?? []).compactMap { $0["entityId"]?.stringValue }
             if titles.contains("A1") { Thread.sleep(forTimeInterval: 0.4) } // the old folder's read is still being answered
             delivered.add(titles)
-            return .reply(id: "", ["applied": .int(Int64(titles.count))])
+            let keys = (payload["items"]?.arrayValue ?? []).compactMap { i -> JSONValue? in
+                guard let t = i["entityType"]?.stringValue, let id = i["entityId"]?.stringValue else { return nil }
+                return .string("\(t)/\(id)")
+            }
+            return .reply(id: "", ["applied": .int(Int64(titles.count)), "acceptedKeys": .array(keys)])
         }
         // The other device wrote far more to the old folder than to the new one.
         try FolderSyncStore(root: old, deviceId: deviceB).append(try (1...6).map { try item("A\($0)", "In the old folder \($0)", n: 60 + $0) })

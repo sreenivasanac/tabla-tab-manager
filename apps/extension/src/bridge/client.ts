@@ -57,6 +57,7 @@ export class BridgeClient {
   /** Chunked transfers the Mac app has not acknowledged yet, kept so a rejected one can be resent. */
   private unacked = new Map<string, { frames: NativeBridgeMessage[]; attempts: number }>();
   private inbound: Promise<void> = Promise.resolve();
+  private deltaChain: Promise<unknown> = Promise.resolve();
   private stopped = false;
 
   constructor(private readonly host: BridgeHost) {}
@@ -126,18 +127,24 @@ export class BridgeClient {
     try { this.port.postMessage(message); return true; } catch { return false; }
   }
 
-  /** Sends one message, in chunks when its JSON is large. */
-  private async send(message: NativeBridgeMessage): Promise<boolean> {
-    // The one place a request or an answer becomes bytes. A share link's key is cut from every text
-    // in it here, whatever built the message: no key ever crosses to the Mac app.
-    const text = JSON.stringify(message, (_key, value: unknown) => (typeof value === 'string' ? redactShareKey(value) : value));
-    const bytes = utf8(text);
-    if (!needsChunking(bytes.length)) return this.post(JSON.parse(text) as NativeBridgeMessage);
-    const transferId = `x${++this.seq}-${this.host.clock.now()}`;
-    const frames = await chunkFrames(bytes, message.type, transferId);
-    this.unacked.set(transferId, { frames, attempts: 0 });
-    this.lastChunked = { type: message.type, bytes: bytes.length, sha256: (frames[0] as { sha256: string }).sha256 };
-    return frames.every((f) => this.post(f));
+  /** Sends one message, in chunks when its JSON is large. Deltas stay in order across async chunk prep. */
+  private send(message: NativeBridgeMessage): Promise<boolean> {
+    const run = async (): Promise<boolean> => {
+      // The one place a request or an answer becomes bytes. A share link's key is cut from every text
+      // in it here, whatever built the message: no key ever crosses to the Mac app.
+      const text = JSON.stringify(message, (_key, value: unknown) => (typeof value === 'string' ? redactShareKey(value) : value));
+      const bytes = utf8(text);
+      if (!needsChunking(bytes.length)) return this.post(JSON.parse(text) as NativeBridgeMessage);
+      const transferId = `x${++this.seq}-${this.host.clock.now()}`;
+      const frames = await chunkFrames(bytes, message.type, transferId);
+      this.unacked.set(transferId, { frames, attempts: 0 });
+      this.lastChunked = { type: message.type, bytes: bytes.length, sha256: (frames[0] as { sha256: string }).sha256 };
+      return frames.every((f) => this.post(f));
+    };
+    if (message.type !== 'library.delta') return run();
+    const next = this.deltaChain.then(run, run);
+    this.deltaChain = next.catch(() => undefined);
+    return next;
   }
 
   /** Asks the Mac app for something and resolves with its answer. Rejects with a BridgeError. */

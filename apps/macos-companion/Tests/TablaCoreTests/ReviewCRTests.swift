@@ -70,4 +70,25 @@ import Testing
         #expect(writerDone.wait(timeout: .now() + 3) == .success, "the blocked writer is released by the close")
         #expect(connection.isClosed && !connection.send(.domain(type: "status.get", id: "y", payload: [:])))
     }
+
+    /// Both endpoints sending large chunked messages simultaneously must both complete without deadlocking on writer locks.
+    @Test func concurrentChunkedTransfersBothCompleteWithoutDeadlock() throws {
+        var fds: [Int32] = [0, 0]
+        #expect(socketpair(AF_UNIX, SOCK_STREAM, 0, &fds) == 0)
+        var on: Int32 = 1
+        setsockopt(fds[0], SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
+        setsockopt(fds[1], SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
+        let a = Connection(fd: fds[0])
+        let b = Connection(fd: fds[1])
+        defer { a.close(); b.close() }
+        let gotA = DispatchSemaphore(value: 0)
+        let gotB = DispatchSemaphore(value: 0)
+        Thread.detachNewThread { a.readLoop { msg, _ in if case .domain("status.get", "fromB", _) = msg { gotA.signal() } } }
+        Thread.detachNewThread { b.readLoop { msg, _ in if case .domain("status.get", "fromA", _) = msg { gotB.signal() } } }
+        let big = String(repeating: "z", count: 1_400_000)
+        #expect(a.send(.domain(type: "status.get", id: "fromA", payload: ["pad": .string(big)])))
+        #expect(b.send(.domain(type: "status.get", id: "fromB", payload: ["pad": .string(big)])))
+        #expect(gotA.wait(timeout: .now() + 5) == .success)
+        #expect(gotB.wait(timeout: .now() + 5) == .success)
+    }
 }

@@ -166,7 +166,7 @@ describe('changes from another device', () => {
     const reply = await w.engine.applyRemoteDelta([toSyncItem('tabs', { ...tab, url: u('remote'), strictUrlKey: u('remote'), looseUrlKey: 'example.com/remote', hlc, fieldHlcs: { ...tab.fieldHlcs, url: hlc, strictUrlKey: hlc, looseUrlKey: hlc } })]);
     expect((await w.engine.lib.get('tabs', tab.id))!.url).toBe(u('remote'));
     expect(w.engine.lib.libraryHlc()).not.toBe(approved);
-    expect(reply).toEqual({ applied: 1, libraryHlc: w.engine.lib.libraryHlc() });
+    expect(reply).toEqual({ applied: 1, libraryHlc: w.engine.lib.libraryHlc(), acceptedKeys: [`tab/${tab.id}`] });
     expect(await w.companion.ask('mcp.request', { action: 'apply', expectedLibraryHlc: approved, ops: [{ op: 'close_tabs', spaceId: a.spaceId, tabIds: [tab.id] }] })).toMatchObject({ ok: false, code: 'STALE' });
     expect((await w.engine.lib.get('tabs', tab.id))!.state).toBe(0);
   });

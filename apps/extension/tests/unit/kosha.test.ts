@@ -228,6 +228,24 @@ describe('Kosha mirror: a Space leaving Knowledge', () => {
     expect(kosha.posts.length).toBe(count);
   });
 
+  it('moving a mirrored Knowledge Space to Work while automatic sync is paused still sends space_archive when resumed', async () => {
+    const w = await installed();
+    const kosha = fakeKosha(w);
+    await connectKosha(w);
+    const s = await knowledge(w, 'PausedReading');
+    await rpc(w.engine, { type: 'UPDATE_SETTINGS', patch: { koshaAutoSync: false } });
+    await flush(w);
+    const before = kosha.posts.length;
+    await rpc(w.engine, { type: 'UPDATE_SPACE', spaceId: s.spaceId, patch: { spaceKind: 'work' } });
+    await w.fx.advance(10_000);
+    await flush(w);
+    expect(kosha.posts.length).toBe(before); // held while paused
+    await rpc(w.engine, { type: 'UPDATE_SETTINGS', patch: { koshaAutoSync: true } });
+    await w.fx.advance(10_000);
+    await flush(w);
+    expect(kosha.ofKind('space_archive').some((p) => p.body.payload.spaceId === s.spaceId)).toBe(true);
+  });
+
   it('archiving or deleting a Knowledge Space archives it in Kosha, and drops any tab archive still waiting', async () => {
     const w = await installed();
     const kosha = fakeKosha(w);

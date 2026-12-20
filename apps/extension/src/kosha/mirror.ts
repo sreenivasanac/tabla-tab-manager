@@ -137,7 +137,7 @@ export class KoshaMirror {
       for (const q of this.queue) if (q.kind === 'space_archive_items') q.items = (q.items ?? []).filter((i) => back.get(i.tabId) !== q.spaceId);
       this.queue = this.queue.filter((q) => q.kind !== 'space_archive_items' || q === this.sending || (q.items ?? []).length > 0);
     }
-    if (!this.automatic()) { await this.persist(); this.arm(); return; }
+    const auto = this.automatic();
     const byPerson = event.origin !== 'engine';
     const upserts = new Set<string>();
     const archives = new Map<string, Left[]>();
@@ -146,16 +146,19 @@ export class KoshaMirror {
         const [pre, post] = [op.pre as Space | null, op.post as Space];
         if (byPerson && mirrored(pre) && !mirrored(post)) {
           // Back to Work, archived or deleted: the whole Space leaves Kosha, and nothing about it is still owed.
+          // Recorded even while automatic sync is paused so resuming sends the removal instead of dropping it.
           this.pending = this.pending.filter((x) => x.spaceId !== post.id);
           this.queue = this.queue.filter((x) => x.spaceId !== post.id);
           // Kosha is told under the name it knows. What the Space is called or coloured afterwards, as a
           // Work Space, is not Kosha's to learn from a retry.
           this.enqueue('space_archive', post.id, { was: { title: pre!.title, color: pre!.color, byAi: pre!.spaceKindSource === 'ai' } });
         } else if (byPerson && mirrored(post) && (!mirrored(pre) || pre!.title !== post.title || pre!.color !== post.color)) {
-          if (!mirrored(pre)) this.announce.add(post.id);
           // Mirrored again: an archive of it that never went out is no longer wanted.
           this.queue = this.queue.filter((x) => !(x.spaceId === post.id && x.kind === 'space_archive'));
-          upserts.add(post.id);
+          if (auto) {
+            if (!mirrored(pre)) this.announce.add(post.id);
+            upserts.add(post.id);
+          }
         }
         continue;
       }
@@ -163,16 +166,17 @@ export class KoshaMirror {
       const [pre, post] = [op.pre as TabRecord | null, op.post as TabRecord];
       if (post.importedFrom === 'workona-resource') continue;
       // Left a Space: closed, or moved elsewhere. Only a person's own action counts, and never its undo.
+      // Recorded even while automatic sync is paused; maySend() holds delivery until sync resumes.
       if (pre && pre.state === 0 && !liveIn(post, pre.spaceId) && event.origin === 'user' && !event.undoOf) archives.set(pre.spaceId, [...(archives.get(pre.spaceId) ?? []), left(pre)]);
       // Arrived in, or changed inside, a Space (an undo bringing a tab back lands here too).
-      if (post.state === 0 && (!liveIn(pre, post.spaceId) || pre!.url !== post.url || pre!.title !== post.title)) upserts.add(post.spaceId);
+      if (auto && post.state === 0 && (!liveIn(pre, post.spaceId) || pre!.url !== post.url || pre!.title !== post.title)) upserts.add(post.spaceId);
     }
     for (const [spaceId, items] of archives) {
       if (!mirrored(await this.lib.get('spaces', spaceId))) continue;
       this.pending.push({ id: `a${this.p.clock.now()}-${++this.seq}`, spaceId, items, fireAt: this.p.clock.now() + UNDO_TOAST_MS });
     }
     // What the browser did on its own (a page loading, a title arriving) comes in bursts: one send a few seconds later covers them.
-    for (const spaceId of upserts) if (mirrored(await this.lib.get('spaces', spaceId))) this.enqueue('space_upsert', spaceId, { delay: byPerson ? 0 : ENGINE_COALESCE_MS });
+    if (auto) for (const spaceId of upserts) if (mirrored(await this.lib.get('spaces', spaceId))) this.enqueue('space_upsert', spaceId, { delay: byPerson ? 0 : ENGINE_COALESCE_MS });
     await this.persist();
     this.arm();
     this.host.changed();
@@ -274,22 +278,26 @@ export class KoshaMirror {
   // Sending
   // ------------------------------------------------------------------------------------------
 
-  /** The envelope for a queued send, built from the library as it is now. Null when there is nothing to say. */
+  /** The envelope for a queued send, built from one consistent read snapshot of Space and tabs. Null when there is nothing to say. */
   private async envelope(q: QueuedSend): Promise<KoshaCaptureEnvelope | null> {
-    const space = await this.lib.get('spaces', q.spaceId);
-    if (!space || space.isTemporary) return null;
-    if (q.kind === 'space_upsert' && !mirrored(space)) return null;
+    const tx = this.lib.db.transaction(['spaces', 'tabs'], 'readonly');
+    const space = await tx.objectStore('spaces').get(q.spaceId);
+    if (!space || space.isTemporary) { await tx.done; return null; }
+    if (q.kind === 'space_upsert' && !mirrored(space)) { await tx.done; return null; }
     // Checked again at every try: an archive that failed earlier must not go out after the Space or the tab came back.
-    if (q.kind === 'space_archive' && (mirrored(space) || !q.was)) return null;
-    if (q.kind === 'space_archive_items' && !mirrored(space)) return null;
+    if (q.kind === 'space_archive' && (mirrored(space) || !q.was)) { await tx.done; return null; }
+    if (q.kind === 'space_archive_items' && !mirrored(space)) { await tx.done; return null; }
     const now = new Date(this.p.clock.now()).toISOString();
     let tabs: Left[] = [];
-    if (q.kind === 'space_upsert') tabs = (await this.lib.tabsOf(space.id)).filter((t) => t.importedFrom !== 'workona-resource').map(left);
-    else if (q.kind === 'space_archive_items') {
+    if (q.kind === 'space_upsert') {
+      const all = await tx.objectStore('tabs').index('bySpace').getAll(space.id);
+      tabs = all.filter((t) => t.state === 0 && t.importedFrom !== 'workona-resource').sort((a, b) => a.order - b.order).map(left);
+    } else if (q.kind === 'space_archive_items') {
       // The library is asked one thing only: is the tab back in this Space? What is sent is the page
       // as it was here. The tab's record now may describe another Space and another page.
-      for (const item of q.items ?? []) if (!liveIn(await this.lib.get('tabs', item.tabId), space.id)) tabs.push(item);
+      for (const item of q.items ?? []) if (!liveIn(await tx.objectStore('tabs').get(item.tabId), space.id)) tabs.push(item);
     }
+    await tx.done;
     const items = tabs
       .filter((t) => /^https?:\/\//i.test(t.url))
       .map((t) => { const url = redactShareKey(t.url); return { tabId: t.tabId, url, strictUrlKey: redactShareKey(t.strictUrlKey), title: redactShareKey(t.title), capturedAt: now }; });

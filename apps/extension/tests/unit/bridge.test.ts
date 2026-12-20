@@ -256,6 +256,27 @@ describe('BridgeClient', () => {
     expect(r.ports.length).toBe(2);
   });
 
+  it('keeps library.delta send order when a large delta is followed by a small one', async () => {
+    const r = rig();
+    r.client.start();
+    const port = r.ports[0]!;
+    port.deliver(r.companionHello);
+    await r.client.idle();
+    const first = r.client.request('library.delta', { libraryHlc: 'h1', items: [{ pad: 'z'.repeat(300_000) }] }).catch(() => undefined);
+    const second = r.client.request('library.delta', { libraryHlc: 'h2', items: [] }).catch(() => undefined);
+    for (let i = 0; i < 100 && !port.sent.some((m) => (m as { type: string; payload?: { libraryHlc?: string } }).type === 'library.delta' && (m as { payload?: { libraryHlc?: string } }).payload?.libraryHlc === 'h2'); i++) {
+      await new Promise((res) => setTimeout(res, 5));
+    }
+    const firstBegin = port.sent.findIndex((m) => (m as { type: string }).type === 'chunk.begin');
+    const secondSmall = port.sent.findIndex((m) => (m as { type: string; payload?: { libraryHlc?: string } }).type === 'library.delta' && (m as { payload?: { libraryHlc?: string } }).payload?.libraryHlc === 'h2');
+    expect(firstBegin).toBeGreaterThanOrEqual(0);
+    expect(secondSmall).toBeGreaterThan(firstBegin);
+    const commitIdx = port.sent.findIndex((m) => (m as { type: string }).type === 'chunk.commit');
+    expect(secondSmall).toBeGreaterThan(commitIdx);
+    r.client.stop();
+    await Promise.all([first, second]);
+  });
+
   it('ignores frames that do not match the schema instead of acting on them', async () => {
     const r = rig();
     r.client.start();

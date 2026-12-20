@@ -14,7 +14,14 @@ private func item(_ id: String, _ title: String, n: Int) throws -> SyncItem { tr
 private func connected() async throws -> (rig: Rig, peer: Peer) {
     let rig = try Rig()
     let peer = try Peer(socketPath: rig.socketPath)
-    peer.autoReplies["library.remoteDelta"] = { payload in .reply(id: "", ["applied": .int(Int64(payload["items"]?.arrayValue?.count ?? 0))]) }
+    peer.autoReplies["library.remoteDelta"] = { payload in
+        let items = payload["items"]?.arrayValue ?? []
+        let keys = items.compactMap { i -> JSONValue? in
+            guard let t = i["entityType"]?.stringValue, let id = i["entityId"]?.stringValue else { return nil }
+            return .string("\(t)/\(id)")
+        }
+        return .reply(id: "", ["applied": .int(Int64(items.count)), "acceptedKeys": .array(keys)])
+    }
     peer.hello(deviceId: deviceA, profileLabel: "Comet")
     _ = peer.next(where: isHello)
     #expect(peer.request("library.syncSnapshot", ["libraryHlc": .string(Synthetic.hlc(5)), "backup": Synthetic.backup(spaces: [Synthetic.space("S1", title: "Recipes")], tabs: [Synthetic.tab("T0", space: "S1", title: "Sourdough starter")])]) != nil)
@@ -52,7 +59,13 @@ private func connected() async throws -> (rig: Rig, peer: Peer) {
         let proposalId = try #require(await rig.core.callTool("tabla_apply_changes", arguments: ["ops": [["op": "close_tabs", "spaceId": "S1", "tabIds": ["T0"]]]])["proposalId"]?.stringValue)
         // Another device's change, older than the library's newest clock. The browser merges it and says where its revision is now.
         let merged = Synthetic.hlc(5_000, device: "dev0000a")
-        peer.autoReplies["library.remoteDelta"] = { _ in .reply(id: "", ["applied": 1, "libraryHlc": .string(merged)]) }
+        peer.autoReplies["library.remoteDelta"] = { payload in
+            let keys = (payload["items"]?.arrayValue ?? []).compactMap { i -> JSONValue? in
+                guard let t = i["entityType"]?.stringValue, let id = i["entityId"]?.stringValue else { return nil }
+                return .string("\(t)/\(id)")
+            }
+            return .reply(id: "", ["applied": 1, "libraryHlc": .string(merged), "acceptedKeys": .array(keys)])
+        }
         try FolderSyncStore(root: folder, deviceId: deviceB).append([try item("R1", "From the other Mac", n: 1)])
         await rig.core.pullFromFolder(deviceA)
         #expect(await rig.core.snapshot().profiles.first?.libraryHlc == merged)

@@ -10,7 +10,7 @@ import TablaCore
 final class CompanionClient: @unchecked Sendable {
     private let lock = NSLock()
     private var connection: Connection?
-    private var waiting: [String: CheckedContinuation<JSONValue, Never>] = [:]
+    private var waiting: [String: (connection: Connection, continuation: CheckedContinuation<JSONValue, Never>)] = [:]
     private var counter = 0
 
     static let unavailable: JSONValue = [
@@ -35,11 +35,15 @@ final class CompanionClient: @unchecked Sendable {
                 default: break
                 }
             }
-            // The Mac app went away: nobody will answer what is still waiting.
+            // Only fail calls sent on the connection that just ended; a replacement may already have registered newer calls.
             let orphans = lock.withLock { () -> [CheckedContinuation<JSONValue, Never>] in
                 if connection == fresh { connection = nil }
-                defer { waiting.removeAll() }
-                return Array(waiting.values)
+                var dropped: [CheckedContinuation<JSONValue, Never>] = []
+                for (id, entry) in waiting where entry.connection == fresh {
+                    waiting[id] = nil
+                    dropped.append(entry.continuation)
+                }
+                return dropped
             }
             for continuation in orphans { continuation.resume(returning: Self.unavailable) }
         }
@@ -47,7 +51,7 @@ final class CompanionClient: @unchecked Sendable {
     }
 
     private func finish(_ id: String, _ payload: JSONValue) {
-        lock.withLock { waiting.removeValue(forKey: id) }?.resume(returning: payload)
+        lock.withLock { waiting.removeValue(forKey: id)?.continuation }?.resume(returning: payload)
     }
 
     func call(tool: String, arguments: JSONValue) async -> JSONValue {
@@ -57,7 +61,7 @@ final class CompanionClient: @unchecked Sendable {
             return "m\(counter)"
         }
         return await withCheckedContinuation { continuation in
-            lock.withLock { waiting[id] = continuation }
+            lock.withLock { waiting[id] = (connection, continuation) }
             if !connection.send(.domain(type: "mcp.call", id: id, payload: ["tool": .string(tool), "arguments": arguments])) {
                 finish(id, Self.unavailable)
                 return

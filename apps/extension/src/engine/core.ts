@@ -1077,9 +1077,11 @@ export class EngineCore {
    * marked "saved, not loaded" for that binding, and a tab another device removed is let go of.
    * No browser tab is ever opened or closed by this: a page that is on screen stays on screen.
    */
-  async applyRemoteDelta(items: unknown[]): Promise<{ applied: number; libraryHlc: string }> {
+  async applyRemoteDelta(items: unknown[]): Promise<{ applied: number; libraryHlc: string; acceptedKeys: string[] }> {
     let applied = 0;
     let detached = false;
+    const acceptedKeys: string[] = [];
+    const syncType = { spaceGroups: 'group', spaces: 'space', tabs: 'tab', tabGroups: 'tabGroup' } as const;
     await this.lib.commit(async (w) => {
       const touched: TabRecord[] = [];
       const readdressed = new Set<string>();
@@ -1087,6 +1089,7 @@ export class EngineCore {
         const parsed = fromSyncItem(raw);
         if (!parsed) continue; // damaged or encrypted: skipped, never written
         const { store, entity } = parsed;
+        acceptedKeys.push(`${syncType[store]}/${entity.id}`);
         this.lib.hlc.receive(entity.hlc);
         const local = await w.get(store, entity.id);
         const merged = local ? mergeEntity(local as never, entity as never) : entity;
@@ -1139,7 +1142,7 @@ export class EngineCore {
     }, { origin: 'sync' });
     if (detached) await this.releaseDetached();
     if (applied) await this.emit();
-    return { applied, libraryHlc: this.lib.libraryHlc() };
+    return { applied, libraryHlc: this.lib.libraryHlc(), acceptedKeys };
   }
 
   /**

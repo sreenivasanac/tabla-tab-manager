@@ -154,7 +154,7 @@ export interface BridgePayloads {
   'library.syncSnapshot': { req: { libraryHlc: string; backup: Backup }; res: { libraryHlc: string; sha256: string } };
   'library.delta': { req: { libraryHlc: string; items: unknown[] }; res: { applied: number } };
   /** `libraryHlc`: the library's revision once the items are merged, which the Mac app adopts. */
-  'library.remoteDelta': { req: { items: unknown[] }; res: { applied: number; libraryHlc?: string } };
+  'library.remoteDelta': { req: { items: unknown[] }; res: { applied: number; libraryHlc?: string; acceptedKeys?: string[] } };
   'ai.suggestSpaceName': { req: { spaceId: string }; res: AiNameResult };
   /** `background`: asked by Tabla itself, not a person. The Mac app refuses it while an MCP change is waiting for approval. */
   /**

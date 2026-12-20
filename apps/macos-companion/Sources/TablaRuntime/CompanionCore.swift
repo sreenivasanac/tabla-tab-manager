@@ -506,18 +506,20 @@ public actor CompanionCore {
         if pullAgain.remove(deviceId) != nil { await pullFromFolder(deviceId) }
     }
 
-    /// Sends one batch of another device's changes to the browser and, once it has them, merges them here.
+    /// Sends one batch of another device's changes to the browser and merges only the items the browser accepted.
     private func deliverRemote(_ items: [SyncItem], to deviceId: String) async -> Bool {
         guard let payload = try? JSON.value(from: JSON.encode(items)), let reply = try? await request(deviceId, type: "library.remoteDelta", payload: ["items": payload]) else { return false }
+        let acceptedKeys = Set(reply["acceptedKeys"]?.arrayValue?.compactMap(\.stringValue) ?? [])
+        let accepted = items.filter { acceptedKeys.contains("\($0.entityType)/\($0.entityId)") }
         // The library may have moved while the extension answered: merge into what it is now.
-        profiles[deviceId]?.library.apply(items)
+        if !accepted.isEmpty { profiles[deviceId]?.library.apply(accepted) }
         // The browser's revision after the merge. It moves on every accepted change, also one older
         // than its newest clock, so an approval given before this merge no longer matches. It only
         // ever moves forward here: a newer one may have arrived from the browser while this answer was on its way.
         if let hlc = reply["libraryHlc"]?.stringValue, let current = profiles[deviceId]?.library.libraryHlc, HLC.compare(hlc, current.isEmpty ? nil : current) > 0 {
             profiles[deviceId]?.library.libraryHlc = hlc
         }
-        libraryChanged(deviceId)
+        if !accepted.isEmpty { libraryChanged(deviceId) }
         return true
     }
 
@@ -567,23 +569,26 @@ public actor CompanionCore {
 
     /// Turns folder sync on (a chosen folder, or iCloud Drive) or off for one browser profile.
     public func configureFolderSync(_ deviceId: String, mode: String, path: String?) async throws {
+        var next = config
         switch mode {
         case "off":
-            config.folderSync[deviceId] = nil
+            next.folderSync[deviceId] = nil
         case "icloud":
             guard let drive = options.icloudDrive else { throw BridgeFailure(code: .unavailable, message: "iCloud Drive is not set up on this Mac") }
-            config.folderSync[deviceId] = FolderSyncSetting(mode: "icloud", path: drive.appendingPathComponent("Tabla", isDirectory: true).path)
+            next.folderSync[deviceId] = FolderSyncSetting(mode: "icloud", path: drive.appendingPathComponent("Tabla", isDirectory: true).path)
         case "choose":
             guard let folderPicker else { throw BridgeFailure(code: .unavailable, message: "Open the Tabla Mac app to choose a folder") }
             guard let url = await folderPicker() else { return } // the person cancelled: nothing changes
-            config.folderSync[deviceId] = FolderSyncSetting(mode: "folder", path: url.path)
+            next.folderSync[deviceId] = FolderSyncSetting(mode: "folder", path: url.path)
         case "path":
             guard let path, path.hasPrefix("/") else { throw BridgeFailure(code: .badRequest, message: "A folder path must be absolute") }
-            config.folderSync[deviceId] = FolderSyncSetting(mode: "folder", path: path)
+            next.folderSync[deviceId] = FolderSyncSetting(mode: "folder", path: path)
         default:
             throw BridgeFailure(code: .badRequest, message: "Folder sync mode is off, icloud, choose or path")
         }
-        try? store.saveConfig(config)
+        // Persist before mutating in-memory config so a failed write never acknowledges an unsaved setting (e.g. "off").
+        try store.saveConfig(next)
+        config = next
         if profiles[deviceId] != nil {
             // A new folder is read from the start, and gets this profile's whole library as its snapshot.
             profiles[deviceId]!.state.folderOffsets = [:]

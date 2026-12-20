@@ -45,7 +45,14 @@ private func isHello(_ message: BridgeMessage) -> Bool { if case .hello = messag
         defer { rig.cleanUp() }
         let peer = try Peer(bridge: builtProduct("tabla-bridge"), environment: rig.environment)
         defer { peer.close() }
-        peer.autoReplies["library.remoteDelta"] = { payload in .reply(id: "", ["applied": .int(Int64(payload["items"]?.arrayValue?.count ?? 0))]) }
+        peer.autoReplies["library.remoteDelta"] = { payload in
+            let items = payload["items"]?.arrayValue ?? []
+            let keys = items.compactMap { i -> JSONValue? in
+                guard let t = i["entityType"]?.stringValue, let id = i["entityId"]?.stringValue else { return nil }
+                return .string("\(t)/\(id)")
+            }
+            return .reply(id: "", ["applied": .int(Int64(items.count)), "acceptedKeys": .array(keys)])
+        }
         _ = peer.next(where: isStatus("connected"))
         peer.hello(deviceId: "DEVICEA0000000000000000001", profileLabel: "Comet")
         _ = peer.next(where: isHello)
