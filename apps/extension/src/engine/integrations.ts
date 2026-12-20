@@ -1,5 +1,5 @@
 import {
-  ANTHROPIC_DEFAULT_MODEL, JEV_ACCEPT_THRESHOLD, McpBridgeRequestSchema, NATIVE_HOST_NAME, originPattern, toSyncItem,
+  AI_PROVIDER_LABELS, ANTHROPIC_DEFAULT_MODEL, JEV_ACCEPT_THRESHOLD, McpBridgeRequestSchema, NATIVE_HOST_NAME, originOf, originPattern, toSyncItem,
   type AiAction, type AiClassifyResult, type AiMove, type AiMovesView, type AiNameResult, type AiProviderName, type AnthropicModel, type BridgeDomainType, type CompanionStatus, type KoshaTestResult,
   type RuntimeView, type SecretName, type SecretStatus, type SemanticSearchResult, type Space, type SwRpcRequest, type TabRecord,
 } from '@tabla/shared-schema';
@@ -15,8 +15,6 @@ import { RpcError } from './core';
 import type { Engine } from './engine';
 
 interface Secrets { anthropicKey?: string; jevKey?: string; koshaToken?: string; /** The origin the Kosha token was saved for. It is never sent anywhere else. */ koshaTokenOrigin?: string }
-/** `https://host:port` of an address, or undefined when it is not one. */
-const originOf = (url: string): string | undefined => { try { return new URL(url).origin; } catch { return undefined; } };
 /** After a delta the Mac app did not take, the whole library is sent again this much later. */
 const RESYNC_MS = 5_000;
 const STATUS_REFRESH_MS = 60_000;
@@ -24,7 +22,6 @@ const STATUS_REFRESH_MS = 60_000;
 const STATUS_FRESH_MS = 5_000;
 /** Exactly what a model is shown of a Space: its name and each tab's id, title and address. */
 const inputOf = (space: Pick<Space, 'title'>, tabs: Array<Pick<TabRecord, 'id' | 'title' | 'url'>>): string => JSON.stringify([space.title, tabs.map((t) => [t.id, t.title, t.url]).sort((a, b) => (a[0]! < b[0]! ? -1 : 1))]);
-const PROVIDER_LABEL: Record<string, string> = { 'apple-intelligence': 'Apple Intelligence', anthropic: 'Claude', jev: 'Jev' };
 /** The clocks of a Space's type and of who set it: they change whenever anyone, here or on another device, sets the type. */
 const kindChoice = (s: Space): string => `${s.fieldHlcs.spaceKind ?? ''}|${s.fieldHlcs.spaceKindSource ?? ''}|${s.fieldHlcs.koshaSyncEnabled ?? ''}`;
 const SECRET_FIELD: Record<SecretName, keyof Secrets> = { anthropic: 'anthropicKey', jev: 'jevKey', kosha: 'koshaToken' };
@@ -340,8 +337,8 @@ export class Integrations {
     return { result: provider === 'anthropic' ? await this.anthropic().classify(mine) : await this.jev().classify(mine), key, choice, input };
   }
 
-  /** Writes an AI verdict onto the Space, and mirrors a confident Knowledge verdict to Kosha. */
   /**
+   * Writes an AI verdict onto the Space, and mirrors a confident Knowledge verdict to Kosha.
    * `key` is the fingerprint of the tabs the model was shown. `manual`: the person asked for this
    * verdict on this Space, so it replaces their earlier choice; unasked, it never does.
    * Resolves to true when the verdict was written.
@@ -462,7 +459,7 @@ export class Integrations {
         const { result, key, choice, input } = await this.run(() => this.classifyWith(provider, req.spaceId));
         const written = await this.applyClassification(req.spaceId, result, key, choice, input, true);
         // The note says what happened, and who answered: a cloud answer is never passed off as on-device.
-        const who = PROVIDER_LABEL[result.provider] ?? 'AI';
+        const who = AI_PROVIDER_LABELS[result.provider] ?? 'AI';
         await this.e.emit({ message: !written ? 'Not classified: this space changed while it was being looked at. Try again.' : result.spaceKind ? `Classified as ${result.spaceKind === 'knowledge' ? 'Knowledge' : 'Work'} by ${who}` : `Not classified: ${who} would not look at these tabs` });
         return result;
       }

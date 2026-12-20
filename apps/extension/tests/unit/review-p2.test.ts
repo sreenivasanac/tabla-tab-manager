@@ -1,26 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { JEV_ENDPOINT, SAVE_DEBOUNCE_MS, createHlcClock, toSyncItem } from '@tabla/shared-schema';
-import { installed, namedSpace, rpc, tabUrls, u, urls, type World } from './harness';
-import { FakeCompanion, KOSHA, connectKosha, fakeKosha, flush } from './phase2-helpers';
+import { installed, namedSpace, rpc, tabUrls, u, urls } from './harness';
+import { connectKosha, fakeKosha, flush, knowledge, KOSHA, view, withCompanion } from './phase2-helpers';
 
 // One test per finding of the first Phase 2 review. Each failed before its fix.
 const OTHER = 'https://kosha-two.example.com';
 
-async function knowledge(w: World, title = 'Reading', n = 3) {
-  const s = await namedSpace(w, title, urls(title.toLowerCase(), n));
-  await rpc(w.engine, { type: 'UPDATE_SPACE', spaceId: s.spaceId, patch: { spaceKind: 'knowledge' } });
-  await flush(w);
-  return { ...s, tabs: await w.engine.lib.tabsOf(s.spaceId) };
-}
-async function withCompanion(setup?: (c: FakeCompanion) => void) {
-  const w = await installed();
-  const companion = new FakeCompanion(w.fx);
-  setup?.(companion);
-  w.engine.integrations.bridge.start();
-  await flush(w);
-  return { ...w, companion };
-}
-const view = async (w: World) => (await rpc<any>(w.engine, { type: 'GET_STATE' })).runtime;
 const hosts = (posts: Array<{ url: string }>) => [...new Set(posts.map((p) => new URL(p.url).origin))];
 
 describe('a Kosha token belongs to the server it was saved for', () => {

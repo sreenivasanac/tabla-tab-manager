@@ -150,6 +150,8 @@ export const ANTHROPIC_ENDPOINT = 'https://api.anthropic.com/v1/messages';
 export const ANTHROPIC_MODELS = ['claude-haiku-5-5', 'claude-sonnet-5-5'] as const;
 export type AnthropicModel = (typeof ANTHROPIC_MODELS)[number];
 export const ANTHROPIC_DEFAULT_MODEL: AnthropicModel = 'claude-haiku-5-5';
+/** How each AI provider is named to the person. */
+export const AI_PROVIDER_LABELS: Record<string, string> = { 'apple-intelligence': 'Apple Intelligence', anthropic: 'Claude', jev: 'Jev' };
 
 export const SYNC_RETRY_BASE_MS = 2_000;
 export const SYNC_RETRY_MAX_MS = 60_000;

@@ -1,28 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { SAVE_DEBOUNCE_MS, createHlcClock, toSyncItem, type TabRecord } from '@tabla/shared-schema';
 import { installed, namedSpace, rpc, tabUrls, u, urls, type World } from './harness';
-import { FakeCompanion, connectKosha, fakeKosha, flush } from './phase2-helpers';
+import { connectKosha, fakeKosha, flush, knowledge, view, withCompanion } from './phase2-helpers';
 
 // One test per finding of the third Phase 2 review. Each failed before its fix.
 
 const SHARE = 'https://tabla.pragnyalabs.com/s/tok#k=SENTINEL_SHARE_KEY_99';
 const KNOWLEDGE = { spaceKind: 'knowledge', confidence: 0.99, rationale: 'papers', provider: 'apple-intelligence' };
 
-async function knowledge(w: World, title = 'Reading', n = 3) {
-  const s = await namedSpace(w, title, urls(title.toLowerCase(), n));
-  await rpc(w.engine, { type: 'UPDATE_SPACE', spaceId: s.spaceId, patch: { spaceKind: 'knowledge' } });
-  await flush(w);
-  return { ...s, tabs: await w.engine.lib.tabsOf(s.spaceId) };
-}
-async function withCompanion(setup?: (c: FakeCompanion) => void) {
-  const w = await installed();
-  const companion = new FakeCompanion(w.fx);
-  setup?.(companion);
-  w.engine.integrations.bridge.start();
-  await flush(w);
-  return { ...w, companion };
-}
-const view = async (w: World) => (await rpc<any>(w.engine, { type: 'GET_STATE' })).runtime;
 const lastUndo = async (w: World) => (await rpc<any[]>(w.engine, { type: 'LIST_UNDO_JOURNAL' }))[0]!.batchId as string;
 const turn = async (until: () => boolean = () => false) => { for (let i = 0; i < 300 && !until(); i++) await new Promise((r) => setImmediate(r)); };
 const allPages = (w: World) => [...w.fx.windows.values()].flatMap((win) => win.tabs.map((t) => ({ windowId: win.id, url: t.url })));

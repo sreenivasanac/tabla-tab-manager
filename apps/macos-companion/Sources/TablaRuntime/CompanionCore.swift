@@ -458,17 +458,22 @@ public actor CompanionCore {
     /// Folders being synced, for the app's file watcher.
     public func watchedFolders() -> [URL] { Set(config.folderSync.values.map(\.path)).sorted().map { URL(fileURLWithPath: $0, isDirectory: true) } }
 
+    /// Each entity once, as its last item has it, in the order entities first appear.
+    private static func latestPerEntity(_ items: [SyncItem]) -> [SyncItem] {
+        var last: [String: SyncItem] = [:]
+        var order: [String] = []
+        for item in items {
+            let key = "\(item.entityType)/\(item.entityId)"
+            if last[key] == nil { order.append(key) }
+            last[key] = item
+        }
+        return order.compactMap { last[$0] }
+    }
+
     private func publishToFolder(_ deviceId: String, changed: [SyncItem], snapshot: Bool) {
         guard let folder = folderStore(deviceId), let profile = profiles[deviceId] else { return }
         // What an earlier, failed write still owes goes first; a newer change to the same entity replaces the older one.
-        var owed: [String: SyncItem] = [:]
-        var order: [String] = []
-        for item in (profile.state.pendingFolderOps ?? []) + changed {
-            let key = "\(item.entityType)/\(item.entityId)"
-            if owed[key] == nil { order.append(key) }
-            owed[key] = item
-        }
-        let all = order.compactMap { owed[$0] }
+        let all = Self.latestPerEntity((profile.state.pendingFolderOps ?? []) + changed)
         do {
             try folder.append(all)
             profiles[deviceId]!.state.pendingFolderOps = nil
@@ -527,14 +532,7 @@ public actor CompanionCore {
         var merged = profile.library
         // `apply` reports every step, so an entity edited five times is in there five times. Only where
         // it ended up is sent.
-        var last: [String: SyncItem] = [:]
-        var order: [String] = []
-        for item in merged.apply(incoming) {
-            let key = "\(item.entityType)/\(item.entityId)"
-            if last[key] == nil { order.append(key) }
-            last[key] = item
-        }
-        let changed = order.compactMap { last[$0] }
+        let changed = Self.latestPerEntity(merged.apply(incoming))
         // A device back after a long time away can have more to hear than fits one transfer, and a
         // transfer that is refused for its size would be refused again on every retry. So it goes in
         // batches; each one the browser takes is merged here at once, and is not sent again if a later one fails.

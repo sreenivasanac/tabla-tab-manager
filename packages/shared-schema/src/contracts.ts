@@ -433,6 +433,11 @@ export interface AiMovesView { moves: AiMoveView[]; provider: AiProviderName; li
 export interface SecretStatus { anthropic: boolean; jev: boolean; kosha: boolean }
 export interface KoshaTestResult { state: KoshaView['state']; message?: string }
 
+/** `https://host:port` of an address, or undefined when it is not one. */
+export function originOf(url: string): string | undefined {
+  try { return new URL(url).origin; } catch { return undefined; }
+}
+
 /** The origin pattern to ask the browser for before a key for this address is saved (`https://host/*`). */
 export function originPattern(rawUrl: string): string | null {
   try {

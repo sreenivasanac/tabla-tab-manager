@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import { ANTHROPIC_MODELS, originPattern, type KoshaTestResult, type KoshaView, type SecretName } from '@tabla/shared-schema';
+import { ANTHROPIC_MODELS, originOf, type KoshaTestResult, type KoshaView, type SecretName } from '@tabla/shared-schema';
 import { act } from '../context';
 import { Icon, Toggle, clockTime, plural, relativeTime } from '../kit';
 import { getState, rpc, showToast, useUi } from '../store';
@@ -75,7 +75,6 @@ export function AiIntegrations({ focusLog }: { focusLog?: boolean }) {
   const folder = async (mode: 'off' | 'icloud' | 'choose') => { setBusy('folder'); try { await rpc({ type: 'CONFIGURE_FOLDER_SYNC', mode }); } catch { /* shown as a toast */ } setBusy(null); };
 
   // A token is for one server (scheme, host and port): any other address needs its own.
-  const originOf = (url: string) => { try { return new URL(url).origin; } catch { return undefined; } };
   const inMac = rt.ai.keysInMacApp;
   const needsToken = !rt.kosha.tokenSaved || originOf(koshaUrl.trim()) !== originOf(rt.kosha.url);
   const koshaState: KoshaView['state'] | 'testing' = busy === 'kosha' ? 'testing' : rt.kosha.state;

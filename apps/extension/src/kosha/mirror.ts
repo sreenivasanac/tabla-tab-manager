@@ -148,9 +148,7 @@ export class KoshaMirror {
           this.queue = this.queue.filter((x) => x.spaceId !== post.id);
           // Kosha is told under the name it knows. What the Space is called or coloured afterwards, as a
           // Work Space, is not Kosha's to learn from a retry.
-          this.enqueue('space_archive', post.id);
-          const queued = this.queue.at(-1)!;
-          if (queued.kind === 'space_archive' && queued.spaceId === post.id) queued.was = { title: pre!.title, color: pre!.color, byAi: pre!.spaceKindSource === 'ai' };
+          this.enqueue('space_archive', post.id, { was: { title: pre!.title, color: pre!.color, byAi: pre!.spaceKindSource === 'ai' } });
         } else if (byPerson && mirrored(post) && (!mirrored(pre) || pre!.title !== post.title || pre!.color !== post.color)) {
           if (!mirrored(pre)) this.announce.add(post.id);
           // Mirrored again: an archive of it that never went out is no longer wanted.
@@ -172,7 +170,7 @@ export class KoshaMirror {
       this.pending.push({ id: `a${this.p.clock.now()}-${++this.seq}`, spaceId, items, fireAt: this.p.clock.now() + UNDO_TOAST_MS });
     }
     // What the browser did on its own (a page loading, a title arriving) comes in bursts: one send a few seconds later covers them.
-    for (const spaceId of upserts) if (mirrored(await this.lib.get('spaces', spaceId))) this.enqueue('space_upsert', spaceId, undefined, byPerson ? 0 : ENGINE_COALESCE_MS);
+    for (const spaceId of upserts) if (mirrored(await this.lib.get('spaces', spaceId))) this.enqueue('space_upsert', spaceId, { delay: byPerson ? 0 : ENGINE_COALESCE_MS });
     await this.persist();
     this.arm();
     this.host.changed();
@@ -180,12 +178,12 @@ export class KoshaMirror {
     if (this.ready() && this.queue.some((q) => q.nextAt <= this.p.clock.now())) void this.sweep();
   }
 
-  private enqueue(kind: Kind, spaceId: string, items?: Left[], delay = 0, explicit = false): void {
+  private enqueue(kind: Kind, spaceId: string, { items, was, delay = 0, explicit = false }: { items?: Left[]; was?: QueuedSend['was']; delay?: number; explicit?: boolean } = {}): void {
     // One whole-Space send is enough however many edits asked for it. A person's request makes a waiting one go now.
     // The one being sent this moment does not count: its body is already built, so a later edit needs a send of its own.
     const waiting = kind === 'space_archive_items' ? undefined : this.queue.find((q) => q.kind === kind && q.spaceId === spaceId && q.attempts === 0 && q !== this.sending);
     if (waiting) { if (delay === 0) waiting.nextAt = Math.min(waiting.nextAt, this.p.clock.now()); if (explicit) waiting.explicit = true; return; }
-    this.queue.push({ id: `q${this.p.clock.now()}-${++this.seq}`, kind, spaceId, ...(items ? { items } : {}), attempts: 0, nextAt: this.p.clock.now() + delay, ...(explicit ? { explicit: true as const } : {}) });
+    this.queue.push({ id: `q${this.p.clock.now()}-${++this.seq}`, kind, spaceId, ...(items ? { items } : {}), ...(was ? { was } : {}), attempts: 0, nextAt: this.p.clock.now() + delay, ...(explicit ? { explicit: true as const } : {}) });
   }
 
   /** Sends every mirrored Space again: after syncing is switched back on, to catch up on what changed meanwhile. */
@@ -198,7 +196,7 @@ export class KoshaMirror {
   /** "Sync now", and the first sync of a Space the AI or the person just made Knowledge. */
   async syncSpace(spaceId: string): Promise<void> {
     this.announce.add(spaceId);
-    this.enqueue('space_upsert', spaceId, undefined, 0, true);
+    this.enqueue('space_upsert', spaceId, { explicit: true });
     await this.persist();
     await this.sweep();
   }
@@ -231,7 +229,7 @@ export class KoshaMirror {
       // The library is the truth: a tab the person brought back (undo) is in its Space again and is left alone.
       const gone: Left[] = [];
       for (const item of due.items) if (!liveIn(await this.lib.get('tabs', item.tabId), due.spaceId)) gone.push(item);
-      if (gone.length && this.automatic() && mirrored(await this.lib.get('spaces', due.spaceId))) this.enqueue('space_archive_items', due.spaceId, gone);
+      if (gone.length && this.automatic() && mirrored(await this.lib.get('spaces', due.spaceId))) this.enqueue('space_archive_items', due.spaceId, { items: gone });
     }
     let sent = 0;
     while (this.ready()) {

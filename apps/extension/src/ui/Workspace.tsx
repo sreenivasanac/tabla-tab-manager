@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import type { Space, SpaceKind, TabRecord } from '@tabla/shared-schema';
-import { displayTitle, domainOf, isRestorableUrl } from '@tabla/shared-schema';
+import { AI_PROVIDER_LABELS, displayTitle, domainOf, isRestorableUrl } from '@tabla/shared-schema';
 import { missingFor } from '../ai/router';
 import { act, beginTabDrag, currentTabDrag, endTabDrag, kindLabel, spaceMenuItems, suggestName, useUiCtx } from './context';
 import { KindPopoverBody, SuggestNameChip, type KindInfo } from './phase2/views';
@@ -10,7 +10,6 @@ import { currentSpace, myBinding, rpc, showToast, tabsBySpace, useUi } from './s
 
 const KIND_ICON: Record<SpaceKind, 'briefcase' | 'library'> = { work: 'briefcase', knowledge: 'library' };
 
-const PROVIDER_LABEL: Record<string, string> = { 'apple-intelligence': 'Apple Intelligence', anthropic: 'Claude', jev: 'Jev' };
 
 /** Explains the two Space types, lets the person pick one, and shows what the AI decided and the Kosha mirror. */
 function KindPopover({ space, anchor, onClose }: { space: Space; anchor: Anchor; onClose: () => void }) {
@@ -24,7 +23,7 @@ function KindPopover({ space, anchor, onClose }: { space: Space; anchor: Anchor;
   const info: KindInfo = {
     kind: space.spaceKind, source: space.spaceKindSource, confidence: space.spaceKindConfidence, rationale: space.spaceKindRationale,
     // Who answered is kept with the verdict. Without it the wording stays neutral: a cloud answer is never called on-device.
-    classifiedBy: PROVIDER_LABEL[space.spaceKindProvider ?? ''] ?? 'AI',
+    classifiedBy: AI_PROVIDER_LABELS[space.spaceKindProvider ?? ''] ?? 'AI',
     skippedReason: space.spaceKindSource === 'default' ? space.spaceKindSkipReason : undefined, koshaState, koshaSyncedAt: space.koshaLastSyncedAt ?? null,
   };
   const syncNow = async () => { setSyncing(true); try { await rpc({ type: 'KOSHA_SYNC_SPACE', spaceId: space.id }); } catch { /* shown as a toast */ } setSyncing(false); };
@@ -370,7 +369,7 @@ export function Workspace({ onMenuButton }: { onMenuButton: () => void }) {
         <div className="titlerow" onPointerOver={(e) => setTipOpen(!!(e.target as Element).closest('.tipwrap'))} onPointerLeave={() => setTipOpen(false)}>
           {editing ? (
             suggested?.title
-              ? <><InlineEdit key={suggested.title} className="ed sugg-ed" label="Space name" initial={suggested.title} saved={space.title} placeholder="Name this space" onCommit={(title) => { ui.setRenaming(null); act.update(space.id, { title }); }} onCancel={() => ui.setRenaming(null)} /><span className="sugg hide-sm">Suggested by <b>{PROVIDER_LABEL[suggested.provider ?? ''] ?? 'AI'}</b> · Enter to keep, Esc to cancel</span></>
+              ? <><InlineEdit key={suggested.title} className="ed sugg-ed" label="Space name" initial={suggested.title} saved={space.title} placeholder="Name this space" onCommit={(title) => { ui.setRenaming(null); act.update(space.id, { title }); }} onCancel={() => ui.setRenaming(null)} /><span className="sugg hide-sm">Suggested by <b>{AI_PROVIDER_LABELS[suggested.provider ?? ''] ?? 'AI'}</b> · Enter to keep, Esc to cancel</span></>
               : <><InlineEdit label="Space name" initial={space.isTemporary ? '' : space.title} placeholder="Name this space" onCommit={(title) => { ui.setRenaming(null); act.update(space.id, { title }); }} onCancel={() => ui.setRenaming(null)} /><span className="hint hide-sm">Enter to save</span></>
           ) : space.isTemporary ? (
             <><h1 className="unsaved" title="Click to name this space" role="button" tabIndex={0} onClick={() => ui.setRenaming(space.id)} onKeyDown={(e) => { if (e.key === 'Enter') ui.setRenaming(space.id); }}>Unsaved</h1><span className="hint hide-sm">{tabs[0] ? domainOf(tabs[0].url) : space.title} · {plural(tabs.length, 'tab')}</span></>

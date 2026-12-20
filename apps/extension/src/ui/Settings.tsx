@@ -2,9 +2,9 @@ import { useEffect, useState, type CSSProperties } from 'react';
 import { BUILT_IN_THEMES, THEME_FONTS, themeSpaceColors, type ShortcutBinding, type ThemeMode, type ThemeRole, type ThemeV1 } from '@tabla/shared-schema';
 import { DEFAULT_SHORTCUTS, SHORTCUT_LABELS, bindingsWith, conflictOf, formatShortcut, fromEvent, isModifierOnly, type ShortcutAction } from '../config/shortcuts';
 import { act, useUiCtx } from './context';
-import { Icon, Modal, Seg, Toggle, downloadText, pickTextFile, plural, relativeTime } from './kit';
+import { Icon, Modal, Seg, Toggle, downloadText, pickTextFile, relativeTime } from './kit';
 import type { IconName } from './icon-paths';
-import { RpcFailure, getState, rpc, showToast, useUi } from './store';
+import { RpcFailure, rpc, showToast, useUi } from './store';
 import { AiIntegrations } from './phase2/Integrations';
 import { activeTheme, resolveMode } from './theme';
 

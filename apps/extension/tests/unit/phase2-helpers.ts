@@ -1,7 +1,7 @@
 import { NO_BRIDGE_CAPABILITIES, type BridgeCapabilities, type NativeBridgeMessage } from '@tabla/shared-schema';
 import type { NativePort } from '../../src/bridge/client';
 import type { FakeChrome } from '../fake-chrome';
-import { rpc, type World } from './harness';
+import { installed, namedSpace, rpc, urls, type World } from './harness';
 
 /** Stands in for the Mac app behind the native port: answers hello and whatever requests a test teaches it. */
 export class FakeCompanion {
@@ -17,7 +17,7 @@ export class FakeCompanion {
   private seq = 0;
   private waiting = new Map<string, (payload: any) => void>();
 
-  constructor(private readonly fx: FakeChrome) { fx.nativeHost = () => this.open(); }
+  constructor(fx: FakeChrome) { fx.nativeHost = () => this.open(); }
 
   private open(): NativePort {
     this.listeners = [];
@@ -81,3 +81,24 @@ export async function flush(w: World): Promise<void> {
   await w.engine.integrations.bridge.idle();
   await w.fx.settle();
 }
+
+/** A named Space set to Knowledge by the person, with its tabs. */
+export async function knowledge(w: World, title = 'Reading', n = 3) {
+  const s = await namedSpace(w, title, urls(title.toLowerCase(), n));
+  await rpc(w.engine, { type: 'UPDATE_SPACE', spaceId: s.spaceId, patch: { spaceKind: 'knowledge' } });
+  await flush(w);
+  return { ...s, tabs: await w.engine.lib.tabsOf(s.spaceId) };
+}
+
+/** A fresh install connected to a stand-in Mac app; `setup` teaches it before the connection opens. */
+export async function withCompanion(setup?: (c: FakeCompanion) => void) {
+  const w = await installed();
+  const companion = new FakeCompanion(w.fx);
+  setup?.(companion);
+  w.engine.integrations.bridge.start();
+  await flush(w);
+  return { ...w, companion };
+}
+
+/** What the UI is told about the Mac app, AI and Kosha. */
+export const view = async (w: World) => (await rpc<any>(w.engine, { type: 'GET_STATE' })).runtime;

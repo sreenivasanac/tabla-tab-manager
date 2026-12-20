@@ -1,25 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { ANTHROPIC_DEFAULT_MODEL, ANTHROPIC_ENDPOINT, SAVE_DEBOUNCE_MS, createHlcClock, toSyncItem } from '@tabla/shared-schema';
 import { installed, namedSpace, rpc, tabUrls, u, urls, type World } from './harness';
-import { FakeCompanion, connectKosha, fakeKosha, flush } from './phase2-helpers';
+import { connectKosha, fakeKosha, flush, knowledge, view, withCompanion } from './phase2-helpers';
 
 // One test per finding of the second Phase 2 review. Each failed before its fix.
 
-async function knowledge(w: World, title = 'Reading', n = 3) {
-  const s = await namedSpace(w, title, urls(title.toLowerCase(), n));
-  await rpc(w.engine, { type: 'UPDATE_SPACE', spaceId: s.spaceId, patch: { spaceKind: 'knowledge' } });
-  await flush(w);
-  return { ...s, tabs: await w.engine.lib.tabsOf(s.spaceId) };
-}
-async function withCompanion(setup?: (c: FakeCompanion) => void) {
-  const w = await installed();
-  const companion = new FakeCompanion(w.fx);
-  setup?.(companion);
-  w.engine.integrations.bridge.start();
-  await flush(w);
-  return { ...w, companion };
-}
-const view = async (w: World) => (await rpc<any>(w.engine, { type: 'GET_STATE' })).runtime;
 const lastUndo = async (w: World) => (await rpc<any[]>(w.engine, { type: 'LIST_UNDO_JOURNAL' }))[0]!.batchId as string;
 const KNOWLEDGE = { spaceKind: 'knowledge', confidence: 0.95, rationale: 'papers', provider: 'apple-intelligence' };
 
