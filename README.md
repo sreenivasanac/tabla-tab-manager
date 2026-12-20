@@ -47,6 +47,7 @@ Open `chrome://extensions`, turn on Developer mode, choose "Load unpacked" and p
 ```bash
 pnpm test           # unit tests, both packages
 pnpm typecheck
+pnpm --filter extension exec playwright install chromium   # once, for the browser tests (add --with-deps on Linux)
 pnpm test:e2e       # builds, then runs the browser tests in a throwaway profile
 pnpm --filter extension dev   # rebuild on change
 ```

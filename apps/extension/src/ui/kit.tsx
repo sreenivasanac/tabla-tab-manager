@@ -95,7 +95,18 @@ export function Menu({ anchor, items, onClose, width = 250, align = 'left', labe
       setActive(selectable[(at + (e.key === 'ArrowDown' ? 1 : -1) + selectable.length) % selectable.length] ?? -1);
     } else if (e.key === 'Home') setActive(selectable[0] ?? -1);
     else if (e.key === 'End') setActive(selectable.at(-1) ?? -1);
-    else if (e.key === 'Enter' || e.key === ' ' || e.key === 'ArrowRight') { e.preventDefault(); if (active >= 0) run(list[active]!); }
+    else if (e.key === 'Enter' || e.key === ' ') {
+      // A focused button (reached with Tab) activates itself, unless the arrow keys have since
+      // highlighted another item: then the highlighted one runs.
+      const focused = e.target !== ref.current ? (e.target as HTMLElement).getAttribute('data-i') : undefined;
+      if (focused === null || (focused !== undefined && Number(focused) === active)) return;
+      e.preventDefault();
+      if (active >= 0) run(list[active]!);
+    } else if (e.key === 'ArrowRight') {
+      e.preventDefault();
+      const it = active >= 0 ? list[active] : undefined;
+      if (it && typeof it === 'object' && 'submenu' in it && it.submenu) run(it); // opens a submenu, never runs an action
+    }
     else if ((e.key === 'ArrowLeft' || e.key === 'Backspace') && stack.length > 1) setStack(stack.slice(0, -1));
   };
   return (
@@ -106,7 +117,7 @@ export function Menu({ anchor, items, onClose, width = 250, align = 'left', labe
         if ('head' in it) return <div key={i} className="mhead">{it.head}</div>;
         if ('custom' in it) return <div key={i}>{it.custom}</div>;
         return (
-          <button key={i} type="button" role="menuitem" disabled={it.disabled} className={`mi ${active === i ? 'on' : ''} ${it.danger ? 'danger' : ''} ${it.disabled ? 'dis' : ''}`} onMouseEnter={() => setActive(i)} onClick={() => run(it)}>
+          <button key={i} data-i={i} type="button" role="menuitem" disabled={it.disabled} className={`mi ${active === i ? 'on' : ''} ${it.danger ? 'danger' : ''} ${it.disabled ? 'dis' : ''}`} onMouseEnter={() => setActive(i)} onFocus={() => setActive(i)} onClick={() => run(it)}>
             {it.dot ? <span className={`dot c-${it.dot}`} style={{ margin: '0 4px' }} /> : it.icon ? <Icon name={it.icon} /> : <span className="i" />}
             <span className="lb">{it.label}</span>
             {it.checked && <Icon name="check" sm />}

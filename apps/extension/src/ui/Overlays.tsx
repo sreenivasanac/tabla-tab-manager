@@ -81,7 +81,7 @@ function Palette({ mode }: { mode: 'search' | 'commands' | 'switcher' }) {
     } else if (scope && !query.trim()) {
       hits = (tabsBySpace(s).get(scope.id) ?? []).slice(0, 60).map((t) => ({ id: `t:${t.id}`, kind: 'tab' as const, tabId: t.id, title: displayTitle(t.title, t.url), url: t.url, domain: domainOf(t.url), spaceId: scope.id, spaceTitle: scope.title, spaceKind: scope.spaceKind, archived: scope.state === 1, looseKey: t.looseUrlKey, at: 0, score: 0 }));
     } else {
-      hits = searchIndex.search(query, filters, now, 40).filter((h) => !scope || h.spaceId === scope.id);
+      hits = searchIndex.search(query, filters, now, 40, scope?.id);
     }
     // Switcher, nothing typed: the tab you were on before comes first, so the shortcut followed by
     // Return flips between your last two tabs, whichever windows or Spaces they are in.
@@ -91,7 +91,9 @@ function Palette({ mode }: { mode: 'search' | 'commands' | 'switcher' }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [query, isCmd, filters, scope, commands, s.version, mode, indexed, s.runtime?.previousTab]);
 
-  useEffect(() => { setAt(0); }, [query, isCmd, scope]);
+  useEffect(() => { setAt(0); }, [query, isCmd, scope, filters, mode]);
+  // A result set that shrank for any other reason (a library change) keeps the cursor on a real row.
+  useEffect(() => { if (at >= items.length) setAt(Math.max(0, items.length - 1)); }, [items.length, at]);
   useEffect(() => { listRef.current?.querySelector('.pi.on')?.scrollIntoView({ block: 'nearest' }); }, [at]);
 
   const openItem = (item: Item, how: { copy?: boolean; background?: boolean } = {}) => {
@@ -231,7 +233,11 @@ function Confirm({ o }: { o: Extract<NonNullable<ReturnType<typeof useUiCtx>['ov
   const go = async () => {
     setBusy(true);
     try { await o.run(hlc); ui.open(null); } catch (err) {
-      if (err instanceof RpcFailure && err.code === 'STALE') { setStale(true); setHlc(getState().runtime?.libraryHlc ?? ''); } else { ui.open(null); }
+      if (err instanceof RpcFailure && err.code === 'STALE') { setStale(true); setHlc(getState().runtime?.libraryHlc ?? ''); } else {
+        // The request is quiet so STALE can be handled here; any other failure still has to be said.
+        ui.open(null);
+        showToast({ message: err instanceof Error && err.message ? err.message : `${o.confirm} did not finish. Nothing was changed.`, error: true });
+      }
     } finally { setBusy(false); }
   };
   return (

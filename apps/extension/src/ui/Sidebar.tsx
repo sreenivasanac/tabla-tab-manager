@@ -133,7 +133,7 @@ export function Sidebar({ onNavigate }: { onNavigate: () => void }) {
           { icon: 'trash', label: 'Delete section', danger: true, onSelect: () => void rpc({ type: 'DELETE_GROUP', groupId: row.group!.id }).catch(() => undefined) },
         ] : [
           // Exactly the entries listed now, at the library revision they were listed at: one that changes in between is refused, not cleared.
-          { icon: 'trash', label: 'Clear unsaved', danger: true, onSelect: () => { const st = getState(); void rpc({ type: 'CLEAR_UNSAVED_CLOSED', spaceIds: [...st.spaces.values()].filter((sp) => sp.isTemporary && sp.state === 0 && !open.has(sp.id)).map((sp) => sp.id), expectedLibraryHlc: st.runtime?.libraryHlc ?? '' }).catch(() => undefined); } },
+          { icon: 'trash', label: 'Clear unsaved', danger: true, onSelect: () => { const st = getState(); const openNow = openSpaceIds(st); void rpc({ type: 'CLEAR_UNSAVED_CLOSED', spaceIds: [...st.spaces.values()].filter((sp) => sp.isTemporary && sp.state === 0 && !openNow.has(sp.id)).map((sp) => sp.id), expectedLibraryHlc: st.runtime?.libraryHlc ?? '' }).catch(() => undefined); } },
         ];
         return (
           <div className="sec-h sub">

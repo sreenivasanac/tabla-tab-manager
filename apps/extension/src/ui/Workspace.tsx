@@ -120,7 +120,7 @@ function TabsCard({ space, tabs }: { space: Space; tabs: TabRecord[] }) {
   const ui = useUiCtx();
   const b = myBinding(s);
   const scroller = useRef<HTMLDivElement>(null);
-  const lastClicked = useRef<number>(-1);
+  const lastClicked = useRef<string | null>(null);
   const [picker, setPicker] = useState<{ anchor: Anchor; ids: string[] } | null>(null);
   const narrow = typeof window !== 'undefined' && window.innerWidth <= 640;
   const compact = document.documentElement.dataset.density === 'compact';
@@ -183,11 +183,13 @@ function TabsCard({ space, tabs }: { space: Space; tabs: TabRecord[] }) {
 
   const toggle = (index: number, shift: boolean) => {
     const next = new Set(sel);
-    if (shift && lastClicked.current >= 0) {
-      const [from, to] = [Math.min(lastClicked.current, index), Math.max(lastClicked.current, index)];
+    // The anchor is kept by tab id: tabs closed or moved since the last click shift every index.
+    const anchor = lastClicked.current ? tabs.findIndex((t) => t.id === lastClicked.current) : -1;
+    if (shift && anchor >= 0) {
+      const [from, to] = [Math.min(anchor, index), Math.max(anchor, index)];
       for (let i = from; i <= to; i++) next.add(tabs[i]!.id);
     } else if (next.has(tabs[index]!.id)) next.delete(tabs[index]!.id); else next.add(tabs[index]!.id);
-    lastClicked.current = index;
+    lastClicked.current = tabs[index]!.id;
     ui.setSelected(next);
   };
   const focusTab = (t: TabRecord, e: React.MouseEvent | React.KeyboardEvent) => {

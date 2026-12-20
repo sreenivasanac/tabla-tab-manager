@@ -211,6 +211,7 @@ export class FakeChrome {
     await this.fire(this.ev.winCreated, { id: w.id, type: 'normal', incognito: false, focused: true });
     await this.fire(this.ev.tabDetached, tabId, { oldWindowId: from.id, oldPosition: 0 });
     await this.fire(this.ev.tabAttached, tabId, { newWindowId: w.id, newPosition: 0 });
+    await this.dropWindowIfEmpty(from); // dragging out the only tab closes its window, as in Chrome
     return w.id;
   }
   /** Prerender / instant navigation swaps a tab for a new id. */
@@ -416,6 +417,7 @@ export class FakeChrome {
           void this.fire(this.ev.winCreated, { id: w.id, type: w.type, incognito: false, focused: w.focused });
           void this.fire(this.ev.tabDetached, t.id, { oldWindowId: from.id, oldPosition: 0 });
           void this.fire(this.ev.tabAttached, t.id, { newWindowId: w.id, newPosition: 0 });
+          void this.dropWindowIfEmpty(from);
           return this.win(w, true);
         }
         const urls = p.url === undefined ? ['chrome://newtab/'] : Array.isArray(p.url) ? p.url : [p.url];

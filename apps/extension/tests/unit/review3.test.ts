@@ -49,10 +49,13 @@ describe('review round 3 regressions', () => {
     await rpc(w.engine, { type: 'CLOSE_SPACE', spaceId: d.spaceId });
     await w.fx.settle();
 
+    let injected = false;
     w.fx.failNext('tabs.move', 'Injected outgoing move failure', 1, (args) => {
       const target = args[1] as { windowId?: number } | undefined;
       const inA = w.fx.windows.get(a.windowId)?.tabs.some((t) => t.url.includes('/b/'));
-      return !!inA && target?.windowId === w.engine.vaultWindowId;
+      const hit = !!inA && target?.windowId === w.engine.vaultWindowId;
+      if (hit) injected = true;
+      return hit;
     });
 
     const [r1, r2] = await Promise.all([
@@ -61,10 +64,11 @@ describe('review round 3 regressions', () => {
     ]);
     await w.fx.advance(1000);
     expect(r2.ok).toBe(true);
-    if (!r1.ok) {
-      expect(await tabUrls(w.engine, a.spaceId)).toEqual(urls('a', 2));
-      expect(await tabUrls(w.engine, b.spaceId)).toEqual(urls('b', 2));
-    }
+    // The failure must really have been injected into A's switch, or nothing below tests a rollback.
+    expect(injected).toBe(true);
+    expect(r1).toMatchObject({ ok: false, code: 'PARTIAL' });
+    expect(await tabUrls(w.engine, a.spaceId)).toEqual(urls('a', 2));
+    expect(await tabUrls(w.engine, b.spaceId)).toEqual(urls('b', 2));
     expect(await tabUrls(w.engine, d.spaceId)).toEqual(urls('d', 2));
   });
 
@@ -236,7 +240,11 @@ describe('review round 3 regressions', () => {
       w.engine.snaps.record(spaceId, { tabs: [{ id: 'tb', url: u('s/b'), title: 'B', pinned: false }] }, 'b', 2_000_002, true),
     ]);
     const rows = await w.engine.lib.db.getAllFromIndex('versions', 'bySpaceSeq', IDBKeyRange.bound([spaceId, 0], [spaceId, Number.MAX_SAFE_INTEGER]));
-    expect(rows.length).toBeLessThanOrEqual(500);
+    // Exactly the cap, both new snapshots kept (no sequence collision), and an old seed pruned instead.
+    expect(rows).toHaveLength(500);
+    const ids = rows.flatMap((r) => r.tabs.map((t) => t.id));
+    expect(ids).toEqual(expect.arrayContaining(['ta', 'tb']));
+    expect(ids).not.toContain('t0');
     const seqs = rows.map((r) => r.seq);
     expect(new Set(seqs).size).toBe(seqs.length);
   });

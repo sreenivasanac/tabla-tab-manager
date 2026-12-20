@@ -68,6 +68,13 @@ export const clearIntent = () => set({ intent: undefined });
 export const setIntent = (intent: UiIntent['intent']) => set({ intent: { windowId: state.windowId, intent, at: Date.now() } });
 
 function applyFull(full: FullState): void {
+  // A full reply can be overtaken by a patch sent while the worker was still building it: never
+  // roll back to the older revision. Its intent is still taken, because the worker already cleared it.
+  if (full.stateRev < state.stateRev) {
+    const next = takeIntent(full.intent);
+    if (next.intent) set(next);
+    return;
+  }
   const byId = <T extends { id: string }>(rows: T[]) => new Map(rows.map((r) => [r.id, r]));
   set({ ready: true, fatal: undefined, stateRev: full.stateRev, spaces: byId(full.spaces), groups: byId(full.spaceGroups), tabs: byId(full.tabs), tabGroups: byId(full.tabGroups), runtime: full.runtime, version: state.version + 1, ...takeIntent(full.intent) });
   searchIndex.libraryReplaced();

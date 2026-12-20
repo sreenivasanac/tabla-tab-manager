@@ -35,7 +35,11 @@ export class Snapshots {
       const nextIds = new Set(tabs.map((t) => t.id));
       const changed = tabs.filter((t) => prevSig.get(t.id) !== sig(t)).length + last.tabs.filter((t) => !nextIds.has(t.id)).length;
       const reordered = changed === 0 && last.tabs.some((t, i) => tabs[i]?.id !== t.id);
-      if (changed === 0 && !reordered) { await tx.done; return null; }
+      // A renamed, recoloured or collapsed tab group is a change too. The active tab alone counts only
+      // for explicit saves: autosave would otherwise write a snapshot for every tab the person clicks.
+      const groupsChanged = JSON.stringify(last.tabGroups ?? []) !== JSON.stringify(input.tabGroups ?? []);
+      const activeChanged = explicit && (last.activeTabId ?? null) !== (input.activeTabId ?? null);
+      if (changed === 0 && !reordered && !groupsChanged && !activeChanged) { await tx.done; return null; }
       if (!explicit && now - last.createdAt < SNAPSHOT_COALESCE_MIN * 60_000 && changed < SNAPSHOT_COALESCE_DELTA_TABS) { await tx.done; return null; }
     }
     const row: SnapshotRow = { id: ulid(now), spaceId, seq: (last?.seq ?? 0) + 1, createdAt: now, reason, activeTabId: input.activeTabId ?? null, tabGroups: input.tabGroups ?? [], tabs };
@@ -104,7 +108,9 @@ export class Snapshots {
       if (excess > 0) for (const r of merged.slice(0, excess)) if (have.has(r.id)) void tx.store.delete(r.id);
       keep.forEach((r, i) => { r.seq = i + 1; void tx.store.put(r); });
       await tx.done;
-      added += fresh.length;
+      // Only new snapshots that survived the cap count as added.
+      const freshIds = new Set(fresh.map((f) => f.id));
+      added += keep.filter((r) => freshIds.has(r.id)).length;
     }
     return added;
   }

@@ -23,7 +23,7 @@ const VariantSchema = z.object({
   spaceColors: SpaceColorsSchema.optional(),
 });
 // Parsing keeps fields a newer build added, at every level of the theme.
-const VariantLoose = VariantSchema.loose();
+const VariantLoose = VariantSchema.extend({ spaceColors: SpaceColorsSchema.loose().optional() }).loose();
 
 export const THEME_FONTS = ['Inter', 'IBM Plex Sans', 'System UI', 'JetBrains Mono'] as const;
 const ThemeShape = z.object({

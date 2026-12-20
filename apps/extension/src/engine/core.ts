@@ -341,7 +341,9 @@ export class EngineCore {
     return this.p.locks.request(LOCK.commit, async () => {
       if (this.reserved.has(spaceId) || this.windowOfSpace(spaceId) !== undefined) return false;
       this.reserved.set(spaceId, row.opId);
-      await this.lib.db.put('wal', row);
+      // If the log entry cannot be written the switch never starts, so its reservation goes too;
+      // otherwise the Space would stay "being opened" until the worker restarts.
+      try { await this.lib.db.put('wal', row); } catch (err) { this.releaseSpace(spaceId, row.opId); throw err; }
       return true;
     });
   }
@@ -873,14 +875,17 @@ export class EngineCore {
     this.homeTabIds.delete(windowId);
     delete this.lastActive[windowId];
     let b = this.bindings.get(windowId);
-    this.bindings.delete(windowId);
     if (!b && tracked && lastSeen?.some((t) => !this.isFixture(t) && isRealWebsite(this.tabUrl(t)))) {
       // Closed before Tabla had classified it: it still becomes an unnamed session, from what was last seen.
       const { result: space } = await this.lib.commit((w) => w.create('spaces', this.lib.spaceFields(this.now(), { title: 'New window', isTemporary: true })));
       b = { windowId, spaceId: space.id, tabMap: {}, deferredTabIds: [], updatedAt: this.now() };
+      this.bindings.set(windowId, b);
     }
-    // One last save from the mirror: whatever changed since the last debounced save is kept.
+    // One last save from the mirror: whatever changed since the last debounced save is kept. The
+    // binding stays until it is in: if the save fails, a later pass (a switch to this Space, or the
+    // next start) still finds the binding and the stored mirror, and tries again.
     if (b && lastSeen) await this.applyTabs(b, lastSeen, 'window-closed', true, {});
+    this.bindings.delete(windowId);
     if (b) { await this.markSpaceClosed(b.spaceId); await this.softClose(b); }
     await this.persistRuntime();
     await this.c.storage.session.remove(key); // only once the final save is done
@@ -1316,6 +1321,12 @@ export class EngineCore {
   async onTabUpdated(tabId: number, change: { url?: string; title?: string; pinned?: boolean; status?: string; audible?: boolean; discarded?: boolean; groupId?: number; splitViewId?: number; mutedInfo?: unknown }, tab: Tab): Promise<void> {
     await this.ready;
     if (this.isHome(tab)) { if (change.pinned === false || change.url !== undefined) await this.guardHomeTab(tab.windowId, false); return; }
+    if (change.url !== undefined && tabId === (this.homeTabIds.get(tab.windowId) ?? this.bindings.get(tab.windowId)?.homeTabId)) {
+      // The person took the Home Tab itself to a website. The page stays (the save below keeps it)
+      // and the window gets its Home Tab back, as if the Home Tab had been closed.
+      this.homeTabIds.delete(tab.windowId);
+      await this.guardHomeTab(tab.windowId, true);
+    }
     if (change.url !== undefined && !this.restoring) await this.syncBackgroundTab(tabId, tab);
     if (change.audible !== undefined || change.mutedInfo !== undefined || change.discarded !== undefined) this.scheduleEmit();
     if (change.url !== undefined || change.title !== undefined || change.pinned !== undefined || change.groupId !== undefined || change.splitViewId !== undefined || change.status === 'complete') await this.onTabEvent(tab.windowId);

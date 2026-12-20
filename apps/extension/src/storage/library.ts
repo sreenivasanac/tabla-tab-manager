@@ -198,11 +198,27 @@ export class Library {
           if (keep) skipped += 1;
           else patch.state = 2;
         } else {
+          const postClocks = (op.post.fieldHlcs ?? {}) as Record<string, string>;
+          const curClocks = (cur.fieldHlcs ?? {}) as Record<string, string>;
           for (const key of Object.keys(op.post)) {
             if (key === 'id' || key === 'hlc' || key === 'fieldHlcs') continue;
             if (same(op.pre[key], op.post[key])) continue;
-            if (same(cur[key], op.post[key])) patch[key] = op.pre[key];
+            // A synced field is untouched only while its clock is still the one this operation set:
+            // a later edit that happened to put back the same value (B -> C -> B) is still an edit.
+            // Local-only fields carry no clock, so their value is compared.
+            const untouched = key in postClocks ? curClocks[key] === postClocks[key] : same(cur[key], op.post[key]);
+            if (untouched) patch[key] = op.pre[key];
             else skipped += 1;
+          }
+          // A tab is never moved back into a Space that has since been deleted: it would vanish from
+          // sight. It stays where it is now (and so does its tab group, which belongs to that Space).
+          if (op.store === 'tabs' && 'spaceId' in patch) {
+            const home = await w.get('spaces', patch.spaceId as string);
+            if (!home || home.state === 2) {
+              delete patch.spaceId;
+              delete patch.tabGroupId;
+              skipped += 1;
+            }
           }
           if (op.store !== 'spaces' && typeof op.pre.spaceId === 'string') spaces.add(op.pre.spaceId);
         }
@@ -212,14 +228,21 @@ export class Library {
         }
       }
     });
-    await this.db.put('undoJournal', { ...row, undoneAt: this.p.clock.now() });
+    // Read again under the commit lock: ops appended meanwhile (appendUndoOps) are kept, not overwritten.
+    await this.p.locks.request(LOCK.commit, async () => {
+      const latest = (await this.db.get('undoJournal', batchId)) ?? row;
+      await this.db.put('undoJournal', { ...latest, undoneAt: this.p.clock.now() });
+    });
     return { reverted, skipped, affectedSpaceIds: [...spaces] };
   }
 
   /** Adds entities created as part of an operation to its undo record (adoption saves its tabs in a second commit). */
   async appendUndoOps(batchId: string, ops: UndoOp[]): Promise<void> {
-    const row = await this.db.get('undoJournal', batchId);
-    if (row) await this.db.put('undoJournal', { ...row, ops: [...row.ops, ...ops] });
+    // Under the commit lock, so it cannot interleave with another read-modify-write of the record.
+    await this.p.locks.request(LOCK.commit, async () => {
+      const row = await this.db.get('undoJournal', batchId);
+      if (row) await this.db.put('undoJournal', { ...row, ops: [...row.ops, ...ops] });
+    });
   }
 
   /** Finished switch logs older than the undo window are dropped, so the log stays small. */

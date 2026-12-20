@@ -17,16 +17,16 @@ export const KoshaCaptureEnvelopeV1 = z.object({
   }),
   payload: z.object({
     spaceId: z.string().min(1),
-    spaceTitle: z.string(),
+    spaceTitle: z.string().refine(noShareKey, 'a share link must not carry its key'),
     spaceColor: SpaceColorSchema,
     spaceKindSource: z.enum(['user', 'ai']),
     items: z.array(
       z.object({
         tabId: z.string().min(1),
         url: z.url().refine(noShareKey, 'a share link must not carry its key'),
-        strictUrlKey: z.string(),
+        strictUrlKey: z.string().refine(noShareKey, 'a share link must not carry its key'),
         title: z.string().refine(noShareKey, 'a share link must not carry its key'),
-        description: z.string().optional(),
+        description: z.string().refine(noShareKey, 'a share link must not carry its key').optional(),
         capturedAt: z.iso.datetime(),
       }),
     ),

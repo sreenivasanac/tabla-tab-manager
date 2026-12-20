@@ -209,6 +209,17 @@ export class BackupManager {
         const local = await this.lib.get(store, incoming.id);
         w.putRaw(store, (local ? mergeEntity(local as never, incoming as never) : { ...localOnlyDefaults(store, incoming), ...incoming }) as never, (local ?? null) as never);
       }
+      // validate() checked the file on its own; the merge takes each field by its own clock, so a tab
+      // can end up in one Space while its tab group stays in another. Such a tab leaves the group.
+      const touchedGroups = new Set(file.tabGroups.map((g) => g.id));
+      const check = new Set(file.tabs.map((t) => t.id));
+      for (const t of await this.lib.all('tabs')) if (t.tabGroupId && touchedGroups.has(t.tabGroupId)) check.add(t.id);
+      for (const id of check) {
+        const tab = await w.get('tabs', id);
+        if (!tab?.tabGroupId) continue;
+        const group = await w.get('tabGroups', tab.tabGroupId);
+        if (!group || group.spaceId !== tab.spaceId) w.patch('tabs', tab, { tabGroupId: undefined });
+      }
     }, { undoLabel: 'Restore from backup' });
     const snapshots = file.snapshots?.length ? await this.snaps.importAll(file.snapshots as unknown as SnapshotExport[]) : 0;
     return { batchId, counts: { spaceGroups: file.spaceGroups.length, spaces: file.spaces.length, tabs: file.tabs.length, tabGroups: file.tabGroups.length, snapshots } };

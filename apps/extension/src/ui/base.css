@@ -218,7 +218,7 @@ button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
 .hr.add .df{color:var(--status-open)}.hr.rem .df{color:var(--status-danger)}.hr.rem b{color:var(--text-muted)}
 .dr-f{display:flex;align-items:center;gap:10px;padding:14px 18px;border-top:1px solid var(--border)}
 .dr-f .sp{flex:1}
-.modal{position:absolute;z-index:30;left:50%;top:50%;transform:translate(-50%,-50%);width:920px;height:640px;display:grid;grid-template-columns:220px 1fr;background:var(--surface-raised);border:1px solid var(--border);border-radius:12px;box-shadow:var(--mode-shadow);overflow:hidden}
+.modal{position:absolute;z-index:30;left:50%;top:50%;transform:translate(-50%,-50%);width:920px;height:640px;max-width:calc(100vw - 32px);max-height:calc(100vh - 32px);display:grid;grid-template-columns:220px 1fr;background:var(--surface-raised);border:1px solid var(--border);border-radius:12px;box-shadow:var(--mode-shadow);overflow:hidden}
 .mnav{background:color-mix(in oklab,var(--text) 4%,var(--surface-raised));border-right:1px solid var(--border);padding:16px 8px}
 .mnav h2{font-size:16px;font-weight:600;padding:2px 10px 14px}
 .mnav a{display:flex;align-items:center;gap:10px;height:34px;padding:0 10px;border-radius:6px;color:var(--text-muted)}
@@ -289,7 +289,6 @@ button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
   .work{padding:14px 10px}
   .tabs-h{padding:0 2px 0 6px}
   .tr{height:46px;gap:10px;padding:0 10px}
-  .tr .cb{display:none}
   .tr .grip{display:none!important}
   .row{height:38px}
   .pal{left:8px;right:8px;top:8px;width:auto;transform:none}

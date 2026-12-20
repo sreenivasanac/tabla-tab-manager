@@ -39,8 +39,8 @@ export function planWorkonaImport(rawJson: string, options: ImportOptions, now: 
       const url = (l.url ?? '').trim();
       if (WORKONA_APP_URL.test(url)) { summary.droppedWorkonaUrls += 1; continue; }
       if (!isRestorableUrl(url)) { summary.rejectedUrls += 1; continue; } // javascript:, data:, chrome://quit and friends
-      if (url.startsWith('file:')) summary.warnings.file += 1;
-      if (url.startsWith('chrome:')) summary.warnings.chrome += 1;
+      if (/^file:/i.test(url)) summary.warnings.file += 1;
+      if (/^chrome:/i.test(url)) summary.warnings.chrome += 1;
       kept.push({ title: l.title, url, resource: fromResource.has(l) });
     }
     if (archived && kept.length === 0 && !options.includeEmptyArchived) { summary.skippedEmptyArchived += 1; return; }

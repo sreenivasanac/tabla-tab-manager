@@ -140,21 +140,22 @@ export class SearchIndex {
     return true;
   }
 
-  search(query: string, filters: SearchFilters, now: number, limit = 30): SearchHit[] {
+  /** `spaceId` limits the search to one Space before the limit is applied, so other Spaces cannot crowd it out. */
+  search(query: string, filters: SearchFilters, now: number, limit = 30, spaceId?: string): SearchHit[] {
     this.ensureBuilt();
     const q = query.trim();
-    if (!q) return this.mru(filters, now, limit);
+    if (!q) return this.mru(filters, now, limit, spaceId);
     const results = this.mini.search(q, {
-      filter: (r) => this.allows(r as unknown as SearchDoc, filters),
+      filter: (r) => this.allows(r as unknown as SearchDoc, filters) && (!spaceId || (r as unknown as SearchDoc).spaceId === spaceId),
       boostDocument: (_id, _term, stored) => frecencyBoost(this.frecency.get((stored as unknown as SearchDoc).looseKey), now) * ((stored as unknown as SearchDoc).kind === 'snapshot' ? 0.6 : 1),
     });
     return results.slice(0, limit).map((r) => ({ ...(r as unknown as SearchDoc), score: r.score }));
   }
 
   /** Empty query: the pages and Spaces opened most recently and most often. */
-  private mru(filters: SearchFilters, now: number, limit: number): SearchHit[] {
+  private mru(filters: SearchFilters, now: number, limit: number, spaceId?: string): SearchHit[] {
     const hits: SearchHit[] = [];
-    for (const r of this.mini.search(MiniSearch.wildcard, { filter: (x) => (x as unknown as SearchDoc).kind !== 'snapshot' && this.allows(x as unknown as SearchDoc, filters) })) {
+    for (const r of this.mini.search(MiniSearch.wildcard, { filter: (x) => (x as unknown as SearchDoc).kind !== 'snapshot' && this.allows(x as unknown as SearchDoc, filters) && (!spaceId || (x as unknown as SearchDoc).spaceId === spaceId) })) {
       const d = r as unknown as SearchDoc;
       const f = this.frecency.get(d.looseKey);
       const score = (d.kind === 'space' ? d.at : Math.max(d.at, f?.lastOpenedAt ?? 0)) / 1e12 + (frecencyBoost(f, now) - 1);

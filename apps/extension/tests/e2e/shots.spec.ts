@@ -78,10 +78,13 @@ test('screenshots at 1440x900 (Home Tab) and 390x844 (Side Panel page), Dark and
     await expect(home.locator('html')).toHaveAttribute('data-mode', mode);
     for (const [name, open] of states) {
       await open();
-      await home.waitForTimeout(120);
-      await home.screenshot({ path: `${STATES}/${name}-${mode}-1440.png` });
+      // The overlay this state opens is on screen before its picture is taken, and gone before the next.
+      const overlay = home.locator('.pal, .modal, .drawer, .menu');
+      await expect(overlay.first()).toBeVisible();
+      await home.screenshot({ path: `${STATES}/${name}-${mode}-1440.png`, animations: 'disabled' });
       await home.keyboard.press('Escape');
       await home.keyboard.press('Escape');
+      await expect(overlay).toHaveCount(0);
     }
   }
   await tabla.rpc({ type: 'UPDATE_SETTINGS', patch: { appearance: 'dark' } });

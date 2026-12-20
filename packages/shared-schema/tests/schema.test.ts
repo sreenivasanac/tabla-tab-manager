@@ -161,6 +161,12 @@ describe('fixtures', () => {
     expect(ThemeSchemaV1.parse(fixture('golden-theme.json'))).toEqual(fixture('golden-theme.json'));
   });
 
+  it('a variant Space palette keeps colours a newer build added', () => {
+    const theme = structuredClone(BUILT_IN_THEMES[0]!) as any;
+    theme.variants.dark.spaceColors = { ...themeSpaceColors(BUILT_IN_THEMES[0]!, 'dark'), futureColor: '#123456' };
+    expect((ThemeSchemaV1.parse(theme) as any).variants.dark.spaceColors.futureColor).toBe('#123456');
+  });
+
   it('the default theme matches the committed golden theme', () => {
     expect(BUILT_IN_THEMES[0]).toEqual(fixture('golden-theme.json'));
   });
@@ -441,6 +447,11 @@ describe('review round 3 and the approved design-review changes', () => {
     const withTitle = structuredClone(envelope); withTitle.payload.items[0].title = `Shared: ${share}`;
     expect(KoshaCaptureEnvelopeV1.safeParse(withUrl).success).toBe(false);
     expect(KoshaCaptureEnvelopeV1.safeParse(withTitle).success).toBe(false);
+    // Every other free-text field is guarded too, each on its own.
+    const withSpaceTitle = structuredClone(envelope); withSpaceTitle.payload.spaceTitle = `Shared: ${share}`;
+    const withKey = structuredClone(envelope); withKey.payload.items[0].strictUrlKey = share;
+    const withDescription = structuredClone(envelope); withDescription.payload.items[0].description = `See ${share}`;
+    for (const bad of [withSpaceTitle, withKey, withDescription]) expect(KoshaCaptureEnvelopeV1.safeParse(bad).success).toBe(false);
     expect(KoshaCaptureEnvelopeV1.safeParse(envelope).success).toBe(true);
   });
 

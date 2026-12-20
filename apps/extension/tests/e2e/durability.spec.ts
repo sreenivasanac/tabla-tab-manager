@@ -70,9 +70,13 @@ test('B1: after a real browser restart with session restore, windows re-bind to 
   await tabla.relaunch(['--restore-last-session']);
   const page = await tabla.home();
   const read = () => page.evaluate(async () => (await chrome.runtime.sendMessage({ type: 'GET_STATE' })).data);
-  const windows = await page.evaluate(async () => (await chrome.windows.getAll({ populate: true })).map((w) => ({ id: w.id!, urls: w.tabs!.map((x) => x.pendingUrl || x.url || '') })));
-  const restored = windows.filter((w) => w.urls.some((x) => /\/(a|c)\//.test(x)));
-  test.skip(restored.length < 2, `This Chromium build restored ${restored.length} of 2 windows; session restore is not available in this run.`);
+  const windows = () => page.evaluate(async () => (await chrome.windows.getAll({ populate: true })).map((w) => ({ id: w.id!, urls: w.tabs!.map((x) => x.pendingUrl || x.url || '') })));
+  // Whether this build restores sessions at all is told by any page of the last session coming
+  // back (A, B, C or the Vault), not by what Tabla's recovery then keeps: once a session did come
+  // back, a missing A or C window is a failure, not a reason to skip.
+  const fromLastSession = (await windows()).filter((w) => w.urls.some((x) => /\/(a|b|c)\/|\/vault\.html/.test(x)));
+  test.skip(fromLastSession.length === 0, 'This Chromium build did not restore the last session; session restore is not available in this run.');
+  await expect.poll(async () => (await windows()).filter((w) => w.urls.some((x) => /\/(a|c)\//.test(x))).length, { timeout: 15_000 }).toBe(2);
   await expect.poll(async () => (await read()).runtime.restoring, { timeout: 30_000 }).toBe(false);
   const s = await read();
   const bound = Object.values(s.runtime.bindings as Record<string, { spaceId: string }>).map((x) => x.spaceId).sort();

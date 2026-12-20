@@ -91,6 +91,13 @@ export class Engine extends EngineCore {
 
   /** The minimized window that keeps switched-away tabs alive. Recreated on demand if it was closed. */
   private async ensureVault(): Promise<number> {
+    // Switches in two windows run at once: they share one creation instead of opening two Vaults.
+    this.vaultOpening ??= this.openVault().finally(() => { this.vaultOpening = undefined; });
+    return this.vaultOpening;
+  }
+  private vaultOpening: Promise<number> | undefined;
+
+  private async openVault(): Promise<number> {
     if (this.vaultWindowId !== null && (await soft(() => this.c.windows.get(this.vaultWindowId!)))) return this.vaultWindowId;
     this.vaultTabs.clear();
     this.vaultLru = [];
@@ -494,7 +501,8 @@ export class Engine extends EngineCore {
       if (cur) {
         // Window-scoped pins stay where they are. They still belong to the Space they were saved in,
         // so they are registered as that Space's tabs and are not copied into the target Space.
-        for (const t of before) if (keepPins && t.pinned && cur.tabMap[t.id!] !== undefined) this.parked.set(t.id!, { spaceId: cur.spaceId, tabId: cur.tabMap[t.id!]!, pin: true });
+        // A pin the target Space took over (same page, see createTabs) is the target's now, not a parked one.
+        for (const t of before) if (keepPins && t.pinned && cur.tabMap[t.id!] !== undefined && tabMap[t.id!] === undefined) this.parked.set(t.id!, { spaceId: cur.spaceId, tabId: cur.tabMap[t.id!]!, pin: true });
         await this.ensureAnchor(windowId, outgoing.map((t) => t.id!));
         if (vaultMode) await this.sendToVault(cur, outgoing, movedOut);
         else await this.closeOut(cur, outgoing);
@@ -964,7 +972,8 @@ export class Engine extends EngineCore {
         const { result: n, batchId } = await this.lib.commit(async (w) => {
           // Checked again here, under the commit lock: nothing can land between this check and the write.
           this.guard(req.expectedLibraryHlc);
-          const bound = new Set([...this.bindings.values()].map((b) => b.spaceId));
+          // A Space with live tabs anywhere (a window, the Vault, a parked group) is not a closed window.
+          const bound = new Set([...this.bindings.values(), ...this.vaultTabs.values(), ...this.parked.values()].map((b) => b.spaceId));
           let count = 0;
           // Only the entries that were on screen, and only while each is still a closed unnamed window.
           for (const s of await this.lib.all('spaces')) if (wanted.has(s.id) && s.isTemporary && s.state === 0 && !bound.has(s.id)) { w.patch('spaces', s, { state: 2 }); count += 1; }
@@ -1167,7 +1176,11 @@ export class Engine extends EngineCore {
       case 'UNDO_BATCH': {
         // What is on screen is saved first, so the undo compares against the present, not a stale copy.
         for (const b of this.bindings.values()) await this.saveWindow(b.windowId, 'undo', true);
-        const r = await this.lib.undo(req.batchId);
+        // An operation that finishes in its window after its record is listed (adoption saves its
+        // tabs in a second step) holds that window's lock until it is done: undo waits for it, so it
+        // reverts the whole operation and never a half-written record.
+        const ctx = (await this.lib.db.get('undoJournal', req.batchId))?.windowContext;
+        const r = ctx === undefined ? await this.lib.undo(req.batchId) : await this.withWindow(ctx, () => this.lib.undo(req.batchId));
         if (!r) throw new RpcError('NOT_FOUND', 'That action can no longer be undone.');
         // A window whose Space was un-created is simply left alone again: its tabs stay open.
         for (const b of [...this.bindings.values()]) { const s = await this.lib.get('spaces', b.spaceId); if (s?.state === 2) { this.bindings.delete(b.windowId); this.unmanaged.add(b.windowId); } }
