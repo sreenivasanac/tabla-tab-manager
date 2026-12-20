@@ -258,6 +258,9 @@ export function Settings({ initialTab, focusLog }: { initialTab?: string; focusL
     if (!el) return;
     const show = () => el.querySelector('a.on')?.scrollIntoView({ inline: 'nearest', block: 'nearest' });
     show();
+    // A section opened from a link inside another one (not by its own tab): the control that was
+    // pressed is gone with its section, so the focus goes to the tab of the section now shown.
+    if (document.activeElement === document.body) el.querySelector<HTMLElement>('a.on')?.focus();
     const watch = new ResizeObserver(show);
     watch.observe(el);
     return () => watch.disconnect();

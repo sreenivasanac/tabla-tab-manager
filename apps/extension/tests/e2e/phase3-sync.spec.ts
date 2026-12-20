@@ -109,6 +109,12 @@ test('Settings → Sync & Sharing: connect a server, sync to a second browser, t
     await expect.poll(async () => { const st = (await send({ type: 'GET_STATE' })).data; return st.spaces.filter((s: any) => s.title === 'Q1 launch research').length + '/' + st.tabs.filter((x: any) => x.spaceId === spaceId && x.state === 0).length; }, { timeout: 15_000 }).toBe('1/3');
   } finally { await b.close(); rmSync(profileB, { recursive: true, force: true }); }
 
+  // By keyboard: the link to the Mac folder's own settings lands on that section's tab, not on the page.
+  await dialog.getByRole('button', { name: 'Open in AI & Integrations' }).focus();
+  await home.keyboard.press('Enter');
+  await expect(home.getByRole('tab', { name: 'AI & Integrations' })).toBeFocused();
+  await home.getByRole('tab', { name: 'Sync & Sharing' }).click();
+
   // Connected state in both themes and both widths; the sidebar says so quietly.
   await still(home);
   await home.screenshot({ path: `${SHOTS}/sync-settings-connected-dark-1440.png` });
@@ -127,7 +133,10 @@ test('Settings → Sync & Sharing: connect a server, sync to a second browser, t
 
   // End-to-end encryption: a passphrase, its recovery key shown once, then everything on the server is ciphertext.
   const e2e = dialog.locator('section[aria-labelledby="sec-e2e"]');
-  await e2e.getByRole('switch', { name: 'Encrypt before syncing' }).click();
+  // By keyboard throughout: each step leaves the focus on a control of this section.
+  await e2e.getByRole('switch', { name: 'Encrypt before syncing' }).focus();
+  await home.keyboard.press('Space');
+  await expect(e2e.getByLabel('Passphrase', { exact: true })).toBeFocused();
   await e2e.getByLabel('Passphrase', { exact: true }).fill('correct horse battery staple');
   await e2e.getByLabel('Repeat passphrase').fill('correct horse battery stapl');
   await expect(e2e.getByText('The two passphrases are not the same.')).toBeVisible();
@@ -136,8 +145,10 @@ test('Settings → Sync & Sharing: connect a server, sync to a second browser, t
   await expect(e2e.locator('.rkey')).toContainText(/^TBLA(-[A-Z2-7]{4}){13}$/, { timeout: 15_000 });
   await still(home);
   await home.screenshot({ path: `${SHOTS}/sync-settings-e2esetup-dark-1440.png` });
-  await e2e.getByRole('button', { name: 'Turn on encryption' }).click();
+  await e2e.getByRole('button', { name: 'Turn on encryption' }).focus();
+  await home.keyboard.press('Enter');
   await expect(e2e.locator('.statpill')).toHaveText('On', { timeout: 20_000 });
+  expect(await e2e.evaluate((section) => section.contains(document.activeElement))).toBe(true);
   await expect.poll(async () => { const items = (await (await api('/api/v1/sync/pull?cursor=0&limit=1000')).json()).items as any[]; return items.length > 0 && items.every((i) => i.encrypted); }, { timeout: 20_000 }).toBe(true);
   const stored = sql('select payload_json from sync_entities');
   for (const secret of ['Q1 launch research', 'Launch plan', 'Pricing']) expect(stored).not.toContain(secret);
@@ -269,8 +280,11 @@ test('Share space…: create a link from the Space menu, open it, import it with
   await expect(shares.locator('li.shr')).toContainText('Q1 launch research');
   await still(home);
   await home.screenshot({ path: `${SHOTS}/sync-settings-shares-dark-1440.png` });
-  await shares.getByRole('button', { name: /Revoke the link to Q1 launch research/ }).click();
+  await shares.getByRole('button', { name: /Revoke the link to Q1 launch research/ }).focus();
+  await home.keyboard.press('Enter');
   await expect(shares).toContainText('No active share links yet');
+  // The row and its button are gone: the focus stays in the Share links section.
+  expect(await shares.evaluate((section) => section.contains(document.activeElement))).toBe(true);
   await page.reload();
   await expect(page.locator('h1')).toHaveText('This link no longer works');
   await page.screenshot({ path: `${SHOTS}/share-page-revoked-dark-1440.png` });

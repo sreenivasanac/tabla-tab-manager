@@ -242,9 +242,25 @@ function SharesBody({ shares, now, on }: { shares: ShareRow[] | null; now?: numb
 }
 
 function Section({ id, icon, title, status, children }: { id: string; icon: Parameters<typeof Icon>[0]['name']; title: string; status: [string, Tone]; children: ReactNode }) {
+  // A section's controls come and go with its state (a form opens, a row is revoked, a button is
+  // replaced). When the control that had the keyboard focus is one that went, the focus would fall
+  // to the page; it is put on the section's first usable control instead, or on its heading.
+  const ref = useRef<HTMLElement>(null);
+  const inside = useRef(false);
+  useEffect(() => {
+    if (!inside.current || document.activeElement !== document.body) return;
+    const el = ref.current;
+    (el?.querySelector<HTMLElement>('input:not([disabled]),button:not([disabled])') ?? el?.querySelector<HTMLElement>('h4'))?.focus();
+  });
   return (
-    <section className="isec" aria-labelledby={id}>
-      <div className="isec-h"><h4 id={id}><Icon name={icon} />{title}</h4><StatusPill tone={status[1]}>{status[0]}</StatusPill></div>
+    <section
+      className="isec" aria-labelledby={id} ref={ref}
+      onFocusCapture={() => { inside.current = true; }}
+      // Left for real (to somewhere else, or by clicking away) only when the control it left is
+      // still there and usable; a control that vanished did not leave by the person's doing.
+      onBlurCapture={(e) => { const from = e.target as HTMLButtonElement; if (from.isConnected && !from.disabled && !ref.current?.contains(e.relatedTarget as Node | null)) inside.current = false; }}
+    >
+      <div className="isec-h"><h4 id={id} tabIndex={-1}><Icon name={icon} />{title}</h4><StatusPill tone={status[1]}>{status[0]}</StatusPill></div>
       {children}
     </section>
   );
