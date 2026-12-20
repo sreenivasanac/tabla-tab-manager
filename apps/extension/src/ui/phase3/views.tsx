@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { E2E_PASSPHRASE_MIN, SHARE_PASSCODE_MIN, type DriveSyncState, type DriveSyncView, type ServerSyncView, type SyncBackendState } from '@tabla/shared-schema';
 import { Icon, Modal, Seg, Toggle, plural, relativeTime } from '../kit';
 import { StatusPill } from '../phase2/views';
@@ -54,6 +54,13 @@ const SERVER_STATUS: Record<ServerState, [string, Tone]> = {
 const DRIVE_STATUS: Record<DriveState, [string, Tone]> = { unset: ['Not set up', 'off'], connecting: ['Waiting for Google…', 'busy'], connected: ['Connected', 'ok'], syncing: ['Syncing…', 'busy'], signInAgain: ['Sign in again', 'err'], offline: ['Offline', 'warn'], locked: ['Locked', 'warn'], permissionRemoved: ['Permission removed', 'err'] };
 const E2E_STATUS: Record<E2eState, [string, Tone]> = { off: ['Off', 'off'], setup: ['Not on yet', 'off'], on: ['On', 'ok'], migrating: ['Encrypting…', 'busy'], locked: ['Locked', 'warn'] };
 
+/**
+ * For a button whose work is under way (or cannot run right now for a reason shown beside it). It
+ * is marked aria-disabled and ignores presses, but is not `disabled`: a disabled button drops the
+ * keyboard focus to the page, and the person would have to find their place again.
+ */
+const held = (on: boolean, run?: () => void) => ({ 'aria-disabled': on || undefined, onClick: () => { if (!on) run?.(); } });
+
 const ErrText = ({ children }: { children: ReactNode }) => <p className="err-text" role="alert" style={{ display: 'flex', gap: 6 }}><Icon name="alert" sm />{children}</p>;
 const WarnText = ({ children }: { children: ReactNode }) => <p className="warn-text" role="status"><Icon name="info" sm />{children}</p>;
 /** "Last synced 2 min ago", "Last synced yesterday", "Last synced Dec 18". */
@@ -99,9 +106,9 @@ function ServerBody({ s, now, on }: { s: ServerSyncView; now?: number; on?: Part
         </div>
       )}
       <div className="btnrow">
-        <button className="btn primary" disabled={busy || (!s.tokenSaved && !token.trim())} onClick={() => on?.saveServer?.(url, token)}>{s.state === 'testing' ? <><span className="spin" />Testing connection…</> : 'Save and test'}</button>
-        {s.tokenSaved && <button className="btn" disabled={busy || s.state === 'locked'} onClick={() => on?.syncNow?.('server')}>{s.state === 'syncing' ? <><span className="spin" />Syncing…</> : <><Icon name="refresh" sm />Sync now</>}</button>}
-        {s.tokenSaved && <button className="btn ghost" disabled={busy} onClick={() => on?.disconnectServer?.()}>Disconnect</button>}
+        <button className="btn primary" disabled={!busy && !s.tokenSaved && !token.trim()} {...held(busy, () => on?.saveServer?.(url, token))}>{s.state === 'testing' ? <><span className="spin" />Testing connection…</> : 'Save and test'}</button>
+        {s.tokenSaved && <button className="btn" disabled={!busy && s.state === 'locked'} {...held(busy, () => on?.syncNow?.('server'))}>{s.state === 'syncing' ? <><span className="spin" />Syncing…</> : <><Icon name="refresh" sm />Sync now</>}</button>}
+        {s.tokenSaved && <button className="btn ghost" {...held(busy, () => on?.disconnectServer?.())}>Disconnect</button>}
         {s.lastSyncedAt && <span className="hint num">{synced(s.lastSyncedAt, now)}</span>}
       </div>
     </>
@@ -131,8 +138,8 @@ function DriveBody({ d, now, on }: { d: DriveSyncView; now?: number; on?: Partia
       {d.state === 'offline' && <WarnText>Could not reach Google Drive. Changes stay on this device and sync when it is back.</WarnText>}
       <div className="btnrow">
         {d.state === 'connected' || d.state === 'syncing' || d.state === 'offline' || d.state === 'locked'
-          ? <><button className="btn" disabled={d.state === 'syncing' || d.state === 'locked'} onClick={() => on?.syncNow?.('gdrive')}>{d.state === 'syncing' ? <><span className="spin" />Syncing…</> : <><Icon name="refresh" sm />Sync now</>}</button><button className="btn ghost" onClick={() => on?.disconnectDrive?.()}>Disconnect</button></>
-          : <><button className="btn primary" disabled={!clientId.trim() || d.state === 'connecting'} onClick={() => on?.connectDrive?.(clientId)}>{d.state === 'connecting' ? <><span className="spin" />Waiting for Google…</> : d.state === 'signInAgain' ? 'Sign in again' : 'Connect Google Drive'}</button>{(d.state === 'signInAgain' || d.state === 'permissionRemoved') && <button className="btn ghost" onClick={() => on?.disconnectDrive?.()}>Disconnect</button>}</>}
+          ? <><button className="btn" disabled={d.state === 'locked'} {...held(d.state === 'syncing', () => on?.syncNow?.('gdrive'))}>{d.state === 'syncing' ? <><span className="spin" />Syncing…</> : <><Icon name="refresh" sm />Sync now</>}</button><button className="btn ghost" onClick={() => on?.disconnectDrive?.()}>Disconnect</button></>
+          : <><button className="btn primary" disabled={!clientId.trim() && d.state !== 'connecting'} {...held(d.state === 'connecting', () => on?.connectDrive?.(clientId))}>{d.state === 'connecting' ? <><span className="spin" />Waiting for Google…</> : d.state === 'signInAgain' ? 'Sign in again' : 'Connect Google Drive'}</button>{(d.state === 'signInAgain' || d.state === 'permissionRemoved') && <button className="btn ghost" onClick={() => on?.disconnectDrive?.()}>Disconnect</button>}</>}
         {d.lastSyncedAt && <span className="hint num">{synced(d.lastSyncedAt, now)}</span>}
       </div>
       <span className="hint">Stored in Drive's hidden app folder: only Tabla can read it, and it does not count as a file you can see.</span>
@@ -174,7 +181,7 @@ function E2eBody({ e, on }: { e: E2eView; on?: Partial<SyncHandlers> }) {
       <form style={{ display: 'contents' }} onSubmit={(ev) => { ev.preventDefault(); if (unlock.length > 0 && !e.busy) on?.unlock?.(unlock); }}>
         <div className="fld"><label htmlFor="e2eun">Passphrase or recovery key</label><div className="inp"><input id="e2eun" type="password" autoComplete="off" value={unlock} onChange={(ev) => setUnlock(ev.target.value)} /></div></div>
         {e.error && <ErrText>{e.error}</ErrText>}
-        <div className="btnrow"><button type="submit" className="btn primary" disabled={unlock.length === 0 || e.busy}>{e.busy ? <><span className="spin" />Unlocking…</> : 'Unlock sync'}</button></div>
+        <div className="btnrow"><button type="submit" className="btn primary" disabled={unlock.length === 0 && !e.busy} aria-disabled={e.busy || undefined}>{e.busy ? <><span className="spin" />Unlocking…</> : 'Unlock sync'}</button></div>
       </form>
     </div>
   );
@@ -194,7 +201,7 @@ function E2eBody({ e, on }: { e: E2eView; on?: Partial<SyncHandlers> }) {
         </div>
       )}
       {e.error && <ErrText>{e.error}</ErrText>}
-      <div className="btnrow"><button className="btn primary" disabled={!e.recoveryKey || !ready || e.busy} onClick={() => on?.confirmE2e?.()}>{e.busy ? <><span className="spin" />Turning on…</> : 'Turn on encryption'}</button><button className="btn ghost" onClick={() => on?.cancelE2e?.()}>Cancel</button></div>
+      <div className="btnrow"><button className="btn primary" disabled={(!e.recoveryKey || !ready) && !e.busy} {...held(!!e.busy, () => on?.confirmE2e?.())}>{e.busy ? <><span className="spin" />Turning on…</> : 'Turn on encryption'}</button><button className="btn ghost" onClick={() => on?.cancelE2e?.()}>Cancel</button></div>
     </>
   );
   return (
@@ -285,6 +292,9 @@ export interface ShareModalProps {
 /** Share space…: one Space, an expiry, an optional passcode, then a link whose key never leaves the fragment. */
 export function ShareModalView({ space, status, expiryDays, passcode, passcodeText = '', link, copied, expiresAt, error, floating = true, onClose, onExpiry, onPasscode, onPasscodeText, onCreate, onCopy, onManage, onSetUp }: ShareModalProps) {
   const created = status === 'created';
+  // The Create button is gone once the link exists: the focus it had goes to Copy link.
+  const copyButton = useRef<HTMLButtonElement>(null);
+  useEffect(() => { if (created) copyButton.current?.focus(); }, [created]);
   const passcodeShort = passcode && passcodeText.length < SHARE_PASSCODE_MIN;
   return (
     <Modal label={`Share ${space.title}`} className={`smodal ${floating ? '' : 'inline'}`} scrim={floating} onClose={() => onClose?.()}>
@@ -301,7 +311,7 @@ export function ShareModalView({ space, status, expiryDays, passcode, passcodeTe
               <span className="hint num">Anyone with this link can see these tabs{expiresAt ? ` until ${fmtDate(expiresAt)}` : ''}{passcode ? ' after entering the passcode' : ''}.</span>
             </div>
             <div className="btnrow">
-              <button className="btn primary" data-autofocus onClick={onCopy}>{copied ? <><Icon name="check" sm />Link copied</> : <><Icon name="copy" sm />Copy link</>}</button>
+              <button className="btn primary" data-autofocus ref={copyButton} onClick={onCopy}>{copied ? <><Icon name="check" sm />Link copied</> : <><Icon name="copy" sm />Copy link</>}</button>
               <button className="btn ghost" onClick={onManage}>Manage share links</button>
             </div>
           </>
@@ -322,7 +332,7 @@ export function ShareModalView({ space, status, expiryDays, passcode, passcodeTe
               ? <div className="qnote"><Icon name="info" sm /><div className="tx"><b>Sharing needs a Tabla server</b><span>Links are stored, encrypted, on your sync server.</span></div><button className="btn sm" onClick={onSetUp}>Set up sync</button></div>
               : null}
             <div className="btnrow">
-              <button className="btn primary" data-autofocus disabled={status === 'noServer' || status === 'creating' || status === 'tooLarge' || passcodeShort} onClick={onCreate}>{status === 'creating' ? <><span className="spin" />Creating link…</> : 'Create share link'}</button>
+              <button className="btn primary" data-autofocus disabled={status === 'noServer' || (passcodeShort && status !== 'creating')} {...held(status === 'creating' || status === 'tooLarge', onCreate)}>{status === 'creating' ? <><span className="spin" />Creating link…</> : 'Create share link'}</button>
             </div>
           </>
         )}

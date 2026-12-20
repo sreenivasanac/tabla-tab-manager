@@ -98,6 +98,7 @@
   var imported = null;      // { tabCount, skipped } as Tabla reported them
   var showAll = false;
   var cooldownTimer = null;
+  var focusOwed = false;    // the focus was in the page and the last view had nowhere to put it
 
   function setView(next) { view = next; render(); }
 
@@ -108,7 +109,7 @@
       el('div', { class: 'topbar' }),
       el('header', { class: 'top' }, [
         el('a', { class: 'brand', href: '/' }, [el('span', { class: 'logo', text: 'T' }), 'Tabla']),
-        el('button', { class: 'ib', type: 'button', 'aria-label': 'Switch to ' + (dark ? 'light' : 'dark') + ' mode', onclick: function () {
+        el('button', { class: 'ib', type: 'button', 'data-focus': 'theme', 'aria-label': 'Switch to ' + (dark ? 'light' : 'dark') + ' mode', onclick: function () {
           var next = dark ? 'light' : 'dark';
           root.dataset.mode = next;
           try { localStorage.setItem(MODE_KEY, next); } catch (e) { /* private window: the choice lasts for this page */ }
@@ -122,7 +123,7 @@
   function gate(iconName, title, body, extra, warn) {
     return el('main', { class: 'wrap' }, [el('div', { class: 'gate' }, [
       el('span', { class: 'ic' + (warn ? ' warn' : '') }, [icon(iconName)]),
-      el('h1', { text: title }),
+      el('h1', { tabindex: '-1', text: title }),
       el('p', { text: body })
     ].concat(extra || []))]);
   }
@@ -183,13 +184,13 @@
     }
     var failed = importState === 'failed' ? el('p', { class: 'err', role: 'alert' }, [icon('alert'), importNote || 'Tabla could not import this space. Download the file and import it in Settings instead.']) : null;
     if (!extension) return el('div', { class: 'actions' }, [
-      el('button', { class: 'btn primary', type: 'button', onclick: download }, [icon('download'), 'Download .tabla-share.json']),
+      el('button', { class: 'btn primary', type: 'button', 'data-focus': 'download', onclick: download }, [icon('download'), 'Download .tabla-share.json']),
       el('span', { class: 'hint', text: 'Tabla is not installed in this browser. Import the file in Tabla: Settings → Backups and import → Import shared Space…' })
     ]);
     return el('div', { class: 'actions' }, [
       // Tabla's script on this page takes an import only after a real click on this button.
-      el('button', { class: 'btn primary', type: 'button', 'data-tabla-import': true, onclick: importIntoTabla }, [icon('download'), 'Import into Tabla']),
-      el('button', { class: 'btn ghost', type: 'button', onclick: download, text: 'Download .tabla-share.json' }),
+      el('button', { class: 'btn primary', type: 'button', 'data-tabla-import': true, 'data-focus': 'import', onclick: importIntoTabla }, [icon('download'), 'Import into Tabla']),
+      el('button', { class: 'btn ghost', type: 'button', 'data-focus': 'download', onclick: download, text: 'Download .tabla-share.json' }),
       failed
     ]);
   }
@@ -207,7 +208,7 @@
     if (tabs.length === 0) rows.push(el('li', { class: 'more', text: 'This space has no tabs.' }));
     return el('main', { class: 'wrap' }, [
       el('section', { class: 'head' }, [
-        el('div', { class: 'tl' }, [el('h1', { title: bundle.title, text: bundle.title || 'Shared space' })]),
+        el('div', { class: 'tl' }, [el('h1', { title: bundle.title, tabindex: '-1', text: bundle.title || 'Shared space' })]),
         el('p', { class: 'meta num', text: tabs.length.toLocaleString('en') + (tabs.length === 1 ? ' tab · ' : ' tabs · ') + expiry }),
         actions(bundle.title || 'Shared space', tabs.length)
       ]),
@@ -236,7 +237,19 @@
     var color = view.name === 'unlocked' && share.bundle.spaces[0] && SPACE_COLORS.indexOf(share.bundle.spaces[0].color) >= 0 ? share.bundle.spaces[0].color : null;
     document.body.className = color ? 'c-' + color : '';
     document.title = view.name === 'unlocked' && share.bundle.title ? share.bundle.title + ' · Tabla' : 'Shared space · Tabla';
+    // Redrawing replaces every node, and with it whatever had the keyboard focus. The focus is put
+    // back on the same control (matched by data-focus), or on the heading when that control is
+    // gone, so a keyboard user is never thrown back to the top of the page.
+    var active = document.activeElement;
+    var had = focusOwed || (!!active && app.contains(active));
+    var keep = active && active.getAttribute ? active.getAttribute('data-focus') : null;
     app.replaceChildren.apply(app, frameTop().concat([(VIEWS[view.name] || loadingView)()]));
+    if (had) {
+      var next = keep ? app.querySelector('[data-focus="' + keep + '"]:not([disabled])') : null;
+      next = next || app.querySelector('h1');
+      focusOwed = !next; // a view with nothing to focus (loading): the next one takes it
+      if (next) next.focus();
+    }
     if (cooldownTimer) { clearInterval(cooldownTimer); cooldownTimer = null; }
     if (view.until !== undefined && view.until > Date.now()) {
       cooldownTimer = setInterval(function () {

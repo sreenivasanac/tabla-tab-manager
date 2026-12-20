@@ -87,8 +87,11 @@ test('Settings → Sync & Sharing: connect a server, sync to a second browser, t
   await expect(dialog.getByText(/rejected the token/)).toBeVisible();
 
   await dialog.getByLabel('Access token').fill(TOKEN);
-  await dialog.getByRole('button', { name: 'Save and test' }).click();
+  // By keyboard: the button keeps the focus while it works and after the server answered.
+  await dialog.getByRole('button', { name: 'Save and test' }).focus();
+  await home.keyboard.press('Enter');
   await expect(dialog.locator('section[aria-labelledby="sec-server"] .statpill')).toHaveText('Connected', { timeout: 15_000 });
+  await expect(dialog.getByRole('button', { name: 'Save and test' })).toBeFocused();
   await expect(dialog.getByLabel('Access token')).toHaveValue(''); // never shown again once saved
   expect(JSON.stringify(await t.rpc({ type: 'GET_STATE' }))).not.toContain(TOKEN);
 
@@ -163,7 +166,7 @@ test('Share space…: create a link from the Space menu, open it, import it with
   // and the dialog (a bottom sheet here) is not covered by the toast.
   await home.setViewportSize({ width: 390, height: 844 });
   const size = async (l: import('@playwright/test').Locator) => (await l.boundingBox())!;
-  expect((await size(dialog.getByRole('radio', { name: '30 days' }))).height).toBeGreaterThanOrEqual(40);
+  for (const choice of ['7 days', '30 days', '90 days', 'Never']) expect((await size(dialog.getByRole('radio', { name: choice }))).height, choice).toBeGreaterThanOrEqual(44);
   expect((await size(dialog.getByRole('button', { name: 'Close' }))).height).toBeGreaterThanOrEqual(44);
   expect((await size(dialog.getByRole('button', { name: 'Close' }))).width).toBeGreaterThanOrEqual(44);
   await t.rpc({ type: 'UPDATE_SPACE', spaceId, patch: { description: 'x' } });
@@ -182,7 +185,10 @@ test('Share space…: create a link from the Space menu, open it, import it with
 
   await menuButton.click();
   await home.getByRole('menuitem', { name: 'Share space…' }).click();
-  await dialog.getByRole('button', { name: 'Create share link' }).click();
+  await dialog.getByRole('button', { name: 'Create share link' }).focus();
+  await home.keyboard.press('Enter');
+  // The button that was pressed is gone once the link exists: focus moves to Copy link, not to the page.
+  await expect(dialog.getByRole('button', { name: 'Copy link' })).toBeFocused({ timeout: 15_000 });
   const link = (await dialog.locator('#slink').textContent({ timeout: 15_000 }))!;
   expect(link).toMatch(new RegExp(`^${base}/s/[A-Za-z0-9_-]{22}#k=[A-Za-z0-9_-]{43}$`));
   await home.screenshot({ path: `${SHOTS}/share-modal-created-dark-1440.png` });
@@ -225,6 +231,12 @@ test('Share space…: create a link from the Space menu, open it, import it with
   }
   expect(await transformed(page)).toEqual([]);
   await page.setViewportSize({ width: 1440, height: 900 });
+  // Keyboard: switching the theme redraws the page, and the focus stays on the theme button.
+  await page.locator('.top .ib').focus();
+  await page.keyboard.press('Enter');
+  await expect(page.locator('.top .ib')).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(page.locator('.top .ib')).toBeFocused();
 
   // One click imports it as a new Space with the same tabs.
   const before = (await t.rpc({ type: 'GET_STATE' })).spaces.length;
@@ -294,8 +306,10 @@ test('a passcode share, the missing-key and wrong-key pages, and the file fallba
     expect((await page.getByRole('button', { name: 'Unlock' }).boundingBox())!.height).toBe((await page.locator('.gate .inp').boundingBox())!.height);
     await page.screenshot({ path: `${SHOTS}/share-page-wrong-dark-1440.png` });
     await page.getByLabel('Passcode').fill('open sesame');
-    await page.getByRole('button', { name: 'Unlock' }).click();
+    await page.keyboard.press('Enter');
     await expect(page.locator('h1')).toHaveText('Q1 launch research');
+    // The form that had the focus is gone: focus moves to the Space's heading, not to the page.
+    await expect(page.locator('h1')).toBeFocused();
     // No extension here: the page offers the file instead.
     await expect(page.getByRole('button', { name: 'Import into Tabla' })).toHaveCount(0);
     await expect(page.locator('.actions .hint')).toContainText('Tabla is not installed in this browser');
