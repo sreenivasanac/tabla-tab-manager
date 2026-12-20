@@ -25,14 +25,14 @@ impl RateLimiter {
     pub fn check(&self, key: (String, String), now_ms: i64) -> Result<(), u64> {
         let mut windows = self.windows.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         if windows.len() >= self.max_keys && !windows.contains_key(&key) {
-            // Bounded memory: closed windows go first; if every one is still open, the table is
-            // full of live limits and the oldest half is dropped.
+            // Bounded memory: closed windows go. An open window is never dropped: it holds a count
+            // someone has used up, and dropping it would hand them fresh tries. When every window
+            // is still open the new key waits until the oldest one closes.
             windows.retain(|_, w| now_ms - w.opened_at < self.window_ms);
             if windows.len() >= self.max_keys {
-                let mut opened: Vec<i64> = windows.values().map(|w| w.opened_at).collect();
-                opened.sort_unstable();
-                let cutoff = opened[opened.len() / 2];
-                windows.retain(|_, w| w.opened_at > cutoff);
+                let oldest = windows.values().map(|w| w.opened_at).min().unwrap_or(now_ms);
+                let left_ms = (oldest + self.window_ms - now_ms).max(1);
+                return Err(((left_ms + 999) / 1000) as u64);
             }
         }
         let window = windows.entry(key).or_insert(Window { opened_at: now_ms, count: 0 });

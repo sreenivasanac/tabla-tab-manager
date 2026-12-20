@@ -75,7 +75,7 @@ export class SyncEngine {
    * still has it on. While any is listed, this device sends nothing, so it never publishes in
    * readable form what that device wrote. An item leaves the list when it arrives readable.
    */
-  private peerEncrypted = new Set<string>();
+  private peerEncrypted: Record<BackendKey, Set<string>> = { server: new Set(), gdrive: new Set() };
   /** The form this device's own Drive files are known to be wholly in (encrypted or not); undefined when not known. */
   private driveForm: boolean | undefined;
   private shares: StoredShare[] = [];
@@ -117,7 +117,8 @@ export class SyncEngine {
     this.migration = (await m<E2eMigration | null>('e2eMigration')) ?? null;
     this.shares = (await m<StoredShare[]>('shares')) ?? [];
     this.hostHistory = (await m<string[]>('shareHostHistory')) ?? [];
-    this.peerEncrypted = new Set((await m<string[]>('e2ePeerEncrypted')) ?? []);
+    const seen = (await m<Partial<Record<BackendKey, string[]>>>('e2ePeerEncrypted')) ?? {};
+    for (const key of BACKEND_KEYS) this.peerEncrypted[key] = new Set(Array.isArray(seen[key]) ? seen[key] : []);
     this.driveForm = await m<boolean>('syncDriveForm');
     // A lock with nothing to prove a key against (a worker died while it was being written) could
     // never be opened: it is dropped, and the next pull raises it again with its proof.
@@ -363,14 +364,15 @@ export class SyncEngine {
   private async decryptAll(items: SyncItem[], from: BackendKey): Promise<{ items: SyncItem[]; owedBack: Set<string> } | null> {
     const out: SyncItem[] = [];
     const owedBack = new Set<string>();
-    const peers = this.peerEncrypted.size;
+    // Kept per destination: what one destination holds says nothing about another.
+    const peers = this.peerEncrypted[from];
     let peersChanged = false;
     for (const item of items) {
       // Noted only for an item this device can read: one it cannot read locks sync instead (below).
       const note = () => {
         if (this.e2e.enabled || this.migration) return;
         const k = `${item.entityType}/${item.entityId}`;
-        if (item.encrypted ? !this.peerEncrypted.has(k) && !!this.peerEncrypted.add(k) : this.peerEncrypted.delete(k)) peersChanged = true;
+        if (item.encrypted ? !peers.has(k) && !!peers.add(k) : peers.delete(k)) peersChanged = true;
       };
       if (item.encrypted !== this.e2e.enabled && (this.e2e.enabled || this.migration)) owedBack.add(`${item.entityType}/${item.entityId}`);
       if (!item.encrypted) { note(); out.push(item); continue; }
@@ -384,12 +386,14 @@ export class SyncEngine {
         return null;
       }
     }
-    if (peersChanged || peers !== this.peerEncrypted.size) await this.e.lib.setMeta('e2ePeerEncrypted', [...this.peerEncrypted]);
+    if (peersChanged) await this.savePeers();
     return { items: out, owedBack };
   }
 
   /** True while this device, with encryption off, holds back its sends because another device still encrypts. */
-  private pausedByPeer(): boolean { return !this.e2e.enabled && !this.migration && this.peerEncrypted.size > 0; }
+  private pausedByPeer(): boolean { return !this.e2e.enabled && !this.migration && BACKEND_KEYS.some((k) => this.enabled(k) && this.peerEncrypted[k].size > 0); }
+  private peersAsStored(): Record<BackendKey, string[]> { return { server: [...this.peerEncrypted.server], gdrive: [...this.peerEncrypted.gdrive] }; }
+  private savePeers(): Promise<void> { return this.e.lib.setMeta('e2ePeerEncrypted', this.peersAsStored()); }
 
   private async lock(sample: EncryptedItem, from: BackendKey): Promise<void> {
     // The salt that unlocks is the one this item was encrypted with. One kept from an earlier setup
@@ -418,9 +422,10 @@ export class SyncEngine {
     await this.e.lib.clearPushed([key]);
     delete this.blocked[key];
     this.strikes.clear();
-    // What was seen encrypted came from destinations as they were: it is learned again from what is connected now.
-    this.peerEncrypted.clear();
-    await this.e.lib.setMetaMany({ syncBlocked: this.blocked, e2ePeerEncrypted: [] });
+    // What was seen encrypted at this destination goes with it. What another destination still
+    // holds encrypted stays known, and so does the pause it causes.
+    this.peerEncrypted[key].clear();
+    await this.e.lib.setMetaMany({ syncBlocked: this.blocked, e2ePeerEncrypted: this.peersAsStored() });
     // Only the destination that raised a lock takes it away with it. A lock raised by one that is
     // still connected stands, whatever else is connected or disconnected meanwhile.
     if (this.e2e.lockedBy === undefined || this.e2e.lockedBy === key) await this.clearLock();
@@ -596,9 +601,9 @@ export class SyncEngine {
     // here leaves either the old mode, or the new one with its migration to resume: never the new
     // mode with nothing to resume. The CryptoKey itself is stored: usable after a restart,
     // impossible to read back out.
-    await this.e.lib.setMetaMany({ ...(enabled ? { e2eKey: key } : {}), e2eConfig: next, e2eMigration: migration, e2ePeerEncrypted: [], syncDriveForm: undefined });
+    await this.e.lib.setMetaMany({ ...(enabled ? { e2eKey: key } : {}), e2eConfig: next, e2eMigration: migration, e2ePeerEncrypted: {}, syncDriveForm: undefined });
     [this.key, this.e2e, this.migration, this.driveForm] = [key, next, migration, undefined];
-    this.peerEncrypted.clear();
+    for (const k of BACKEND_KEYS) this.peerEncrypted[k].clear();
     this.sessionEpoch += 1;
     await this.runMigration();
   }
@@ -690,10 +695,10 @@ export class SyncEngine {
     // encryption on here.
     const migrate = !wasOn || rekeyed;
     const migration: E2eMigration | null = migrate ? { targetEncrypted: true, startedAt: this.e.now(), completedStores: [] } : this.migration;
-    await this.e.lib.setMetaMany({ e2eKey: key, e2eConfig: next, e2eSample: undefined, e2eMigration: migration, e2ePeerEncrypted: [], ...(migrate ? { syncDriveForm: undefined } : {}) });
+    await this.e.lib.setMetaMany({ e2eKey: key, e2eConfig: next, e2eSample: undefined, e2eMigration: migration, e2ePeerEncrypted: {}, ...(migrate ? { syncDriveForm: undefined } : {}) });
     [this.key, this.e2e, this.migration, this.unlockError] = [key, next, migration, undefined];
     if (migrate) this.driveForm = undefined;
-    this.peerEncrypted.clear();
+    for (const k of BACKEND_KEYS) this.peerEncrypted[k].clear();
     this.sessionEpoch += 1;
     if (migrate) await this.runMigration();
     await Promise.all(BACKEND_KEYS.filter((k) => this.enabled(k)).map((k) => this.run(k, true)));
@@ -706,10 +711,14 @@ export class SyncEngine {
   private async signIn(interactive: boolean): Promise<string> {
     // A fresh `state` per sign-in, checked on the way back: an answer to some other request is not taken.
     const state = toB64Url(randomBytes(16));
+    const epoch = this.sessionEpoch;
     const params = new URLSearchParams({ client_id: this.config.gdriveClientId, response_type: 'token', redirect_uri: this.e.p.authRedirectUrl(), scope: GDRIVE_SCOPE, state, ...(interactive ? {} : { prompt: 'none' }) });
     let landed: string | undefined;
     try { landed = await this.e.p.launchWebAuthFlow(`${this.driveAuthUrl}?${params}`, interactive); } catch { landed = undefined; }
     const answer = new URLSearchParams(landed?.split('#')[1] ?? '');
+    // Drive was disconnected or connected anew while this sign-in was pending: its token belongs
+    // to the connection that is gone and is not kept.
+    this.check(epoch);
     const token = answer.get('state') === state ? answer.get('access_token') : null;
     if (!token) throw new SyncAuthError('Google signed Tabla out. Sign in again to keep syncing.');
     this.secrets = { ...this.secrets, gdriveAccessToken: token, gdriveTokenExpiresAt: this.e.now() + (Number(answer.get('expires_in')) || 3600) * 1000 };

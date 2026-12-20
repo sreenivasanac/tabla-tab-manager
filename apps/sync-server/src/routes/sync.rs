@@ -11,7 +11,7 @@ use crate::contracts::{
 };
 use crate::{ApiError, AppState};
 
-type StoredRow = (String, String, String, i64, i64, String, String, i64);
+type StoredRow = (String, String, String, i64, i64, String, String, i64, String);
 
 fn no_store(body: impl IntoResponse) -> Response {
     let mut response = body.into_response();
@@ -26,9 +26,10 @@ fn parse_cursor(raw: Option<&str>) -> Result<Option<i64>, ApiError> {
     }
 }
 
-fn stored_item((entity_type, entity_id, hlc, state, encrypted, payload_json, _device, _seq): StoredRow) -> Option<SyncItem> {
+fn stored_item((entity_type, entity_id, hlc, state, encrypted, payload_json, _device, _seq, extra_json): StoredRow) -> Option<SyncItem> {
     let payload: Value = serde_json::from_str(&payload_json).ok()?;
-    Some(SyncItem { entity_type, entity_id, hlc, state: state as u8, encrypted: encrypted != 0, payload, extra: Map::new() })
+    let extra: Map<String, Value> = serde_json::from_str(&extra_json).ok()?;
+    Some(SyncItem { entity_type, entity_id, hlc, state: state as u8, encrypted: encrypted != 0, payload, extra })
 }
 
 /// Stores a batch of entities. Everything happens in one `BEGIN IMMEDIATE` transaction: the write
@@ -75,15 +76,19 @@ pub async fn push(State(state): State<AppState>, body: Bytes) -> Result<Response
             rejected.push(reject(Reject::Invalid, "payload could not be stored"));
             continue;
         };
+        let Ok(extra_json) = serde_json::to_string(&item.extra) else {
+            rejected.push(reject(Reject::Invalid, "item could not be stored"));
+            continue;
+        };
         let existing: Option<StoredRow> = sqlx::query_as(
-            "SELECT entity_type, entity_id, hlc, state, encrypted, payload_json, device_id, server_seq FROM sync_entities WHERE entity_type = ? AND entity_id = ?",
+            "SELECT entity_type, entity_id, hlc, state, encrypted, payload_json, device_id, server_seq, extra_json FROM sync_entities WHERE entity_type = ? AND entity_id = ?",
         )
         .bind(&item.entity_type)
         .bind(&item.entity_id)
         .fetch_optional(&mut *tx)
         .await?;
         if let Some(row) = existing {
-            let unchanged = row.2 == item.hlc && row.3 == i64::from(item.state) && (row.4 != 0) == item.encrypted && row.5 == payload_json;
+            let unchanged = row.2 == item.hlc && row.3 == i64::from(item.state) && (row.4 != 0) == item.encrypted && row.5 == payload_json && row.8 == extra_json;
             if unchanged {
                 accepted += 1; // already stored exactly so: nothing to write, no new sequence number
                 continue;
@@ -101,8 +106,8 @@ pub async fn push(State(state): State<AppState>, body: Bytes) -> Result<Response
         }
         seq += 1;
         sqlx::query(
-            "INSERT INTO sync_entities (entity_type, entity_id, hlc, state, encrypted, payload_json, device_id, server_seq, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) \
-             ON CONFLICT (entity_type, entity_id) DO UPDATE SET hlc = excluded.hlc, state = excluded.state, encrypted = excluded.encrypted, payload_json = excluded.payload_json, \
+            "INSERT INTO sync_entities (entity_type, entity_id, hlc, state, encrypted, payload_json, device_id, server_seq, updated_at, extra_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
+             ON CONFLICT (entity_type, entity_id) DO UPDATE SET hlc = excluded.hlc, state = excluded.state, encrypted = excluded.encrypted, payload_json = excluded.payload_json, extra_json = excluded.extra_json, \
              device_id = excluded.device_id, server_seq = excluded.server_seq, updated_at = excluded.updated_at",
         )
         .bind(&item.entity_type)
@@ -114,6 +119,7 @@ pub async fn push(State(state): State<AppState>, body: Bytes) -> Result<Response
         .bind(&request.device_id)
         .bind(seq)
         .bind(now)
+        .bind(&extra_json)
         .execute(&mut *tx)
         .await?;
         accepted += 1;
@@ -140,7 +146,7 @@ pub async fn pull(State(state): State<AppState>, Query(query): Query<PullQuery>)
     let last_seq: i64 = sqlx::query_scalar("SELECT CAST(value AS INTEGER) FROM sync_meta WHERE key = 'last_seq'").fetch_one(&mut *tx).await?;
     let store_id: Option<String> = sqlx::query_scalar("SELECT value FROM sync_meta WHERE key = 'store_id'").fetch_optional(&mut *tx).await?;
     let rows: Vec<StoredRow> = sqlx::query_as(
-        "SELECT entity_type, entity_id, hlc, state, encrypted, payload_json, device_id, server_seq FROM sync_entities WHERE server_seq > ? ORDER BY server_seq LIMIT ?",
+        "SELECT entity_type, entity_id, hlc, state, encrypted, payload_json, device_id, server_seq, extra_json FROM sync_entities WHERE server_seq > ? ORDER BY server_seq LIMIT ?",
     )
     .bind(cursor)
     .bind(limit + 1)

@@ -20,6 +20,8 @@ CREATE TABLE sync_entities (
   state        INTEGER NOT NULL,
   encrypted    INTEGER NOT NULL,
   payload_json TEXT    NOT NULL,
+  -- Fields a newer client put beside the known ones, kept so they come back as sent.
+  extra_json   TEXT    NOT NULL DEFAULT '{}',
   device_id    TEXT    NOT NULL,
   server_seq   INTEGER NOT NULL UNIQUE,
   updated_at   INTEGER NOT NULL,

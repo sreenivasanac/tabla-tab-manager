@@ -195,6 +195,23 @@ async fn a_push_that_names_no_cursor_has_seen_nothing_and_cannot_overwrite_anoth
 }
 
 #[tokio::test]
+async fn a_field_a_newer_client_adds_beside_the_known_ones_comes_back_and_counts_as_a_change() {
+    let server = Server::new().await;
+    let mut item = tab("T1", &hlc(START_MS, "dev0000a"), "One");
+    item["futureItemField"] = json!({ "kept": true });
+    server.push("device-a", Some("0"), vec![item.clone()]).await;
+    assert_eq!(server.pull("0", None).await["items"][0], item);
+    // The same item with another value there is not "already stored": it is written again.
+    item["futureItemField"] = json!({ "kept": "changed" });
+    let (_, again) = server.push("device-a", Some("1"), vec![item.clone()]).await;
+    assert_eq!(again["serverCursor"], json!("2"));
+    assert_eq!(server.pull("1", None).await["items"][0], item);
+    // And a conflict hands the stored copy back whole.
+    let (_, refused) = server.push("device-b", Some("0"), vec![tab("T1", &hlc(START_MS + 1, "dev0000b"), "B")]).await;
+    assert_eq!(refused["conflicts"][0]["serverItem"], item);
+}
+
+#[tokio::test]
 async fn pushing_exactly_what_is_stored_writes_nothing_and_moves_no_cursor() {
     let server = Server::new().await;
     let item = tab("T1", &hlc(START_MS, "dev0000a"), "One");
@@ -478,9 +495,13 @@ fn the_limiter_forgets_closed_windows_and_never_grows_past_its_cap() {
         assert_eq!(limiter.check(key(n), 1_500), Ok(()));
     }
     assert_eq!(limiter.len(), 4);
-    // Full of live windows: room is made, and the table stays within its cap.
-    assert_eq!(limiter.check(key(5), 1_600), Ok(()));
-    assert!(limiter.len() <= 4, "{}", limiter.len());
+    // Full of live windows: a new key waits until the oldest closes, and no live count is dropped
+    // to make room (that would hand whoever used it up a fresh set of tries).
+    assert_eq!(limiter.check(key(1), 1_550), Ok(()));
+    assert_eq!(limiter.check(key(1), 1_560), Err(1), "key 1 has used its two tries in this window");
+    assert_eq!(limiter.check(key(5), 1_600), Err(1));
+    assert_eq!(limiter.check(key(1), 1_610), Err(1), "its count survived the full table");
+    assert_eq!(limiter.len(), 4);
     // Later, closed windows are simply dropped.
     assert_eq!(limiter.check(key(6), 9_000), Ok(()));
     assert_eq!(limiter.check(key(7), 9_000), Ok(()));
