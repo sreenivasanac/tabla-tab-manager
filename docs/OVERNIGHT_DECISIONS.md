@@ -212,7 +212,43 @@ Run `5fb1e138b9a7875a53b232de1cc440ff`, build step on branch `t3/native-companio
 
 ## 6. Harness Run 4 — Phase 3: Rust Sync & Share Server (`tabla.pragnyalabs.com`) + Multi-Backend Cloud Sync
 
-*(Pending execution — will populate with Run ID, PR link, merge/deploy status, `decidedForYou` options/rationales, live `tabla.pragnyalabs.com` latency/RAM/Playwright verification, and API-price cost.)*
+Run `d42538b1d2807f816749cf5f3f194bdb`, branch `t3/phase-3-sync-share-server-1`. This section is written by the build step. The PR, the deploy to `tabla.pragnyalabs.com`, the live measurements (latency, memory, the checks through nginx and Cloudflare) and the reset of the test database belong to later steps of the run and are added below when they have happened.
+
+### Options the harness picked while the owner was away
+
+- `tabla.pragnyalabs.com` is public for sync and share links; share links expire after 30 days by default; one Space per share; the sync token is delivered as a private file on this Mac (`~/.config/tabla/sync-token.txt`).
+- Sharing is reached from the Space `⋮` menu only; active links are listed and revoked in Settings, Sync & Sharing.
+- Settings, Sync & Sharing uses stacked sections (one per destination), and the public share page uses the "Space page" layout. The other two drawn options (a destinations list, and a summary beside the tab list) were removed from the code.
+
+### Decisions made during the build
+
+- **The server never merges.** A payload may be ciphertext, so the server only refuses to overwrite: an item whose stored copy has a newer clock, or was changed by another device after the cursor the pushing device names (`baseServerCursor`), comes back as a conflict with the stored copy. The device merges and pushes again.
+- **The outbox is the library.** Each entity carries, per destination, the clock it had when that destination last took it. An acknowledgement is written only if the entity's clock and its field clocks are still what was sent, because a merge can change a field and leave the entity's own clock as it was.
+- **A cycle pulls once more after it pushed.** The server's cursor then covers the device's own writes, which is how a server that was reset is noticed (its cursor is lower than the one seen) and filled again. An empty or reset server never deletes local data.
+- **The recovery key is the key.** The 256-bit key derived from the passphrase (PBKDF2-SHA256, 600,000 rounds, one salt per library) is shown once as `TBLA-` and 13 groups of base32, then stored as a non-extractable `CryptoKey`. A second device unlocks with the passphrase (the salt travels in every envelope) or with the recovery key.
+- **Switching encryption re-sends everything.** Items that come back from the server in the old form are merged but not counted as "the server holds this", so each is sent again in the new form. Turning encryption off keeps the key on the device, so data another device still encrypts stays readable.
+- **A decryption failure locks sync.** Nothing of that page is merged and the cursor does not move. This covers a missing key, a wrong key and a tampered item (type, id, clock and state are authenticated).
+- **The share page is one static file for every token.** The server renders nothing of a share, so its Open Graph tags are generic. The page's script and stylesheet are served from the same origin under `default-src 'self'` with no inline code; tab icons are coloured letters, so the page asks no other site for anything.
+- **Every passcode try counts**, right or wrong, per (address, share), before the share is looked up. The address is `X-Real-IP`, or the socket's peer when the header is absent.
+- **A revoked or expired share loses its ciphertext**; the row stays so the page can say which of the two happened.
+- **Request logs name the route pattern** (`/s/{token}`), never the address asked for, so a share token is not written to a log.
+- **The share-page content script may ask for one thing.** The service worker now checks the sender of every message: Tabla's own pages may ask anything; any other sender may only ask to import a share, and only from an `/s/` page of the built-in server or the one configured in this profile.
+- **A new share host triggers one clean-up.** When a self-hosted server is first saved, links to it that were stored earlier lose their keys in the library, snapshots, undo records, the Kosha queue and log, and the newest backup file is rewritten. Daily backup files from earlier days cannot be rewritten and age out after 14 days.
+- **Google Drive uses `launchWebAuthFlow`** with the person's own client ID and the `drive.appdata` scope, in the same per-device file layout as the Mac folder sync. A 401 is renewed silently once before the person is asked to sign in again.
+- **The sidebar footer shows the sync cue in place of the backup line** once a destination is set up. The backup line returns there when a backup needs attention, and is always in the profile menu.
+- **`rand 0.10`, `argon2 0.6`, `sqlx 0.9`, `axum 0.8`** as planned; `tower-http` was not needed (headers and the request log are 20 lines of middleware).
+
+### Verified in this build step (this Mac)
+
+- `pnpm -r typecheck` clean; `pnpm -r test` 62 schema + 390 extension; `cargo test` 23; `swift test` 108.
+- `pnpm test:e2e` including three tests that run the built extension against the built server on `localhost` with a throwaway database: two browser profiles syncing, encryption switched on from Settings (the server's rows checked with `sqlite3` for plaintext), a share created from the Space menu, opened at 390 and 1440 px in Dark and Light, imported with one click, a forged-origin import refused, the link revoked, the passcode page and its limit, and the `.tabla-share.json` fallback in a browser without Tabla.
+- 9 server rules and 20 extension rules were each broken on purpose and the tests failed as expected (two gaps found this way were closed with new tests).
+- Cost: $0.00.
+
+### Not done in this build step
+
+- The Linux build in Docker, the deploy, and every check against `https://tabla.pragnyalabs.com`.
+- Google Drive against Google (waits on the owner's OAuth client ID, Decision 0.3).
 
 ---
 

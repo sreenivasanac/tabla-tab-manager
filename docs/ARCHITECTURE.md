@@ -154,7 +154,7 @@ tabla-tab-manager/
 │   ├── workona-export.synthetic.json
 │   ├── golden-theme.json
 │   ├── golden-{theme,bridge,kosha,hlc,loose-entities}.json   # frozen; checked by pnpm test and swift test
-│   └── draft-{sync,share,encrypted}.json
+│   └── golden-{sync,share,encrypted}.json                    # frozen in Phase 3; also checked by cargo test (golden-encrypted.vector.json holds the test key and plaintext)
 ├── packages/shared-schema/           # Phase 1: Entities, HLC, two-tier URL keys, isRestorableUrl, Contracts v1, Constants
 ├── apps/extension/                   # Phase 1: WXT MV3 extension
 │   ├── wxt.config.ts                 # Pinned manifest.key, 4 suggested commands, permissions
@@ -211,12 +211,12 @@ Every mutable synced entity (`SpaceGroup`, `Space`, `TabRecord`, `TabGroupRecord
 
 All four phases program against these versioned TypeScript contracts (with Swift `Codable` and Rust `serde` mirrors):
 
-1. **`SyncEnvelopeV1` (Server & Cloud Sync — draft fixture `tests/fixtures/draft-sync.json`):**
+1. **`SyncEnvelopeV1` (Server & Cloud Sync — golden fixture `tests/fixtures/golden-sync.json`, frozen in Phase 3; a push may carry `baseServerCursor`, the last server change the device has merged):**
    - `SyncItemV1`: `{ entityType: 'group'|'space'|'tab'|'tabGroup', entityId: string, hlc: HlcTimestamp, state: 0|1|2, encrypted: boolean, payload: Record<string, unknown> | EncryptedPayloadV1 }`
    - `SyncPushRequestV1`: `{ schemaVersion: 1, deviceId: string, batchId: string, items: SyncItemV1[] }` (batched to `≤1 MiB` encoded JSON per request)
    - `SyncPushResponseV1`: `{ accepted: number, serverCursor: string, rejected: Array<{ entityType: string, entityId: string, hlc: HlcTimestamp, code: 'invalid'|'too_large'|'schema'|'conflict', message: string }>, conflicts: Array<{ entityType: string, entityId: string, serverItem: SyncItemV1 }> }`
    - `SyncPullResponseV1`: `{ schemaVersion: 1, serverCursor: string, hasMore: boolean, isEmptyStore: boolean, items: SyncItemV1[] }`
-2. **`EncryptedPayloadV1` (Optional Client-Side E2E Encryption — draft fixture `tests/fixtures/draft-encrypted.json`):**
+2. **`EncryptedPayloadV1` (Optional Client-Side E2E Encryption — golden fixture `tests/fixtures/golden-encrypted.json`, a real AES-256-GCM vector, frozen in Phase 3; `kdf` is `'PBKDF2-SHA256'` for sync items and `'none'` for a share, whose random key stays in the link):**
    - `{ v: 1, alg: 'AES-256-GCM', kdf: 'PBKDF2-SHA256', saltB64: string, ivB64: string, aad: string, ctB64: string }`
    - `aad` = `UTF8("${entityType}:${entityId}:${hlc}:${state}")` so routing metadata is authenticated against tampering. Key is derived from user passphrase (600,000 PBKDF2-SHA256 iterations) or a random 256-bit recovery key exportable as a 24-word/base32 code for a second device. On missing/wrong key, client enters `locked` sync state (never overwrites local data or advances cursor). Enabling/disabling E2E runs a resumable batched re-encryption migration tracked in `meta`.
 3. **`NativeBridgeMessageV1` (Extension ↔ `tabla-bridge` ↔ `TablaCompanion` — golden fixture `tests/fixtures/golden-bridge.json`, frozen in Phase 2 and checked in both `pnpm test` and `swift test`):**
@@ -229,7 +229,7 @@ All four phases program against these versioned TypeScript contracts (with Swift
    - Domain messages (`{ type, id, payload }`; the answer to any of them is `reply { id, payload }` or `error`): ext → comp `library.syncSnapshot` (chunked), `library.delta`, `ai.suggestSpaceName`, `ai.classifySpace`, `ai.suggestMoves`, `ai.reorganize`, `search.semantic`, `backup.write`, `status.get`, `folderSync.configure`, `mcp.response`; comp → ext `library.remoteDelta` (chunked, carries `FolderSyncV1` inbound ops), `mcp.request`, `theme.get`, `theme.set`; `error { id, code: 'ERR_FRAME_TOO_LARGE'|'ERR_SCHEMA_VERSION'|'ERR_UNAVAILABLE'|'ERR_TIMEOUT'|'ERR_BAD_REQUEST'|'ERR_AI_UNAVAILABLE'|'ERR_INTERNAL', message }`. Payload shapes: `BridgePayloads` in `packages/shared-schema/src/contracts.ts`.
 4. **`FolderSyncV1` (Bidirectional Local Folder & iCloud Drive):**
    - Layout inside chosen folder: `manifest.json` (`{ schemaVersion: 1, devices: Record<deviceId, { label, lastSeenAt }> }`), `ops/<deviceId>.jsonl` (each device appends ONLY to its own file — zero cross-device clobber or iCloud conflict copies), `snapshots/<deviceId>-latest.json` (compacted atomic rename). Every reader merges all `ops/*.jsonl` by HLC.
-5. **`ShareBundleV1` (Read-Only Space Sharing — draft fixture `tests/fixtures/draft-share.json`):**
+5. **`ShareBundleV1` (Read-Only Space Sharing — golden fixture `tests/fixtures/golden-share.json`, frozen in Phase 3):**
    - `{ schemaVersion: 1, shareId: string, title: string, description?: string, createdAt: number, expiresAt?: number, spaces: Array<{ title: string, color: SpaceColor, tabs: Array<{ title: string, url: string }> }> }` (no `resourceSections`).
 6. **`SwRpc` (UI ↔ Service Worker):**
    - Phase 1 discriminated union: `GET_STATE`, `SWITCH_SPACE`, `ADOPT_WINDOW`, `DISMISS_FIRST_RUN`, `CLOSE_SPACE`, `CLOSE_ALL_SPACES`, `CLOSE_ALL_UNSAVED_SPACES`, `CLEAR_UNSAVED_CLOSED` (with `expectedLibraryHlc` + `spaceIds`), `CREATE_SPACE`, `UPDATE_SPACE`, `DUPLICATE_SPACE`, `ARCHIVE_SPACE`, `DELETE_SPACE`, `CREATE_GROUP`, `UPDATE_GROUP`, `DELETE_GROUP`, `MOVE_TABS` (with optional `toIndex`), `REORDER_TABS { spaceId, orderedIds }`, `MOVE_CHROME_TAB`, `CLOSE_TABS`, `SORT_TABS`, `RELOAD_TABS`, `FOCUS_TAB`, `FOCUS_CHROME_TAB`, `OPEN_URL`, `MUTE_SPACE_TABS`, `LOAD_DEFERRED_TAB`, `RESOLVE_SHRINK`, `LIST_SNAPSHOTS`, `RESTORE_SNAPSHOT`, `LIST_UNDO_JOURNAL`, `UNDO_BATCH`, `PREVIEW_WORKONA`, `IMPORT_WORKONA`, `LIST_DUPLICATES`, `APPLY_DUPLICATE_CLEANUP` (with `match`, `expectedLibraryHlc`, `removals`), `EXPORT_BACKUP`, `RESTORE_BACKUP`, `RECORD_FRECENCY`, `LIST_FRECENCY`, `LIST_SEARCH_SNAPSHOT_TABS`, `UPDATE_SETTINGS`, `UPDATE_THEME`. *(Removed: `SUSPEND_TABS`, `SAVE_RESOURCES`, `CUSTOM_BACKUP_DIR_SET`.)*

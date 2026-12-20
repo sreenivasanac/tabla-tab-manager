@@ -24,7 +24,7 @@ Workona Slate (default), Warm Studio, Crisp Monochrome, Clawd Terracotta, Tokyo 
 
 ## Approved departures from Workona
 
-Search pill in the header as in Workona (chosen over a sidebar field); no Tabs / Notes sub-navigation; no Share button; Space menu without Share, description, property fields and templates, with Space type added; profile menu reduced to appearance, theme, settings, shortcuts, import and backup status; tab counts on Space rows; an Unsaved section; Work / Knowledge.
+Search pill in the header as in Workona (chosen over a sidebar field); no Tabs / Notes sub-navigation; no Share button in the Space header; Space menu with `Share space…` (it opens the share dialog, and is the only way in) and Space type added, without description, property fields and templates; profile menu reduced to appearance, theme, settings, shortcuts, import and backup status; tab counts on Space rows; an Unsaved section; Work / Knowledge.
 
 ## Built differently from the mockups
 
