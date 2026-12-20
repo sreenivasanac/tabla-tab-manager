@@ -1,7 +1,7 @@
 import {
   AI_PROVIDER_LABELS, ANTHROPIC_DEFAULT_MODEL, JEV_ACCEPT_THRESHOLD, McpBridgeRequestSchema, NATIVE_HOST_NAME, originOf, originPattern, toSyncItem,
   type AiAction, type AiClassifyResult, type AiMove, type AiMovesView, type AiNameResult, type AiProviderName, type AnthropicModel, type BridgeDomainType, type CompanionStatus, type KoshaTestResult,
-  type RuntimeView, type SecretName, type SecretStatus, type SemanticSearchResult, type Space, type SwRpcRequest, type TabRecord,
+  type RuntimeView, type SecretName, type SecretStatus, type SemanticSearchResult, type Space, type SwRpcRequest, type SwRpcResponse, type TabRecord,
 } from '@tabla/shared-schema';
 import { AiProviderError, AnthropicClient } from '../ai/anthropic';
 import { nextToClassify, tabsKey } from '../ai/classifier';
@@ -219,11 +219,20 @@ export class Integrations {
         const parsed = McpBridgeRequestSchema.safeParse(payload);
         if (!parsed.success) return { ok: false, code: 'BAD_REQUEST', message: 'Unknown or malformed MCP request.' };
         const req = parsed.data;
-        if (req.action === 'apply') return this.e.guarded(() => this.e.applyOps(req.ops, { origin: 'mcp', expectedLibraryHlc: req.expectedLibraryHlc, source: 'Claude' }));
-        if (req.action === 'restore_snapshot') return this.e.handleMessage({ type: 'RESTORE_SNAPSHOT', spaceId: req.spaceId, snapshotId: req.snapshotId, tabIds: req.tabIds, expectedLibraryHlc: req.expectedLibraryHlc });
+        // A change answers with the library's revision as the change left it. The Mac app's own copy
+        // of that revision arrives later, with the next delta; without this, a second call made
+        // straight after the first (an undo of what was just applied) would name the old revision
+        // and be refused as stale.
+        const withRevision = async (answer: Promise<SwRpcResponse<unknown>>) => {
+          const res = await answer;
+          return res.ok && res.data && typeof res.data === 'object' && !Array.isArray(res.data) ? { ...res, data: { ...res.data, libraryHlc: this.e.lib.libraryHlc() } } : res;
+        };
+        if (req.action === 'apply') return withRevision(this.e.guarded(() => this.e.applyOps(req.ops, { origin: 'mcp', expectedLibraryHlc: req.expectedLibraryHlc, source: 'Claude' })));
+        if (req.action === 'restore_snapshot') return withRevision(this.e.handleMessage({ type: 'RESTORE_SNAPSHOT', spaceId: req.spaceId, snapshotId: req.snapshotId, tabIds: req.tabIds, expectedLibraryHlc: req.expectedLibraryHlc }));
+        // The description carries the revision it was made at: that is the revision the undo is then bound to.
         if (req.action === 'describe_undo') return this.e.guarded(() => this.e.describeUndo(req.batchId));
         // An undo approved in the Mac app was approved for one revision of the library: the undo itself checks it, under the commit lock.
-        if (req.action === 'undo') return this.e.handleMessage({ type: 'UNDO_BATCH', batchId: req.batchId, expectedLibraryHlc: req.expectedLibraryHlc });
+        if (req.action === 'undo') return withRevision(this.e.handleMessage({ type: 'UNDO_BATCH', batchId: req.batchId, expectedLibraryHlc: req.expectedLibraryHlc }));
         return this.e.handleMessage({ type: 'LIST_SNAPSHOTS', spaceId: req.spaceId });
       }
       default: throw new Error(`The extension does not answer ${type}`);

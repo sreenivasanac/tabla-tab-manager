@@ -1075,7 +1075,8 @@ export class Engine extends EngineCore {
    * tabs it touches, and whether it takes something away (undoing a creation removes what was
    * created; undoing an unarchive archives again).
    */
-  async describeUndo(batchId: string): Promise<{ label: string; tabs: number; destructive: boolean }> {
+  async describeUndo(batchId: string): Promise<{ label: string; tabs: number; destructive: boolean; libraryHlc: string }> {
+    const libraryHlc = this.lib.libraryHlc(); // read first: the description is of the library at this revision, or of an earlier one
     const row = await this.lib.db.get('undoJournal', batchId);
     if (!row || row.undoneAt || row.expiresAt < this.now()) throw new RpcError('NOT_FOUND', 'That action can no longer be undone.');
     const state = (r: Record<string, unknown> | null) => (r ? (r.state as number) : 2);
@@ -1083,6 +1084,7 @@ export class Engine extends EngineCore {
       label: row.label,
       tabs: row.ops.filter((op) => op.store === 'tabs').length,
       destructive: row.ops.some((op) => state(op.pre) !== 0 && state(op.post) === 0),
+      libraryHlc,
     };
   }
 

@@ -1,4 +1,6 @@
+import { spawn } from 'node:child_process';
 import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
+import { createInterface } from 'node:readline';
 import { join } from 'node:path';
 import { createHlcClock, stampNew, toSyncItem, type TabRecord } from '@tabla/shared-schema';
 import { expect, state, test } from './fixtures';
@@ -8,6 +10,29 @@ import { connected, swiftBin, useRealCompanion } from './native-host';
 // Messaging host, and the real TablaCompanion on a temporary socket. Build the Swift binaries
 // first (`swift build` in apps/macos-companion); without them this spec is skipped, not passed.
 const bin = swiftBin();
+
+/** The real `tabla-mcp`, spoken to over stdio in JSON-RPC as Claude Code does. */
+function mcpClient(env: NodeJS.ProcessEnv) {
+  const child = spawn(join(bin!, 'tabla-mcp'), [], { env, stdio: ['pipe', 'pipe', 'ignore'] });
+  const waiting = new Map<number, (message: any) => void>();
+  createInterface({ input: child.stdout! }).on('line', (line) => { try { const m = JSON.parse(line); waiting.get(m.id)?.(m); waiting.delete(m.id); } catch { /* not a message */ } });
+  let id = 0;
+  const call = (method: string, params: unknown) => new Promise<any>((resolve, reject) => {
+    const mine = ++id;
+    const timer = setTimeout(() => reject(new Error(`tabla-mcp did not answer ${method}`)), 30_000);
+    waiting.set(mine, (m) => { clearTimeout(timer); resolve(m); });
+    child.stdin!.write(`${JSON.stringify({ jsonrpc: '2.0', id: mine, method, params })}\n`);
+  });
+  return {
+    async start() {
+      await call('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'tabla-e2e', version: '0' } });
+      child.stdin!.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })}\n`);
+    },
+    /** Calls a tool and returns the JSON it answered with. */
+    async tool(name: string, args: unknown) { return JSON.parse((await call('tools/call', { name, arguments: args })).result.content[0].text); },
+    stop() { child.stdin!.end(); child.kill(); },
+  };
+}
 
 test('a 5 MB library syncs through the real bridge in verified chunks, a >1 MiB change comes back, and it survives the Mac app restarting', async ({ tabla }) => {
   test.skip(!bin, 'Swift binaries are not built: run `swift build` in apps/macos-companion');
@@ -36,12 +61,28 @@ test('a 5 MB library syncs through the real bridge in verified chunks, a >1 MiB 
     const snapshot = (await state(tabla)).runtime.companion.snapshot;
     expect(snapshot.bytes).toBeGreaterThan(5 * 1024 * 1024);
     const dump = companion.dump();
+    const dump0 = await state(tabla);
     expect(dump.running).toBe(true);
     expect(dump.profiles.length).toBe(1);
     expect(dump.profiles[0].lastSnapshotSha256).toBe(snapshot.sha256);
     expect(dump.profiles[0].tabs).toBe(16 * 350);
     expect(dump.profiles[0].connected).toBe(true);
     const deviceId: string = dump.profiles[0].deviceId;
+
+    // Claude Code moves five tabs through the real MCP server and undoes the move straight away,
+    // with no pause for the Mac app to hear of the change by itself.
+    const mcp = mcpClient(companion.env);
+    try {
+      await mcp.start();
+      const [from, to] = ['Bulk 0', 'Bulk 1'].map((title) => ((dump0.spaces as any[]).find((s) => s.title === title).id as string));
+      const five = (dump0.tabs as any[]).filter((t) => t.spaceId === from && t.state === 0).slice(0, 5).map((t) => t.id as string);
+      const moved = await mcp.tool('tabla_apply_changes', { ops: [{ op: 'move_tabs', tabIds: five, fromSpaceId: from, toSpaceId: to }] });
+      expect(moved).toMatchObject({ ok: true, status: 'applied' });
+      expect(((await state(tabla)).tabs as any[]).filter((t) => five.includes(t.id)).every((t) => t.spaceId === to)).toBe(true);
+      const undone = await mcp.tool('tabla_undo_batch', { batchId: moved.batchId });
+      expect(undone).toMatchObject({ ok: true, status: 'undone' });
+      expect(((await state(tabla)).tabs as any[]).filter((t) => five.includes(t.id)).every((t) => t.spaceId === from)).toBe(true);
+    } finally { mcp.stop(); }
 
     // The Mac app quits. The extension notices, and nothing errors.
     await companion.stop();

@@ -288,6 +288,36 @@ private func move(_ n: Int) -> JSONValue { ["op": "move_tabs", "tabIds": .array(
         }
     }
 
+    /// Test round 1: an undo sent straight after a successful move was refused as stale. The Mac
+    /// app named its own copy of the revision, which hears of the browser's change only with the
+    /// next delta, about half a second later.
+    @Test func anUndoStraightAfterAMoveNamesTheBrowsersRevisionNotAnOlderCopy() async throws {
+        let (rig, peer) = try await connected()
+        defer { peer.close(); rig.cleanUp() }
+        // The stand-in browser moves its revision when it applies, and says so in its answers. No delta has been sent yet.
+        let after = Synthetic.hlc(7_000)
+        peer.autoReplies["mcp.request"] = { payload in
+            switch payload["action"]?.stringValue {
+            case "apply": .domain(type: "mcp.response", id: "", payload: ["ok": true, "data": ["batchId": "batch-apply", "applied": 1, "libraryHlc": .string(after)]])
+            case "describe_undo": .domain(type: "mcp.response", id: "", payload: ["ok": true, "data": ["label": "Move 5 tabs", "tabs": 5, "destructive": false, "libraryHlc": .string(after)]])
+            default: payload["expectedLibraryHlc"] == .string(after)
+                ? .domain(type: "mcp.response", id: "", payload: ["ok": true, "data": ["batchId": "batch-undo", "libraryHlc": .string(Synthetic.hlc(7_500))]])
+                : .domain(type: "mcp.response", id: "", payload: ["ok": false, "code": "STALE", "message": "Your spaces changed"])
+            }
+        }
+        let moved = await rig.core.callTool("tabla_apply_changes", arguments: ["ops": [move(5)]])
+        #expect(moved["status"] == "applied" && moved["libraryHlc"] == nil)
+        #expect(await rig.core.snapshot().profiles.first?.libraryHlc == after)
+        let undone = await rig.core.callTool("tabla_undo_batch", arguments: ["batchId": "batch-apply"])
+        #expect(undone["ok"] == true && undone["status"] == "undone", "\(undone)")
+        #expect(await rig.core.snapshot().profiles.first?.libraryHlc == Synthetic.hlc(7_500))
+        // And a second change straight after is checked against the revision the first one left.
+        _ = peer.next(where: isMcpRequest); _ = peer.next(where: isMcpRequest); _ = peer.next(where: isMcpRequest)
+        _ = await rig.core.callTool("tabla_apply_changes", arguments: ["ops": [move(1)]])
+        guard case .domain(_, _, let sent) = try #require(peer.next(where: isMcpRequest)) else { return }
+        #expect(sent["expectedLibraryHlc"] == .string(Synthetic.hlc(7_500)))
+    }
+
     @Test func undoThemeAndBadInputAreHandled() async throws {
         let (rig, peer) = try await connected()
         defer { peer.close(); rig.cleanUp() }

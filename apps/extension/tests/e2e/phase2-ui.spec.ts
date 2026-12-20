@@ -86,7 +86,12 @@ test('without the Mac app: nothing errors, AI controls say what is missing, sear
 
   await home.keyboard.press(`${mod}+Comma`);
   const settings = home.getByRole('dialog', { name: 'Settings' });
-  await settings.getByRole('tab', { name: 'AI & Integrations' }).click();
+  // By keyboard alone: Tab reaches the section list, and Enter opens the section. Focus never leaves the dialog.
+  const section = settings.getByRole('tab', { name: 'AI & Integrations' });
+  for (let i = 0; i < 40 && !(await section.evaluate((el) => el === document.activeElement)); i++) await home.keyboard.press('Tab');
+  await expect(section).toBeFocused();
+  expect(await home.evaluate(() => !!document.activeElement?.closest('[role="dialog"]'))).toBe(true);
+  await home.keyboard.press('Enter');
   await expect(settings.getByRole('heading', { name: 'AI & Integrations' })).toBeVisible();
   await expect(settings.locator('#sec-mac').locator('..')).toContainText('Not running');
   await expect(settings.getByRole('button', { name: 'Choose folder…' })).toBeDisabled();

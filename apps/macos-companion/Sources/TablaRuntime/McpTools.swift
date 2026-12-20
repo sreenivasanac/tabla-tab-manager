@@ -140,17 +140,19 @@ extension CompanionCore {
             // An answer that cannot be read is treated as the kind that needs approval.
             let tabs = what["tabs"]?.intValue
             let destructive = what["destructive"]?.boolValue ?? true
-            // The revision held before the description was asked for. If the library moved while the
-            // browser was answering, the description may be of either state: the undo, and any approval
-            // of it, is then refused as stale and asked for again, rather than run on a guess.
-            let request: JSONValue = ["action": "undo", "batchId": .string(batchId), "expectedLibraryHlc": .string(library.libraryHlc)]
+            // The undo, and any approval of it, is bound to the revision the browser says it described.
+            // (This app's own copy of the revision can be a moment behind the browser's, right after a
+            // change made through it.) A browser that does not say gets the revision held before it was
+            // asked: if the library moved meanwhile, the undo is refused as stale rather than run on a guess.
+            let described = what["libraryHlc"]?.stringValue ?? library.libraryHlc
+            let request: JSONValue = ["action": "undo", "batchId": .string(batchId), "expectedLibraryHlc": .string(described)]
             guard tabs.map({ $0 > Tabla.mcpConfirmThresholdTabs }) ?? true || destructive else {
                 var out = try await forward(request, deviceId: deviceId)
                 out["status"] = "undone"
                 return out
             }
             let label = what["label"]?.stringValue ?? "a change"
-            return propose(tool: tool, deviceId: deviceId, diff: ["undo": .string(batchId)], expectedLibraryHlc: library.libraryHlc, summary: ["Undo “\(label)” (\(tabs.map { "\($0) tab\($0 == 1 ? "" : "s")" } ?? "tabs not counted")\(destructive ? ", removes or archives something" : ""))"], request: request)
+            return propose(tool: tool, deviceId: deviceId, diff: ["undo": .string(batchId)], expectedLibraryHlc: described, summary: ["Undo “\(label)” (\(tabs.map { "\($0) tab\($0 == 1 ? "" : "s")" } ?? "tabs not counted")\(destructive ? ", removes or archives something" : ""))"], request: request)
 
         case "tabla_get_theme":
             try requireConnected(deviceId)
@@ -228,6 +230,13 @@ extension CompanionCore {
             throw ToolFailure(status: code == "STALE" ? "stale_hlc" : code == "NOT_FOUND" ? "not_found" : "failed", message: response["message"]?.stringValue ?? "The browser refused the change")
         }
         var out = response["data"]?.objectValue ?? [:]
+        // The browser's revision after what it just did (or described). It only moves forward here; the
+        // next delta would bring the same value a moment later, too late for a call made straight away.
+        if let hlc = out["libraryHlc"]?.stringValue, let current = profiles[deviceId]?.library.libraryHlc, HLC.compare(hlc, current.isEmpty ? nil : current) > 0 {
+            profiles[deviceId]?.library.libraryHlc = hlc
+        }
+        // Kept for the undo that follows a description; not part of what a tool answers.
+        if request["action"] != "describe_undo" { out["libraryHlc"] = nil }
         out["status"] = "applied"
         if out["batchId"] != nil { out["undo"] = .string("Undo within \(Tabla.undoRetentionDays) days with tabla_undo_batch") }
         return out
