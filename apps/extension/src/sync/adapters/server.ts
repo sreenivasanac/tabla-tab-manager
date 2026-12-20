@@ -31,17 +31,26 @@ export class ServerAdapter implements SyncBackend {
     try { return schema.parse(await res.json()); } catch { throw new SyncHttpError(502, 'The server sent an answer Tabla does not understand.'); }
   }
 
-  pull(cursor: string | undefined, limit: number): Promise<SyncPullResponse> {
-    return this.call(SyncPullResponseV1, `/api/v1/sync/pull?cursor=${encodeURIComponent(cursor ?? '0')}&limit=${limit}`);
+  // The cursor kept on the device is `<sequence>@<store id>`: where the device stopped, and in
+  // which database. The server itself is only ever sent the sequence.
+  async pull(cursor: string | undefined, limit: number): Promise<SyncPullResponse> {
+    const page = await this.call(SyncPullResponseV1, `/api/v1/sync/pull?cursor=${encodeURIComponent(splitCursor(cursor).seq)}&limit=${limit}`);
+    return typeof page.storeId === 'string' && page.storeId ? { ...page, serverCursor: `${page.serverCursor}@${page.storeId}` } : page;
   }
 
   push(request: SyncPushRequest): Promise<SyncPushResponse> {
-    return this.call(SyncPushResponseV1, '/api/v1/sync/push', { method: 'POST', body: JSON.stringify(request) });
+    const baseServerCursor = request.baseServerCursor === undefined ? undefined : splitCursor(request.baseServerCursor).seq;
+    return this.call(SyncPushResponseV1, '/api/v1/sync/push', { method: 'POST', body: JSON.stringify({ ...request, baseServerCursor }) });
   }
 
-  /** The server counts changes upward for ever: a lower number than the one seen means its data was replaced. */
+  /**
+   * The server counts changes upward for ever and names its database. A lower number than the one
+   * seen, or another database (one that was reset and may have been filled again by another
+   * device up to the very same number), means what this device knew of it no longer holds.
+   */
   lostData(cursor: string, page: SyncPullResponse): boolean {
-    return Number(page.serverCursor) < Number(cursor);
+    const [seen, now] = [splitCursor(cursor), splitCursor(page.serverCursor)];
+    return Number(now.seq) < Number(seen.seq) || (seen.store !== undefined && now.store !== undefined && seen.store !== now.store);
   }
 
   /** Stores a share's ciphertext. `body` is the encoded request, already checked against the size limit. */
@@ -56,6 +65,11 @@ export class ServerAdapter implements SyncBackend {
   async revokeShare(token: string): Promise<void> {
     await this.call({ parse: (v) => v }, `/api/v1/shares/${encodeURIComponent(token)}`, { method: 'DELETE' });
   }
+}
+
+function splitCursor(cursor: string | undefined): { seq: string; store?: string } {
+  const [seq, store] = (cursor ?? '0').split('@');
+  return { seq: seq || '0', ...(store ? { store } : {}) };
 }
 
 /** The request body of a share upload, as it will be sent. */

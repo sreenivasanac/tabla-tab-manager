@@ -52,7 +52,7 @@ describe('two destinations at once', () => {
     await syncNow(b);
     await syncNow(a);
     const cursors = await a.engine.lib.getMeta<any>('syncCursors');
-    expect(Object.values<any>(cursors.server[SERVER])[0].cursor).toBe(String(server.seq));
+    expect(Object.values<any>(cursors.server[SERVER])[0].cursor).toBe(`${server.seq}@${server.storeId}`);
     expect(JSON.parse(Object.values<any>(cursors.gdrive.appDataFolder)[0].cursor)[b.engine.lib.deviceId].line).toBeGreaterThan(0);
   });
 

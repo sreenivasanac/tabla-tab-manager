@@ -263,9 +263,21 @@ Run `d42538b1d2807f816749cf5f3f194bdb`, branch `t3/phase-3-sync-share-server-1`.
 - **Settings shows a stuck switch**: the error, the direction (encrypting or back to readable), a progress count that includes items set aside, and Drive's own "Retry blocked items".
 - **The share page is redrawn only when something happened**, so the keyboard focus stays on the download button.
 
+### Changed in review round 3
+
+- **Round 2 let a device with encryption off keep sending while another device still encrypted, on the assumption that the other device would encrypt it again soon enough. That device can be offline for days.** Now a device that is off and sees encrypted items from another device pauses its own sending and says why; it still receives. The pause ends when it turns encryption back on, or when the other device turns it off (its items then arrive readable).
+- **A lock belongs to the destination that raised it** and is lifted only by unlocking or when that destination goes. The lock and the item a key is proved against are saved in one transaction.
+- **Unlocking with another key than the one the device used re-sends everything under the new key.**
+- **A device's Drive files are rewritten whenever they may be out of step** with the form it sends now (after a switch, a key change, or any new sign-in), not only during a switch that Drive was connected for.
+- **Signing in to Drive always starts clean**: which Google account answered cannot be told with the app-folder scope alone, so no marks or cursors are carried over.
+- **The server names its database** (`storeId`, made once with it). A server that was reset and filled again by another device is noticed even when its sequence is back at the number the device last saw.
+- **Every text in a sync item is redacted, at any depth**, including fields this build does not know. A name or note typed into a Space is stored without a share key in the first place.
+- **A push answer that names an item that was not sent, or one twice, is not acted on at all.** An item set aside is retired when a newer version of it goes through.
+- **Disconnecting the last destination ends a switch that was waiting on it**, and progress counts every destination.
+
 ### Verified in this build step (this Mac)
 
-- `pnpm -r typecheck` clean; `pnpm -r test` 62 schema + 427 extension; `cargo test` 24; `swift test` 114.
+- `pnpm -r typecheck` clean; `pnpm -r test` 62 schema + 441 extension; `cargo test` 24; `swift test` 114.
 - `pnpm test:e2e` including three tests that run the built extension against the built server on `localhost` with a throwaway database: two browser profiles syncing, encryption switched on from Settings (the server's rows checked with `sqlite3` for plaintext), a share created from the Space menu, opened at 390 and 1440 px in Dark and Light, imported with one click, a forged-origin import refused, the link revoked, the passcode page and its limit, and the `.tabla-share.json` fallback in a browser without Tabla.
 - 9 server rules and 20 extension rules were each broken on purpose and the tests failed as expected (two gaps found this way were closed with new tests).
 - Cost: $0.00.

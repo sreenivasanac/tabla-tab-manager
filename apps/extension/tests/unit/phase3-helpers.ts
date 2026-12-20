@@ -31,7 +31,12 @@ export class FakeSyncServer {
   onPush: ((body: any) => Promise<void> | void) | undefined;
   onPull: (() => Promise<void> | void) | undefined;
   now = 1_766_000_000_000;
+  /** Which database this is. A server that was reset is a new one, whatever its sequence says. */
+  storeId = `store-${Math.random().toString(36).slice(2)}`;
   private tokens = 0;
+
+  /** The database is replaced by an empty one, as when its file is deleted. */
+  reset(): void { this.rows.clear(); this.seq = 0; this.storeId = `store-${Math.random().toString(36).slice(2)}`; }
 
   /** `origin`: where this server lives. Two servers in one test get two origins. */
   constructor(readonly origin: string = SERVER) {}
@@ -62,7 +67,7 @@ export class FakeSyncServer {
       const after = [...this.rows.values()].filter((r) => r.seq > cursor).sort((a, b) => a.seq - b.seq);
       const page = after.slice(0, limit);
       const hasMore = after.length > limit;
-      return json(200, { schemaVersion: 1, serverCursor: String(hasMore ? page[page.length - 1]!.seq : this.seq), hasMore, isEmptyStore: this.seq === 0, items: page.map((r) => r.item) });
+      return json(200, { schemaVersion: 1, serverCursor: String(hasMore ? page[page.length - 1]!.seq : this.seq), hasMore, isEmptyStore: this.seq === 0, storeId: this.storeId, items: page.map((r) => r.item) });
     }
     if (u.pathname === '/api/v1/sync/push') {
       if (raw.length > 1_048_576) return json(413, { error: 'too_large', message: 'A push batch is at most 1 MiB.' });
@@ -147,6 +152,8 @@ export class FakeDrive {
   files = new Map<string, { id: string; content: string; rev: number }>();
   tokens = new Set<string>(['drive-token-1']);
   calls: string[] = [];
+  /** Answer every request with this status instead. */
+  fail: number | undefined;
   private n = 0;
   attach(w: World): void {
     const prev = w.fx.fetchHandler;
@@ -161,6 +168,7 @@ export class FakeDrive {
     this.calls.push(`${method} ${u.pathname}`);
     const token = ((init?.headers as Record<string, string>)?.authorization ?? '').replace('Bearer ', '');
     if (!this.tokens.has(token)) return new Response('{}', { status: 401 });
+    if (this.fail) return new Response('{}', { status: this.fail });
     const byId = (id: string) => [...this.files.values()].find((f) => f.id === id);
     if (u.pathname === '/drive/v3/files' && method === 'GET') {
       if (u.searchParams.get('spaces') !== 'appDataFolder') return new Response('{}', { status: 400 });

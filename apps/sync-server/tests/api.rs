@@ -118,7 +118,12 @@ async fn every_private_route_needs_the_bearer_token() {
 #[tokio::test]
 async fn an_empty_server_says_so_and_a_push_comes_back_in_a_pull() {
     let server = Server::new().await;
-    let empty = server.pull("0", None).await;
+    let mut empty = server.pull("0", None).await;
+    // The database names itself, the same way on every answer, and two databases differently.
+    let store_id = empty.as_object_mut().unwrap().remove("storeId").expect("a store id");
+    assert_eq!(store_id.as_str().unwrap().len(), 32);
+    assert_eq!(server.pull("0", None).await["storeId"], store_id);
+    assert_ne!(Server::new().await.pull("0", None).await["storeId"], store_id);
     assert_eq!(empty, json!({ "schemaVersion": 1, "serverCursor": "0", "hasMore": false, "isEmptyStore": true, "items": [] }));
 
     let items = vec![tab("T1", &hlc(START_MS, "dev0000a"), "One"), tab("T2", &hlc(START_MS + 1, "dev0000a"), "Two"), fixture("golden-sync.json")["body"]["items"][1].clone()];

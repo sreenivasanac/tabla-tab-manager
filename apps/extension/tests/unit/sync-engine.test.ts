@@ -332,7 +332,7 @@ describe('failures and sessions', () => {
     await sync(a);
     const cursors = (await a.engine.lib.getMeta<any>('syncCursors')).server[SERVER];
     expect(Object.keys(cursors)).toHaveLength(1);
-    expect(Object.values<any>(cursors)[0]).toMatchObject({ cursor: String(server.seq), schemaVersion: 1, e2eEnabled: false });
+    expect(Object.values<any>(cursors)[0]).toMatchObject({ cursor: `${server.seq}@${server.storeId}`, schemaVersion: 1, e2eEnabled: false });
     expect(JSON.stringify(cursors)).not.toContain(SERVER_TOKEN);
   });
 });

@@ -43,7 +43,8 @@ export const SyncPushResponseV1 = z.object({
   conflicts: z.array(z.object({ entityType: z.string(), entityId: z.string(), serverItem: SyncItemV1 })),
 });
 export type SyncPushResponse = z.infer<typeof SyncPushResponseV1>;
-export const SyncPullResponseV1 = z.looseObject({ schemaVersion: z.literal(SCHEMA_VERSION), serverCursor: z.string(), hasMore: z.boolean(), isEmptyStore: z.boolean(), items: z.array(SyncItemV1) });
+/** `storeId`: which database answered. A server that was reset is another one, even when its sequence is back at the same number. */
+export const SyncPullResponseV1 = z.looseObject({ schemaVersion: z.literal(SCHEMA_VERSION), serverCursor: z.string(), hasMore: z.boolean(), isEmptyStore: z.boolean(), storeId: z.string().optional(), items: z.array(SyncItemV1) });
 export type SyncPullResponse = z.infer<typeof SyncPullResponseV1>;
 export const SyncEnvelopeV1 = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('push'), body: SyncPushRequestV1 }),
@@ -61,8 +62,17 @@ const SYNC_ENTITY_TYPE: Record<EntityStore, z.infer<typeof SyncEntityTypeSchema>
  */
 export function toSyncItem<S extends EntityStore>(store: S, entity: EntityByStore[S]) {
   const { id, hlc, state, ...payload } = stripLocalOnly(store, entity) as Record<string, unknown> & { id: string; hlc: string; state: 0 | 1 | 2 };
-  for (const key of ['url', 'title', 'description', 'strictUrlKey', 'looseUrlKey', 'favIconUrl']) if (typeof payload[key] === 'string') payload[key] = redactShareKey(payload[key] as string);
-  return { entityType: SYNC_ENTITY_TYPE[store], entityId: id, hlc, state, encrypted: false as const, payload };
+  // Every text in the payload, at any depth: an entity can carry fields a newer build (or a
+  // restored backup) added, and a share key in one of those must not travel either. The fields
+  // themselves are kept as they are.
+  return { entityType: SYNC_ENTITY_TYPE[store], entityId: id, hlc, state, encrypted: false as const, payload: redactDeep(payload) as Record<string, unknown> };
+}
+
+function redactDeep(value: unknown): unknown {
+  if (typeof value === 'string') return redactShareKey(value);
+  if (Array.isArray(value)) return value.map(redactDeep);
+  if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, redactDeep(v)]));
+  return value;
 }
 
 const STORE_OF_SYNC_TYPE: Record<z.infer<typeof SyncEntityTypeSchema>, EntityStore> = { group: 'spaceGroups', space: 'spaces', tab: 'tabs', tabGroup: 'tabGroups' };

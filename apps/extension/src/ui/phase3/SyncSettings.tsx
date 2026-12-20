@@ -16,6 +16,8 @@ export function syncCueOf(sync: SyncView | undefined): { state: 'synced' | 'sync
   const at = Math.max(server.lastSyncedAt ?? 0, drive.lastSyncedAt ?? 0) || undefined;
   const states = [server.state, drive.state];
   if (e2e.state === 'locked') return { state: 'locked', at };
+  // A switch that is stuck, or sending paused because another device still encrypts.
+  if (e2e.error) return { state: 'error', at };
   if (states.some((s) => s === 'unauthorized' || s === 'tooLarge' || s === 'permissionRemoved' || s === 'signInAgain') || server.blocked + drive.blocked > 0) return { state: 'error', at };
   if (states.includes('offline')) return { state: 'offline', at };
   if (states.some((s) => s === 'syncing' || s === 'testing' || s === 'connecting')) return { state: 'syncing', at };

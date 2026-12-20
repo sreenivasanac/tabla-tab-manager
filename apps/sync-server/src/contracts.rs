@@ -161,6 +161,9 @@ pub struct SyncPullResponse {
     pub has_more: bool,
     /// True when nothing was ever pushed. A client never takes this as "delete what you have".
     pub is_empty_store: bool,
+    /// Which database answered: made once, with the database. A reset server has another.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub store_id: Option<String>,
     pub items: Vec<SyncItem>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,

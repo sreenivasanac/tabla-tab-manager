@@ -138,6 +138,7 @@ pub async fn pull(State(state): State<AppState>, Query(query): Query<PullQuery>)
     // One read transaction: the cursor read first and the rows belong to the same snapshot.
     let mut tx = state.pool.begin().await?;
     let last_seq: i64 = sqlx::query_scalar("SELECT CAST(value AS INTEGER) FROM sync_meta WHERE key = 'last_seq'").fetch_one(&mut *tx).await?;
+    let store_id: Option<String> = sqlx::query_scalar("SELECT value FROM sync_meta WHERE key = 'store_id'").fetch_optional(&mut *tx).await?;
     let rows: Vec<StoredRow> = sqlx::query_as(
         "SELECT entity_type, entity_id, hlc, state, encrypted, payload_json, device_id, server_seq FROM sync_entities WHERE server_seq > ? ORDER BY server_seq LIMIT ?",
     )
@@ -151,5 +152,5 @@ pub async fn pull(State(state): State<AppState>, Query(query): Query<PullQuery>)
     // With more to come, the cursor is the last item handed out; otherwise it is the newest change.
     let server_cursor = if has_more { page.last().map(|r| r.7).unwrap_or(cursor) } else { last_seq };
     let items: Vec<SyncItem> = page.into_iter().filter_map(stored_item).collect();
-    Ok(no_store(Json(SyncPullResponse { schema_version: SCHEMA_VERSION, server_cursor: server_cursor.to_string(), has_more, is_empty_store: last_seq == 0, items, extra: Map::new() })))
+    Ok(no_store(Json(SyncPullResponse { schema_version: SCHEMA_VERSION, server_cursor: server_cursor.to_string(), has_more, is_empty_store: last_seq == 0, store_id, items, extra: Map::new() })))
 }

@@ -2,7 +2,7 @@ import { ulid } from 'ulid';
 import {
   ALARM, BRAND, DRAG_LOCK_RETRY_MS, LOCK, MAX_URL_LENGTH, LAZY_MATERIALIZE_NEIGHBORS, PARKED_GROUP_MARKER, PARKED_SOUND_GRACE_MIN, SEARCH_INDEX_MAX_SNAPSHOTS_PER_SPACE, SWITCH_FENCE_SETTLE_MS,
   BackupV1, SettingsSchema, SwRpcRequestSchema, builtInTheme, domainOf, isNewTabUrl, isRealWebsite, isRestorableUrl, looseUrlKey, normalizeRestorableUrl, parseTheme,
-  smartSessionTitle, strictUrlKey, SchemaVersionError, originOf,
+  smartSessionTitle, strictUrlKey, SchemaVersionError, originOf, redactShareKey,
   type BackupStatus, type DuplicateGroup, type ErrorCode, type McpWriteOp, type RuntimeView, type SnapshotView, type Space, type SwRpcRequest, type SwRpcResponse, type TabRecord, type UiIntent, type UndoEntryView, type UndoToast,
 } from '@tabla/shared-schema';
 import { findDuplicates } from '../importer/duplicates';
@@ -1197,7 +1197,9 @@ export class Engine extends EngineCore {
         return toast(`Cleared ${plural(n, 'unsaved window')}`, batchId);
       }
       case 'CREATE_SPACE': {
-        const { result: space, batchId } = await this.lib.commit((w) => w.create('spaces', this.lib.spaceFields(this.now(), { title: req.title.trim() || 'Untitled', groupId: req.groupId, color: req.color ?? 'blue', isTemporary: req.isTemporary, spaceKind: req.spaceKind })), { undoLabel: `Create space ${req.title}` });
+        // A name a person types can hold a share link: its key is cut off before it is stored or named in the undo record.
+        const title = redactShareKey(req.title).trim() || 'Untitled';
+        const { result: space, batchId } = await this.lib.commit((w) => w.create('spaces', this.lib.spaceFields(this.now(), { title, groupId: req.groupId, color: req.color ?? 'blue', isTemporary: req.isTemporary, spaceKind: req.spaceKind })), { undoLabel: `Create space ${title}` });
         if (req.fromTabIds?.length && req.fromSpaceId) await this.moveTabs(req.fromTabIds, req.fromSpaceId, space.id);
         if (req.openInWindowId !== undefined) await this.switchSpace(req.openInWindowId, space.id); else await toast(`Created ${space.title}`, batchId);
         return { spaceId: space.id };
@@ -1208,6 +1210,10 @@ export class Engine extends EngineCore {
         if (!space) throw new RpcError('NOT_FOUND', 'That space no longer exists.');
         const patch: Partial<Space> = { ...req.patch };
         if (patch.title !== undefined) { patch.title = patch.title.trim() || space.title; patch.isTemporary = false; patch.closedAt = undefined; } // naming an Unsaved session keeps it
+        // A name or note a person types can hold a share link: its key is cut off before the write
+        // (and the undo record made from it), as it is for a tab's address.
+        if (patch.title !== undefined) patch.title = redactShareKey(patch.title);
+        if (patch.description !== undefined) patch.description = redactShareKey(patch.description);
         if (patch.spaceKind !== undefined) {
           patch.spaceKindSource = 'user';
           // Work never mirrors. Knowledge mirrors to Kosha from now on when the person has set Kosha up and left auto-sync on.

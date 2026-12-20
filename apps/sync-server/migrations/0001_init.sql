@@ -7,6 +7,9 @@ CREATE TABLE sync_meta (
   value TEXT NOT NULL
 );
 INSERT INTO sync_meta (key, value) VALUES ('last_seq', '0');
+-- Which database this is. A client that sees another id knows the data it synced with is gone,
+-- even if a new database has since been filled up to the same sequence number.
+INSERT INTO sync_meta (key, value) VALUES ('store_id', lower(hex(randomblob(16))));
 
 -- One row per entity, replaced on every accepted push. `payload_json` is the client's payload as
 -- sent: readable fields, or an EncryptedPayloadV1 when the client encrypts (`encrypted` = 1).

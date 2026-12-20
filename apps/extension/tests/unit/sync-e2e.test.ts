@@ -256,16 +256,24 @@ describe('Google Drive app folder', () => {
     await a.fx.settle();
     for (const w of [a, b]) expect(await titles(w)).toEqual(['From B', 'Research']);
     expect(await tabUrls(b.engine, spaceId)).toEqual(urls('paper', 3));
+    // Each device has its own ops file and its own snapshot (written when it connected), and nothing else is there.
     const names = [...drive.files.keys()].sort();
-    expect(names).toEqual(['manifest.json', `ops/${a.engine.lib.deviceId}.jsonl`, `ops/${b.engine.lib.deviceId}.jsonl`].sort());
+    const [ida, idb] = [a.engine.lib.deviceId, b.engine.lib.deviceId];
+    expect(names).toEqual(['manifest.json', `ops/${ida}.jsonl`, `ops/${idb}.jsonl`, `snapshots/${ida}-latest.json`, `snapshots/${idb}-latest.json`].sort());
     // Every line of a device's file was written by that device, in the FolderSyncV1 shape.
-    for (const w of [a, b]) for (const line of drive.files.get(`ops/${w.engine.lib.deviceId}.jsonl`)!.content.trim().split('\n')) expect(JSON.parse(line)).toMatchObject({ deviceId: w.engine.lib.deviceId, item: { encrypted: false } });
-    expect(JSON.parse(drive.files.get('manifest.json')!.content).devices).toHaveProperty(a.engine.lib.deviceId);
+    for (const w of [a, b]) {
+      const lines = drive.files.get(`ops/${w.engine.lib.deviceId}.jsonl`)!.content.split('\n').filter(Boolean);
+      expect(lines.length).toBeGreaterThan(0);
+      for (const line of lines) expect(JSON.parse(line)).toMatchObject({ deviceId: w.engine.lib.deviceId, item: { encrypted: false } });
+      expect(JSON.parse(drive.files.get(`snapshots/${w.engine.lib.deviceId}-latest.json`)!.content)).toMatchObject({ deviceId: w.engine.lib.deviceId });
+    }
+    expect(JSON.parse(drive.files.get('manifest.json')!.content).devices).toHaveProperty(ida);
     // Settled: nothing more is appended.
-    const size = [...drive.files.values()].map((f) => f.content.length);
+    const sizes = () => names.filter((n) => n !== 'manifest.json').map((n) => drive.files.get(n)!.content.length);
+    const before = sizes();
     await rpc(a.engine, { type: 'SYNC_NOW', backend: 'gdrive' });
     await rpc(b.engine, { type: 'SYNC_NOW', backend: 'gdrive' });
-    expect([...drive.files.values()].filter((f) => f.id !== drive.files.get('manifest.json')!.id).map((f) => f.content.length)).toEqual(size.filter((_, i) => [...drive.files.keys()][i] !== 'manifest.json'));
+    expect(sizes()).toEqual(before);
   });
 
   it('a device that folded its ops into a snapshot is still read completely by one that joins later', async () => {
