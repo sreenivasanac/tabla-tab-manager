@@ -271,6 +271,8 @@ export interface CompanionView {
   state: 'disconnected' | 'connecting' | 'connected';
   /** Present while connected. */
   status?: CompanionStatus;
+  /** The last full library sent to the Mac app: its size, its checksum, and whether the Mac app verified the same checksum. */
+  snapshot?: { bytes: number; sha256: string; verified: boolean };
 }
 export interface AiView {
   providers: { appleIntelligence: boolean; anthropic: boolean; jev: boolean; localEmbeddings: boolean };

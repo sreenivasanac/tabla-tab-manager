@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { installed, namedSpace, pages, rpc, tabUrls, urls, type World } from './harness';
 import { FakeCompanion, KOSHA, connectKosha, fakeKosha, flush } from './phase2-helpers';
+import { ANTHROPIC_ENDPOINT, JEV_ENDPOINT } from '@tabla/shared-schema';
+// The two provider sites, as the origin patterns the browser is asked for.
+const CLAUDE_SITE = `${new URL(ANTHROPIC_ENDPOINT).origin}/*`;
+const JEV_SITE = `${new URL(JEV_ENDPOINT).origin}/*`;
+void CLAUDE_SITE; void JEV_SITE;
 
 /** A browser whose Mac app is running: the worker is restarted so it connects at start. */
 async function withCompanion(setup?: (c: FakeCompanion) => void): Promise<World & { win: number; companion: FakeCompanion }> {
@@ -140,7 +145,7 @@ describe('AI actions', () => {
 
   it('with only a Jev key: classify and moves work, naming and reorganize say what is missing', async () => {
     const w = await installed();
-    w.fx.grantedOrigins.add('https://api.typesafe.ai/*');
+    w.fx.grantedOrigins.add(JEV_SITE);
     await rpc(w.engine, { type: 'SAVE_SECRET_CONFIG', name: 'jev', value: 'jev-key' });
     const s = await namedSpace(w, 'Reading', urls('paper', 2));
     w.fx.fetchHandler = () => new Response(JSON.stringify({ answers: { kind: { choice: 'knowledge', confidence: 0.9 } } }));
@@ -149,17 +154,17 @@ describe('AI actions', () => {
     expect(await w.engine.lib.get('spaces', s.spaceId)).toMatchObject({ spaceKind: 'knowledge', spaceKindSource: 'ai', spaceKindConfidence: 0.9 });
     expect(await w.engine.handleMessage({ type: 'AI_SUGGEST_NAME', spaceId: s.spaceId })).toMatchObject({ ok: false, code: 'UNAVAILABLE', message: 'Suggest name needs the Mac app or a Claude key. Jev can classify and move tabs, not write names.' });
     expect(await w.engine.handleMessage({ type: 'AI_REORGANIZE', spaceId: s.spaceId })).toMatchObject({ ok: false, code: 'UNAVAILABLE' });
-    expect(w.fx.fetchLog.every((f) => f.url === 'https://api.typesafe.ai/v1/systemone')).toBe(true);
+    expect(w.fx.fetchLog.every((f) => f.url === JEV_ENDPOINT)).toBe(true);
   });
 
   it('a key cannot be saved without the site permission, and a removed permission turns its provider off', async () => {
     const w = await installed();
     expect(await w.engine.handleMessage({ type: 'SAVE_SECRET_CONFIG', name: 'anthropic', value: 'sk-ant-x' })).toMatchObject({ ok: false, code: 'PERMISSION_MISSING' });
     expect(await rpc(w.engine, { type: 'GET_SECRET_STATUS' })).toEqual({ anthropic: false, jev: false, kosha: false });
-    w.fx.grantedOrigins.add('https://api.anthropic.com/*');
+    w.fx.grantedOrigins.add(CLAUDE_SITE);
     await rpc(w.engine, { type: 'SAVE_SECRET_CONFIG', name: 'anthropic', value: 'sk-ant-x' });
     expect((await view(w)).ai).toMatchObject({ providers: { anthropic: true }, permissionRemoved: [], anthropicModel: 'claude-haiku-5-5' });
-    await w.fx.revokeOrigin('https://api.anthropic.com/*');
+    await w.fx.revokeOrigin(CLAUDE_SITE);
     await w.fx.settle();
     expect((await view(w)).ai).toMatchObject({ providers: { anthropic: false }, permissionRemoved: ['anthropic'], can: {} });
   });
@@ -248,13 +253,13 @@ describe('background classification', () => {
     expect(kosha.ofKind('space_upsert').map((p) => p.body.payload.spaceId).sort()).toEqual([sure.spaceId, sure2.spaceId].sort());
     expect(kosha.ofKind('space_upsert')[0]!.body.payload.spaceKindSource).toBe('ai');
     const notes = toasts.filter((t) => t.action === 'kosha-log').map((t) => t.message);
-    expect(notes.every((m) => /^\d+ spaces? synced to Kosha · View log$/.test(m))).toBe(true);
+    expect(notes.every((m) => /^\d+ spaces? synced to Kosha$/.test(m))).toBe(true);
     expect(notes.length).toBeLessThanOrEqual(2);
   });
 
   it('never spends a paid key in the background, waits while a reorganize preview is open, and asks again only when tabs change', async () => {
     const paid = await installed();
-    paid.fx.grantedOrigins.add('https://api.anthropic.com/*').add('https://api.typesafe.ai/*');
+    paid.fx.grantedOrigins.add(CLAUDE_SITE).add(JEV_SITE);
     await rpc(paid.engine, { type: 'SAVE_SECRET_CONFIG', name: 'anthropic', value: 'k' });
     await rpc(paid.engine, { type: 'SAVE_SECRET_CONFIG', name: 'jev', value: 'k' });
     await namedSpace(paid, 'Papers', urls('p', 2));

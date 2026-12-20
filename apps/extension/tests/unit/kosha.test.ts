@@ -2,6 +2,11 @@ import { describe, expect, it } from 'vitest';
 import { ALARM, KoshaCaptureEnvelopeV1, SAVE_DEBOUNCE_MS, createHlcClock, toSyncItem } from '@tabla/shared-schema';
 import { installed, namedSpace, rpc, startWorker, u, urls, type World } from './harness';
 import { KOSHA, connectKosha, fakeKosha, flush } from './phase2-helpers';
+import { ANTHROPIC_ENDPOINT, JEV_ENDPOINT } from '@tabla/shared-schema';
+// The two provider sites, as the origin patterns the browser is asked for.
+const CLAUDE_SITE = `${new URL(ANTHROPIC_ENDPOINT).origin}/*`;
+const JEV_SITE = `${new URL(JEV_ENDPOINT).origin}/*`;
+void CLAUDE_SITE; void JEV_SITE;
 
 /** A named Knowledge Space that mirrors to a connected Kosha. Returns it with the record ids of its tabs. */
 async function knowledge(w: World, title = 'Reading', n = 3) {
@@ -44,7 +49,7 @@ describe('Kosha mirror: consent, content and first sync', () => {
     const space = (await w.engine.lib.get('spaces', s.spaceId))!;
     expect(space.koshaSyncEnabled).toBe(true);
     expect(space.koshaLastSyncedAt).toBe(w.fx.clock.now());
-    expect(toasts.at(-1)).toEqual({ message: '1 space synced to Kosha · View log', action: 'kosha-log' });
+    expect(toasts.at(-1)).toEqual({ message: '1 space synced to Kosha', action: 'kosha-log' });
     expect((await rpc<any>(w.engine, { type: 'GET_STATE' })).runtime.kosha).toMatchObject({ state: 'connected', tokenSaved: true, url: KOSHA, pending: 0 });
   });
 
@@ -311,7 +316,7 @@ describe('secrets stay in this browser profile', () => {
     const w = await installed();
     fakeKosha(w);
     await connectKosha(w);
-    w.fx.grantedOrigins.add('https://api.anthropic.com/*').add('https://api.typesafe.ai/*');
+    w.fx.grantedOrigins.add(CLAUDE_SITE).add(JEV_SITE);
     await rpc(w.engine, { type: 'SAVE_SECRET_CONFIG', name: 'anthropic', value: 'sk-ant-SENTINEL-A' });
     await rpc(w.engine, { type: 'SAVE_SECRET_CONFIG', name: 'jev', value: 'jev-SENTINEL-J' });
     const s = await knowledge(w);

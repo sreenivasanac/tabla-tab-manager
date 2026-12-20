@@ -1,5 +1,5 @@
 import MiniSearch from 'minisearch';
-import { displayTitle, domainOf, looseUrlKey, type LibraryView, type Space, type SpaceKind, type TabRecord } from '@tabla/shared-schema';
+import { RRF_CANDIDATE_LIMIT, RRF_K, displayTitle, domainOf, looseUrlKey, type LibraryView, type SemanticHit, type Space, type SpaceKind, type TabRecord } from '@tabla/shared-schema';
 
 // Keyword search hosted in the long-lived UI page, so a query never waits for the service worker.
 // MiniSearch (BM25, prefix, fuzzy) ranks matches; local "frecency" (how often and how recently a
@@ -13,7 +13,7 @@ export interface SearchDoc {
 export interface SearchFilters { tabs: boolean; snapshots: boolean; archived: boolean; work: boolean; knowledge: boolean }
 export const DEFAULT_FILTERS: SearchFilters = { tabs: true, snapshots: true, archived: false, work: false, knowledge: false };
 export interface Frecency { looseUrlKey: string; openCount: number; lastOpenedAt: number }
-export interface SearchHit extends SearchDoc { score: number }
+export interface SearchHit extends SearchDoc { score: number; /** Found by meaning only: no word of the query is in it. */ byMeaning?: true }
 
 const STORE: Array<keyof SearchDoc> = ['kind', 'title', 'url', 'domain', 'spaceId', 'spaceTitle', 'spaceKind', 'archived', 'looseKey', 'at', 'tabId'];
 const DAY = 86_400_000;
@@ -165,4 +165,34 @@ export class SearchIndex {
   }
 
   get size(): number { return this.mini.documentCount; }
+
+  /** The indexed document of a saved tab, for a match the Mac app found by meaning. */
+  tabHit(tabId: string, filters: SearchFilters, spaceId?: string): SearchDoc | undefined {
+    if (!this.built || !this.mini.has(`t:${tabId}`)) return undefined;
+    const doc = { id: `t:${tabId}`, ...(this.mini.getStoredFields(`t:${tabId}`) as Omit<SearchDoc, 'id'>) };
+    return this.allows(doc, filters) && (!spaceId || doc.spaceId === spaceId) ? doc : undefined;
+  }
+}
+
+/**
+ * Keyword results and the Mac app's matches by meaning, fused by reciprocal rank: each list gives a
+ * result 1 / (k + rank), and the sums decide the order. A result in both lists rises; one found only
+ * by meaning is marked so. `docFor` supplies the document of a meaning match (and may refuse it,
+ * for a tab the filters hide or one that is gone). With no meaning matches the keyword list comes
+ * back untouched, in its own order.
+ */
+export function mergeSemanticHits(keyword: SearchHit[], semantic: SemanticHit[], docFor: (tabId: string) => SearchDoc | undefined, limit = 40, rrfK = RRF_K): SearchHit[] {
+  if (semantic.length === 0) return keyword;
+  const fused = new Map<string, { hit: SearchHit; score: number; first: number }>();
+  keyword.slice(0, RRF_CANDIDATE_LIMIT).forEach((hit, rank) => fused.set(hit.id, { hit, score: 1 / (rrfK + rank + 1), first: rank }));
+  let rank = 0;
+  for (const s of semantic.slice(0, RRF_CANDIDATE_LIMIT)) {
+    const id = `t:${s.tabId}`;
+    const known = fused.get(id);
+    if (known) { known.score += 1 / (rrfK + ++rank); continue; }
+    const doc = docFor(s.tabId);
+    if (!doc) continue; // not counted, so a hidden tab does not push the ones after it down
+    fused.set(id, { hit: { ...doc, score: 0, byMeaning: true }, score: 1 / (rrfK + ++rank), first: keyword.length + rank });
+  }
+  return [...fused.values()].sort((a, b) => b.score - a.score || a.first - b.first).slice(0, limit).map((x) => ({ ...x.hit, score: x.score }));
 }

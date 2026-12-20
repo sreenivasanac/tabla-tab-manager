@@ -1,5 +1,6 @@
 import { createContext, useContext } from 'react';
-import type { Space, SpaceColor, SpaceKind } from '@tabla/shared-schema';
+import type { AiClassifyResult, Space, SpaceColor, SpaceKind } from '@tabla/shared-schema';
+import { missingFor } from '../ai/router';
 import { SPACE_COLORS } from '@tabla/shared-schema';
 import { IS_MAC, formatShortcut, type ShortcutAction } from '../config/shortcuts';
 import type { Anchor, MenuItem } from './kit';
@@ -12,7 +13,8 @@ export type Overlay =
   | { kind: 'prompt'; title: string; label: string; placeholder?: string; initial?: string; confirm: string; run: (value: string) => void }
   | { kind: 'confirm'; title: string; body: string; confirm: string; danger?: boolean; run: (libraryHlc: string) => Promise<unknown> }
   | { kind: 'history' }
-  | { kind: 'settings'; tab?: string }
+  | { kind: 'settings'; tab?: string; focusLog?: boolean }
+  | { kind: 'reorganize'; spaceId: string; mode: 'reorganize' | 'moves' }
   | { kind: 'import' }
   | { kind: 'duplicates'; spaceId?: string }
   | { kind: 'shortcuts' };
@@ -26,7 +28,11 @@ export interface Ui {
   setSelected: (s: Set<string>) => void;
   renaming: string | null;
   setRenaming: (spaceId: string | null) => void;
+  /** An AI name being fetched, or fetched and waiting in the rename field. */
+  suggestion: NameSuggestion | null;
+  setSuggestion: (s: NameSuggestion | null) => void;
 }
+export interface NameSuggestion { spaceId: string; busy?: boolean; title?: string; provider?: string }
 export const UiContext = createContext<Ui>(null as never);
 export const useUiCtx = () => useContext(UiContext);
 
@@ -66,6 +72,35 @@ export const endTabDrag = () => { tabDrag = null; };
 /** The tabs being dragged, if this drag event is one of ours. */
 export const currentTabDrag = (e: React.DragEvent): TabDrag | null => (e.dataTransfer.types.includes(TAB_DRAG_TYPE) ? tabDrag : null);
 
+/**
+ * The AI entries of the Space menu. Each is enabled only when a provider that can do it is there;
+ * otherwise its hint says what is missing. An unnamed window gets none: the AI works on named Spaces.
+ */
+function aiMenuItems(space: Space, ui: Ui): MenuItem[] {
+  if (space.isTemporary || space.state !== 0) return [];
+  const ai = getState().runtime?.ai;
+  if (!ai) return [];
+  const available = ai.providers;
+  const off = (action: 'suggestName' | 'reorganize' | 'classify' | 'moves') => (ai.can[action] ? {} : { disabled: true, hint: missingFor(action, available).replace(/^[A-Za-z ]+ needs /, 'Needs ') });
+  return [
+    'sep',
+    { icon: 'sparkles', label: 'Suggest name', ...off('suggestName'), onSelect: () => void suggestName(space.id, ui) },
+    { icon: 'arrow', label: 'Find misplaced tabs…', ...off('moves'), onSelect: () => ui.open({ kind: 'reorganize', spaceId: space.id, mode: 'moves' }) },
+    { icon: 'layers', label: 'Reorganize tabs…', ...off('reorganize'), onSelect: () => ui.open({ kind: 'reorganize', spaceId: space.id, mode: 'reorganize' }) },
+    { icon: 'library', label: 'Classify as Work / Knowledge', ...off('classify'), onSelect: () => void rpc<AiClassifyResult>({ type: 'AI_CLASSIFY_SPACE', spaceId: space.id }).catch(() => undefined) },
+  ];
+}
+
+/** Asks for a name and opens the inline rename with it filled in: the person presses Enter to keep it. */
+export async function suggestName(spaceId: string, ui: Pick<Ui, 'setRenaming' | 'setSuggestion'>): Promise<void> {
+  ui.setSuggestion({ spaceId, busy: true });
+  try {
+    const res = await rpc<{ title: string; provider: string }>({ type: 'AI_SUGGEST_NAME', spaceId });
+    ui.setSuggestion({ spaceId, title: res.title, provider: res.provider });
+    ui.setRenaming(spaceId);
+  } catch { ui.setSuggestion(null); }
+}
+
 /** The Space menu, used from the header ⋮ and from sidebar rows. Order follows Workona's menu. */
 export function spaceMenuItems(space: Space, ui: Ui, opts: { isCurrent: boolean; isOpen: boolean }): MenuItem[] {
   const s = getState();
@@ -89,6 +124,7 @@ export function spaceMenuItems(space: Space, ui: Ui, opts: { isCurrent: boolean;
       { icon: 'plus' as const, label: 'New section…', onSelect: () => ui.open({ kind: 'prompt', title: 'New section', label: 'Section name', confirm: 'Create', run: async (title) => { const r = await rpc<{ groupId: string }>({ type: 'CREATE_GROUP', title }); act.update(space.id, { groupId: r.groupId }); } }) },
     ] },
     { icon: 'dup', label: 'Duplicate', onSelect: () => void rpc({ type: 'DUPLICATE_SPACE', spaceId: space.id }).catch(() => undefined) },
+    ...aiMenuItems(space, ui),
     'sep',
     ...(opts.isOpen ? [{ icon: 'x' as const, label: 'Close space', hint: ui.hint('close-space'), onSelect: () => act.closeSpace(space.id) }] : []),
     space.state === 1

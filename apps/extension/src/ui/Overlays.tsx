@@ -1,11 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { DuplicateGroup, ImportSummary, SnapshotView, Space, UndoEntryView } from '@tabla/shared-schema';
+import type { DuplicateGroup, ImportSummary, SemanticHit, SemanticSearchResult, SnapshotView, Space, UndoEntryView } from '@tabla/shared-schema';
 import { BUILT_IN_THEMES, displayTitle, domainOf, strictUrlKey } from '@tabla/shared-schema';
 import { DEFAULT_SHORTCUTS, SHORTCUT_LABELS, bindingsWith, formatShortcut, type ShortcutAction } from '../config/shortcuts';
 import { duplicateRows } from '../importer/duplicates';
-import { DEFAULT_FILTERS, type SearchFilters, type SearchHit } from '../search';
+import { DEFAULT_FILTERS, mergeSemanticHits, type SearchFilters, type SearchHit } from '../search';
 import { MOD, act, useUiCtx } from './context';
 import { Check, Favicon, Icon, Kbd, Modal, Seg, Toggle, clockTime, pickTextFile, plural, relativeTime } from './kit';
+import { HybridBadge } from './phase2/views';
+import { ReorganizeModal } from './ReorganizeModal';
 import { Settings } from './Settings';
 import { RpcFailure, currentSpace, getState, openSpaceIds, prepareSearch, rpc, searchIndex, showToast, tabsBySpace, useUi } from './store';
 
@@ -91,9 +93,46 @@ function Palette({ mode }: { mode: 'search' | 'commands' | 'switcher' }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [query, isCmd, filters, scope, commands, s.version, mode, indexed, s.runtime?.previousTab]);
 
+  // Matches by meaning from the Mac app arrive after the keyword results and are fused into them.
+  // They belong to one query: a late answer for an earlier query is dropped.
+  const hybrid = !!s.runtime?.ai.providers.localEmbeddings && mode === 'search' && !isCmd;
+  const [meaning, setMeaning] = useState<{ query: string; hits: SemanticHit[] } | null>(null);
+  const [merging, setMerging] = useState(false);
+  const asked = useRef(0);
+  useEffect(() => {
+    const q = query.trim();
+    if (!hybrid || q.length < 3) { setMeaning(null); setMerging(false); return; }
+    const mine = ++asked.current;
+    setMerging(true);
+    const timer = setTimeout(() => {
+      void rpc<SemanticSearchResult>({ type: 'SEARCH_SEMANTIC', query: q, limit: 40 }, { quiet: true })
+        .then((res) => { if (mine === asked.current) setMeaning(res.mode === 'hybrid' ? { query: q, hits: res.hits } : null); })
+        .catch(() => undefined)
+        .finally(() => { if (mine === asked.current) setMerging(false); });
+    }, 150);
+    return () => clearTimeout(timer);
+  }, [query, hybrid]);
+
+  const shown: Item[] = useMemo(() => {
+    if (!hybrid || !meaning || meaning.query !== query.trim() || meaning.hits.length === 0) return items;
+    const keyword = items.filter((i): i is Extract<Item, { kind: 'hit' }> => i.kind === 'hit').map((i) => i.hit);
+    const merged = mergeSemanticHits(keyword, meaning.hits, (tabId) => searchIndex.tabHit(tabId, filters, scope?.id));
+    return [...items.filter((i) => i.kind !== 'hit'), ...merged.map((hit) => ({ kind: 'hit' as const, hit }))];
+  }, [items, meaning, hybrid, query, filters, scope]);
+  // When matches by meaning are merged in, the cursor stays on the row it was on, wherever that row lands.
+  const selectedId = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    const id = selectedId.current;
+    if (id === undefined) return;
+    const now = shown.findIndex((i) => i.kind === 'hit' && i.hit.id === id);
+    if (now >= 0) setAt(now);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [meaning]);
+
   useEffect(() => { setAt(0); }, [query, isCmd, scope, filters, mode]);
   // A result set that shrank for any other reason (a library change) keeps the cursor on a real row.
-  useEffect(() => { setAt((a) => Math.min(a, Math.max(0, items.length - 1))); }, [items.length, at]);
+  useEffect(() => { setAt((a) => Math.min(a, Math.max(0, shown.length - 1))); }, [shown.length, at]);
+  useEffect(() => { const it = shown[at]; selectedId.current = it?.kind === 'hit' ? it.hit.id : undefined; }, [shown, at]);
   useEffect(() => { listRef.current?.querySelector('.pi.on')?.scrollIntoView({ block: 'nearest' }); }, [at]);
 
   const openItem = (item: Item, how: { copy?: boolean; background?: boolean } = {}) => {
@@ -112,10 +151,10 @@ function Palette({ mode }: { mode: 'search' | 'commands' | 'switcher' }) {
     // An IME uses Enter to accept a candidate: that Enter must not run anything.
     if (e.nativeEvent.isComposing) return;
     const input = e.currentTarget;
-    if (e.key === 'ArrowDown') { e.preventDefault(); setAt(items.length ? (at + 1) % items.length : 0); }
-    else if (e.key === 'ArrowUp') { e.preventDefault(); setAt(items.length ? (at - 1 + items.length) % items.length : 0); }
-    else if (e.key === 'Enter') { e.preventDefault(); const it = items[at]; if (it) openItem(it, { copy: e.metaKey || e.ctrlKey }); }
-    else if (e.key === 'ArrowRight' && input.selectionStart === query.length) { const it = items[at]; if (it?.kind === 'hit' && it.hit.kind === 'space' && mode !== 'switcher') { e.preventDefault(); setScope(s.spaces.get(it.hit.spaceId) ?? null); setQuery(''); } }
+    if (e.key === 'ArrowDown') { e.preventDefault(); setAt(shown.length ? (at + 1) % shown.length : 0); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); setAt(shown.length ? (at - 1 + shown.length) % shown.length : 0); }
+    else if (e.key === 'Enter') { e.preventDefault(); const it = shown[at]; if (it) openItem(it, { copy: e.metaKey || e.ctrlKey }); }
+    else if (e.key === 'ArrowRight' && input.selectionStart === query.length) { const it = shown[at]; if (it?.kind === 'hit' && it.hit.kind === 'space' && mode !== 'switcher') { e.preventDefault(); setScope(s.spaces.get(it.hit.spaceId) ?? null); setQuery(''); } }
     else if (e.key === 'Backspace' && query === '' && scope) { e.preventDefault(); setScope(null); }
   };
   const chip = (key: keyof SearchFilters, label: string, icon?: Parameters<typeof Icon>[0]['name']) => (
@@ -139,8 +178,8 @@ function Palette({ mode }: { mode: 'search' | 'commands' | 'switcher' }) {
       )}
       <div className="pg pal-list" id="pal-list" role="listbox" ref={listRef}>
         {isCmd && <div className="pg-h">Actions</div>}
-        {!isCmd && !query.trim() && items.length > 0 && <div className="pg-h">{mode === 'switcher' ? 'Recent spaces' : scope ? `Tabs in ${scope.title}` : 'Recent'}</div>}
-        {items.map((item, i) => {
+        {!isCmd && !query.trim() && shown.length > 0 && <div className="pg-h">{mode === 'switcher' ? 'Recent spaces' : scope ? `Tabs in ${scope.title}` : 'Recent'}</div>}
+        {shown.map((item, i) => {
           const on = i === at;
           const common = { role: 'option' as const, 'aria-selected': on, className: `pi ${on ? 'on' : ''}`, onMouseMove: () => setAt(i) };
           if (item.kind === 'cmd') return <button key={`c${i}`} {...common} disabled={item.cmd.disabled} style={item.cmd.disabled ? { opacity: 0.5 } : undefined} onClick={() => openItem(item)}><Icon name={item.cmd.icon} /><b>{item.cmd.label}</b>{item.cmd.note && <i>{item.cmd.note}</i>}{item.cmd.hint && <Kbd>{item.cmd.hint}</Kbd>}</button>;
@@ -150,13 +189,14 @@ function Palette({ mode }: { mode: 'search' | 'commands' | 'switcher' }) {
           const handlers = { onClick: (e: React.MouseEvent) => openItem(item, { copy: e.metaKey || e.ctrlKey }), onAuxClick: (e: React.MouseEvent) => { if (e.button === 1) openItem(item, { background: true }); } };
           if (h.kind === 'space') return <button key={h.id} {...common} {...handlers}><span className={`dot c-${sp?.color ?? 'neutral'}`} style={{ margin: '0 4px' }} /><b>{h.title}</b>{open.has(h.spaceId) && <span className="open">open</span>}<i>{h.archived ? 'archived space' : `space · ${plural(tabsBySpace(s).get(h.spaceId)?.length ?? 0, 'tab')}`}</i></button>;
           if (h.kind === 'snapshot') return <button key={h.id} {...common} {...handlers}><Icon name="history" /><b>{h.title}</b><i>snapshot · {h.spaceTitle} · {relativeTime(h.at)}</i></button>;
-          return <button key={h.id} {...common} {...handlers}><Favicon url={h.url} /><b title={h.url}>{h.title}</b>{open.has(h.spaceId) && <span className="open">open</span>}<span className={`spill c-${sp?.color ?? 'neutral'}`}>{h.spaceTitle}</span></button>;
+          return <button key={h.id} {...common} {...handlers}><Favicon url={h.url} /><b title={h.url}>{h.title}</b>{open.has(h.spaceId) && <span className="open">open</span>}{h.byMeaning && <span className="mean"><Icon name="sparkles" />by meaning</span>}<span className={`spill c-${sp?.color ?? 'neutral'}`}>{h.spaceTitle}</span></button>;
         })}
-        {items.length === 0 && <div className="empty" style={{ padding: '28px 16px' }}><strong>{isCmd ? 'No matching command' : query.trim() ? 'Nothing found' : 'Start typing to search'}</strong><span>{isCmd ? 'Delete “>” to search tabs and spaces instead.' : query.trim() ? 'Try fewer words, or turn on Archived or Snapshots.' : 'Tabs, spaces and recently closed tabs show up here.'}</span></div>}
+        {shown.length === 0 && <div className="empty" style={{ padding: '28px 16px' }}><strong>{isCmd ? 'No matching command' : query.trim() ? 'Nothing found' : 'Start typing to search'}</strong><span>{isCmd ? 'Delete “>” to search tabs and spaces instead.' : query.trim() ? 'Try fewer words, or turn on Archived or Snapshots.' : 'Tabs, spaces and recently closed tabs show up here.'}</span></div>}
       </div>
       <div className="pal-f">
         <span><Kbd>↑↓</Kbd>move</span>
         {isCmd ? <><span><Kbd>↵</Kbd>run</span><span><Kbd>⌫</Kbd>delete “&gt;” to search</span></> : <><span><Kbd>↵</Kbd>{mode === 'switcher' ? 'switch' : 'go to tab'}</span><span><Kbd>{MOD}↵</Kbd>{mode === 'switcher' ? 'new window' : 'open a copy'}</span><span className="hide-390"><Kbd>&gt;</Kbd>commands</span></>}
+        {hybrid && <HybridBadge merging={merging} />}
       </div>
     </Modal>
   );
@@ -470,7 +510,8 @@ export function Overlays() {
     case 'prompt': return <Prompt o={o} />;
     case 'confirm': return <Confirm o={o} />;
     case 'history': return <History />;
-    case 'settings': return <Settings initialTab={o.tab} />;
+    case 'settings': return <Settings initialTab={o.tab} focusLog={o.focusLog} />;
+    case 'reorganize': return <ReorganizeModal spaceId={o.spaceId} mode={o.mode} />;
     case 'import': return <ImportWizard />;
     case 'duplicates': return <Duplicates spaceId={o.spaceId} />;
     case 'shortcuts': return <ShortcutsSheet />;

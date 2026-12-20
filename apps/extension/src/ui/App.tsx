@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { UNDO_TOAST_MS } from '@tabla/shared-schema';
 import { actionFor, bindingsWith, formatShortcut, type ShortcutAction } from '../config/shortcuts';
-import { UiContext, act, type Overlay, type Ui } from './context';
+import { UiContext, act, type NameSuggestion, type Overlay, type Ui } from './context';
 import { Icon, Menu, copyText, type Anchor, type MenuItem } from './kit';
 import { Overlays } from './Overlays';
 import { Sidebar } from './Sidebar';
@@ -17,7 +17,10 @@ export function TablaApp() {
   const [overlay, setOverlay] = useState<Overlay>(null);
   const [menu, setMenu] = useState<{ anchor: Anchor; items: MenuItem[]; label: string; width?: number; align?: 'left' | 'right' } | null>(null);
   const [selected, setSelected] = useState<Set<string>>(new Set());
-  const [renaming, setRenaming] = useState<string | null>(null);
+  const [renaming, setRenamingRaw] = useState<string | null>(null);
+  const [suggestion, setSuggestion] = useState<NameSuggestion | null>(null);
+  // Leaving the rename field (saved or cancelled) also lets go of the suggestion that filled it.
+  const setRenaming = useCallback((id: string | null) => { setRenamingRaw(id); if (id === null) setSuggestion(null); }, []);
   const [drawer, setDrawer] = useState(false);
   const settings = s.runtime?.settings;
   const space = currentSpace(s);
@@ -26,8 +29,8 @@ export function TablaApp() {
   const ui: Ui = useMemo(() => ({
     overlay, open: setOverlay, hint: (a: ShortcutAction) => formatShortcut(bindings[a]),
     menu: (anchor, items, label, opts) => setMenu({ anchor, items, label, ...opts }),
-    selected, setSelected, renaming, setRenaming,
-  }), [overlay, bindings, selected, renaming]);
+    selected, setSelected, renaming, setRenaming, suggestion, setSuggestion,
+  }), [overlay, bindings, selected, renaming, suggestion, setRenaming]);
   // The Space shown in this window is renamed in the header; any other one inline in the sidebar.
 
   // Theme: applied through CSS custom properties whenever the config or the OS preference changes.
@@ -130,6 +133,7 @@ export function TablaApp() {
             <Icon name={toast.error ? 'alert' : 'check'} />
             <span>{toast.message}</span>
             {toast.batchId && <button className="btn sm" onClick={() => { act.undo(toast.batchId!); clearToast(toast.id); }}><Icon name="undo" sm />Undo</button>}
+            {toast.action === 'kosha-log' && <button className="btn sm link" onClick={() => { setOverlay({ kind: 'settings', tab: 'AI & Integrations', focusLog: true }); clearToast(toast.id); }}>View log</button>}
             {toast.switchBack && <button className="btn sm" onClick={() => { void rpc({ type: 'SWITCH_SPACE', windowId: toast.switchBack!.windowId, targetSpaceId: toast.switchBack!.spaceId }).catch(() => undefined); clearToast(toast.id); }}><Icon name="undo" sm />Undo</button>}
             <button className="ib" aria-label="Dismiss" style={{ color: 'inherit' }} onClick={() => clearToast(toast.id)}><Icon name="x" sm /></button>
           </div>

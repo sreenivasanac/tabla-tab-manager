@@ -60,7 +60,7 @@ export class Integrations {
       settings: () => e.settings,
       token: () => this.secrets.koshaToken,
       changed: () => e.scheduleEmit(),
-      synced: (count) => { void e.emit({ message: `${count} space${count === 1 ? '' : 's'} synced to Kosha · View log`, action: 'kosha-log' }); },
+      synced: (count) => { void e.emit({ message: `${count} space${count === 1 ? '' : 's'} synced to Kosha`, action: 'kosha-log' }); },
       random: () => Math.random(),
     });
   }
@@ -160,7 +160,7 @@ export class Integrations {
     const connected = this.bridge.state === 'connected';
     const status: CompanionStatus | undefined = connected ? this.status ?? { version: this.bridge.version ?? '', capabilities: this.bridge.capabilities, profiles: 1, folderSync: { mode: 'off' }, nativeBackup: {}, embeddings: { indexed: 0, total: 0 } } : undefined;
     return {
-      companion: { state: this.bridge.state, ...(status ? { status } : {}) },
+      companion: { state: this.bridge.state, ...(status ? { status } : {}), ...(connected && this.lastSnapshot ? { snapshot: { bytes: this.lastSnapshot.bytes, sha256: this.lastSnapshot.sent, verified: this.lastSnapshot.sent === this.lastSnapshot.acknowledged } } : {}) },
       ai: { providers, can: capabilityMap(providers), anthropicModel: this.e.settings.anthropicModel, permissionRemoved: this.permissionRemoved },
       kosha: this.kosha.view(),
     };

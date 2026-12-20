@@ -6,6 +6,11 @@ import { nextToClassify, tabsKey } from '../../src/ai/classifier';
 import { JevClient } from '../../src/ai/jev';
 import { firstJsonObject, promptSpace, shortlistSpaces, type PromptSpace } from '../../src/ai/prompts';
 import { capabilityMap, mayRunUnasked, missingFor, providerFor } from '../../src/ai/router';
+import { ANTHROPIC_ENDPOINT, JEV_ENDPOINT } from '@tabla/shared-schema';
+// The two provider sites, as the origin patterns the browser is asked for.
+const CLAUDE_SITE = `${new URL(ANTHROPIC_ENDPOINT).origin}/*`;
+const JEV_SITE = `${new URL(JEV_ENDPOINT).origin}/*`;
+void CLAUDE_SITE; void JEV_SITE;
 
 const space = (id: string, title: string, tabs: Array<[string, string]>): PromptSpace => ({ id, title, tabs: tabs.map(([t, url], i) => ({ id: `${id}-t${i + 1}`, title: t, url })) });
 const inbox = space('inbox', 'Inbox', [['Lamport timestamps', 'papers.example.org/lamport'], ['Sourdough starter', 'bread.example.com/starter'], ['Quarterly invoice', 'billing.example.com/q3']]);
@@ -79,7 +84,7 @@ describe('Anthropic client', () => {
     const { fetch, calls } = fakeFetch(claude('{"title": "Clock papers"}'));
     expect(await new AnthropicClient(fetch, 'sk-ant-test', 'claude-haiku-5-5').suggestName(inbox)).toBe('Clock papers');
     const { url, init, body } = calls[0]!;
-    expect(url).toBe('https://api.anthropic.com/v1/messages');
+    expect(url).toBe(ANTHROPIC_ENDPOINT);
     expect(init.headers).toMatchObject({ 'x-api-key': 'sk-ant-test', 'anthropic-version': '2023-06-01', 'anthropic-dangerous-direct-browser-access': 'true' });
     expect(body.model).toBe('claude-haiku-5-5');
     expect(body.output_config).toEqual({ effort: 'low' });
@@ -126,7 +131,7 @@ describe('Jev client', () => {
   it('classifies with one choice question and reads the choice and its confidence', async () => {
     const { fetch, calls } = fakeFetch({ answers: { kind: { choice: 'knowledge', confidence: 0.88 } } });
     expect(await new JevClient(fetch, 'jev-key').classify(inbox)).toEqual({ spaceKind: 'knowledge', confidence: 0.88, rationale: '', provider: 'jev' });
-    expect(calls[0]!.url).toBe('https://api.typesafe.ai/v1/systemone');
+    expect(calls[0]!.url).toBe(JEV_ENDPOINT);
     expect((calls[0]!.init.headers as Record<string, string>).authorization).toBe('Bearer jev-key');
     expect(calls[0]!.body.model).toBe('jev-latest');
     expect(calls[0]!.body.questions.kind).toMatchObject({ type: 'choice', criteria: { work: expect.any(String), knowledge: expect.any(String) } });
