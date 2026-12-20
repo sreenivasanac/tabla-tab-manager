@@ -1078,7 +1078,7 @@ export class EngineCore {
    * marked "saved, not loaded" for that binding, and a tab another device removed is let go of.
    * No browser tab is ever opened or closed by this: a page that is on screen stays on screen.
    */
-  async applyRemoteDelta(items: unknown[], opts: { syncBackendKey?: string } = {}): Promise<{ applied: number; libraryHlc: string; acceptedKeys: string[] }> {
+  async applyRemoteDelta(items: unknown[], opts: { syncBackendKey?: string; /** `<type>/<id>` of items the source holds in a form it should not keep (readable where it should be encrypted, or the reverse): they stay owed to it. */ owedBack?: ReadonlySet<string> } = {}): Promise<{ applied: number; libraryHlc: string; acceptedKeys: string[] }> {
     // Where the items came from. It decides the outbox marks (`pushedHlcByBackend`) below, and it
     // travels with the commit so the change is not sent back to its own source.
     const source = opts.syncBackendKey ?? NATIVE_BACKEND_KEY;
@@ -1105,7 +1105,7 @@ export class EngineCore {
         const marks: Record<string, string> = { ...(local?.pushedHlcByBackend ?? {}) };
         if (changed) for (const key of Object.keys(marks)) if (key !== source) delete marks[key];
         if (source !== NATIVE_BACKEND_KEY) {
-          if (canonicalJson(stripLocalOnly(store, merged as never)) === canonicalJson(stripLocalOnly(store, entity as never))) marks[source] = merged.hlc;
+          if (!opts.owedBack?.has(`${syncType[store]}/${entity.id}`) && canonicalJson(stripLocalOnly(store, merged as never)) === canonicalJson(stripLocalOnly(store, entity as never))) marks[source] = merged.hlc;
           else delete marks[source];
         }
         const marksChanged = canonicalJson(marks) !== canonicalJson(local?.pushedHlcByBackend ?? {});

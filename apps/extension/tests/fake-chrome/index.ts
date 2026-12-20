@@ -12,6 +12,10 @@ class Ev {
   async emit(...args: unknown[]) {
     for (const l of [...this.listeners]) await l(...args);
   }
+  /** Delivers a runtime message the way the browser does, with its sender, and resolves with what each listener answered. */
+  emitWithResponse(message: unknown, sender: unknown): Promise<unknown[]> {
+    return Promise.all(this.listeners.map((l) => new Promise<unknown>((resolve) => { if (l(message, sender, resolve) !== true) resolve(undefined); })));
+  }
 }
 
 export interface FakeTab {

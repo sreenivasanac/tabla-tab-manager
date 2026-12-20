@@ -11,8 +11,8 @@ export interface DriveContext {
   fetch: Fetch;
   /** `https://www.googleapis.com` in production. */
   apiBase: string;
-  /** A valid access token, refreshed silently when it is about to run out. Throws SyncAuthError when the person must sign in again. */
-  token(): Promise<string>;
+  /** A valid access token, refreshed silently when it is about to run out (or when `renew` asks). Throws SyncAuthError when the person must sign in again. */
+  token(renew?: boolean): Promise<string>;
   deviceId: string;
   label(): string;
   now(): number;
@@ -43,11 +43,14 @@ export class GoogleDriveAppDataAdapter implements SyncBackend {
   constructor(private readonly ctx: DriveContext) { this.accountId = ctx.clientId; }
 
   private async call(path: string, init: RequestInit = {}): Promise<Response> {
-    const token = await this.ctx.token();
-    let res: Response;
-    try {
-      res = await this.ctx.fetch(`${this.ctx.apiBase}${path}`, { ...init, credentials: 'omit', cache: 'no-store', headers: { authorization: `Bearer ${token}`, ...(init.headers as Record<string, string> | undefined) } });
-    } catch { throw new SyncHttpError(0, 'Google Drive could not be reached.'); }
+    const send = async (token: string) => {
+      try {
+        return await this.ctx.fetch(`${this.ctx.apiBase}${path}`, { ...init, credentials: 'omit', cache: 'no-store', headers: { authorization: `Bearer ${token}`, ...(init.headers as Record<string, string> | undefined) } });
+      } catch { throw new SyncHttpError(0, 'Google Drive could not be reached.'); }
+    };
+    let res = await send(await this.ctx.token());
+    // A token Google no longer takes (revoked, or expired early) is renewed once, without showing anything.
+    if (res.status === 401) res = await send(await this.ctx.token(true));
     if (res.status === 401) throw new SyncAuthError('Google signed Tabla out.');
     if (!res.ok) {
       const retry = Number(res.headers.get('retry-after'));

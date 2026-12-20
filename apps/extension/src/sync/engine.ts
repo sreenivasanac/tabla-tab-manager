@@ -132,7 +132,7 @@ export class SyncEngine {
     if (!this.enabled(key)) return undefined;
     if (key === 'server') return this.server();
     this.drive ??= new GoogleDriveAppDataAdapter({
-      fetch: (u, i) => this.e.p.fetch(u, i), apiBase: this.driveApiBase, token: () => this.driveToken(), deviceId: this.e.lib.deviceId, label: () => this.e.profileLabel, now: () => this.e.now(), clientId: this.config.gdriveClientId,
+      fetch: (u, i) => this.e.p.fetch(u, i), apiBase: this.driveApiBase, token: (renew) => this.driveToken(renew), deviceId: this.e.lib.deviceId, label: () => this.e.profileLabel, now: () => this.e.now(), clientId: this.config.gdriveClientId,
       snapshotItems: async () => ({ items: await this.encodeAll(), libraryHlc: this.e.lib.libraryHlc() }),
     });
     return this.drive;
@@ -230,6 +230,8 @@ export class SyncEngine {
     rt.running = true;
     this.e.scheduleEmit();
     try {
+      // After anything was sent or merged, one more pull: it moves the cursor past this device's own
+      // writes (so a destination that later holds less is noticed) and brings in what others wrote meanwhile.
       for (let round = 0; round < MAX_ROUNDS; round++) {
         if (!(await this.pullAll(backend, epoch))) return;
         if (!(await this.pushAll(backend, epoch))) break;
@@ -284,10 +286,17 @@ export class SyncEngine {
     await this.e.lib.setMeta('syncCursors', this.cursors);
   }
 
-  /** Readable items, or null when one cannot be read: sync is then locked and nothing of the page is used. */
-  private async decryptAll(items: SyncItem[]): Promise<SyncItem[] | null> {
+  /**
+   * Readable items, or null when one cannot be read: sync is then locked and nothing of the page is
+   * used. `owedBack` names the items that arrived in the other form than this device now sends
+   * (readable after encryption was switched on, encrypted after it was switched off): merging them
+   * must not count as "the destination holds this", or they would never be sent in the new form.
+   */
+  private async decryptAll(items: SyncItem[]): Promise<{ items: SyncItem[]; owedBack: Set<string> } | null> {
     const out: SyncItem[] = [];
+    const owedBack = new Set<string>();
     for (const item of items) {
+      if (item.encrypted !== this.e2e.enabled) owedBack.add(`${item.entityType}/${item.entityId}`);
       if (!item.encrypted) { out.push(item); continue; }
       try {
         if (!this.key) throw new SyncCryptoError('no key');
@@ -298,7 +307,7 @@ export class SyncEngine {
         return null;
       }
     }
-    return out;
+    return { items: out, owedBack };
   }
 
   private async lock(sample: EncryptedItem): Promise<void> {
@@ -325,7 +334,7 @@ export class SyncEngine {
       const readable = await this.decryptAll(page.items);
       if (!readable) return false;
       this.check(epoch);
-      if (readable.length) await this.e.applyRemoteDelta(readable, { syncBackendKey: backend.key });
+      if (readable.items.length) await this.e.applyRemoteDelta(readable.items, { syncBackendKey: backend.key, owedBack: readable.owedBack });
       cursor = page.serverCursor;
       await this.saveCursor(backend, cursor);
       if (!page.hasMore) return true;
@@ -370,9 +379,9 @@ export class SyncEngine {
   }
 
   /**
-   * Sends what is owed, in batches of at most 1 MiB. True when a conflict was merged, which calls
-   * for another round. A rejection stops the batches that have not gone out yet: the items in them
-   * may depend on the one refused, and they stay owed.
+   * Sends what is owed, in batches of at most 1 MiB. True when anything was sent or a conflict was
+   * merged, which calls for another round. A rejection stops the batches that have not gone out
+   * yet: the items in them may depend on the one refused, and they stay owed.
    */
   private async pushAll(backend: SyncBackend, epoch: number): Promise<boolean> {
     const rt = this.rt[backend.key];
@@ -390,7 +399,7 @@ export class SyncEngine {
       if (last && last.bytes + size <= rt.maxBytes) { last.items.push(item); last.acks.push(ack); last.bytes += size; }
       else batches.push({ items: [item], acks: [ack], bytes: overhead + size });
     }
-    let merged = false;
+    let moved = false;
     for (const batch of batches) {
       this.check(epoch);
       let res: SyncPushResponse;
@@ -406,13 +415,13 @@ export class SyncEngine {
       const keyOf = (x: { entityType: string; entityId: string }) => `${x.entityType}/${x.entityId}`;
       const refused = new Set([...res.rejected, ...res.conflicts].map(keyOf));
       // Compare-and-set: an entity that changed while the request was in flight keeps no mark.
-      await this.e.lib.ackPushed(backend.key, batch.acks.filter((a) => !refused.has(`${SYNC_TYPE[a.store]}/${a.id}`)), clockPrint);
+      if ((await this.e.lib.ackPushed(backend.key, batch.acks.filter((a) => !refused.has(`${SYNC_TYPE[a.store]}/${a.id}`)), clockPrint)) > 0) moved = true;
       this.reportProgress(backend.key);
       if (res.conflicts.length) {
         const theirs = await this.decryptAll(res.conflicts.map((c) => c.serverItem));
         if (!theirs) return false;
-        await this.e.applyRemoteDelta(theirs, { syncBackendKey: backend.key });
-        merged = true;
+        await this.e.applyRemoteDelta(theirs.items, { syncBackendKey: backend.key, owedBack: theirs.owedBack });
+        moved = true;
       }
       if (res.rejected.length) {
         for (const r of res.rejected) {
@@ -422,10 +431,10 @@ export class SyncEngine {
           if (r.code === 'too_large' || r.code === 'schema' || (r.code === 'invalid' && strikes >= SYNC_INVALID_STRIKES)) await this.block(backend.key, r, r.code, r.message);
         }
         this.schedule(backend.key, SYNC_RETRY_BASE_MS);
-        break;
+        return false;
       }
     }
-    return merged;
+    return moved;
   }
 
   // ------------------------------------------------------------------------------------------
@@ -540,9 +549,9 @@ export class SyncEngine {
   }
 
   /** The current access token, renewed without showing anything when it has a minute or less left. */
-  private async driveToken(): Promise<string> {
+  private async driveToken(renew = false): Promise<string> {
     const { gdriveAccessToken: token, gdriveTokenExpiresAt: until } = this.secrets;
-    return token && until !== undefined && until - this.e.now() > 60_000 ? token : this.signIn(false);
+    return !renew && token && until !== undefined && until - this.e.now() > 60_000 ? token : this.signIn(false);
   }
 
   // ------------------------------------------------------------------------------------------
@@ -643,6 +652,16 @@ export class SyncEngine {
       for (const row of await tx.store.getAll()) { const clean = deep(row); if (clean) { await tx.store.put(clean as never); cleaned += 1; } }
       await tx.done;
     }
+    // Local bookkeeping holds text too: the Kosha log, and Kosha sends that are queued to go out.
+    // Secrets and the encryption key are left alone (they are not text a page or a person wrote).
+    for (const key of await this.e.lib.db.getAllKeys('meta')) {
+      if (key === 'secrets' || key === 'syncSecrets' || key === 'e2eKey') continue;
+      const value = await this.e.lib.db.get('meta', key);
+      const clean = value === undefined || value instanceof CryptoKey ? null : deep(value);
+      if (clean !== null) { await this.e.lib.setMeta(key, clean); cleaned += 1; }
+    }
+    // The Kosha mirror holds its queue and log in memory: it reads the cleaned copies back.
+    await this.e.integrations.kosha.load();
     return cleaned;
   }
 
@@ -724,7 +743,11 @@ export class SyncEngine {
     await this.e.lib.setMeta('syncSecrets', this.secrets);
     Object.assign(this.rt.server, { error: undefined, message: undefined, failures: 0, serverErrors: 0, notBefore: 0, maxBytes: SYNC_PUSH_MAX_BYTES });
     // A host that is new here may already sit in saved tabs with its keys: those are cleaned before anything is sent.
-    if (setShareLinkHosts(this.customShareHosts()).length > 0) await this.redactionSweep();
+    if (setShareLinkHosts(this.customShareHosts()).length > 0 && (await this.redactionSweep()) > 0 && this.e.settings.backupEnabled) {
+      // The newest backup file is written again now, so it no longer holds what was just cleaned.
+      // Daily files from before today cannot be rewritten; they age out with the 14-day retention.
+      this.e.spawn(this.e.backup.run());
+    }
     await this.onPermissionsChanged();
     if (this.enabled('server')) { this.rt.server.testing = true; await this.run('server', true); }
     await this.e.emit();
