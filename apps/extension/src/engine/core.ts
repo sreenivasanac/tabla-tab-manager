@@ -1313,12 +1313,12 @@ export class EngineCore {
     await this.onTabEvent(tab.windowId);
   }
 
-  async onTabUpdated(tabId: number, change: { url?: string; title?: string; pinned?: boolean; status?: string; audible?: boolean; discarded?: boolean; groupId?: number; mutedInfo?: unknown }, tab: Tab): Promise<void> {
+  async onTabUpdated(tabId: number, change: { url?: string; title?: string; pinned?: boolean; status?: string; audible?: boolean; discarded?: boolean; groupId?: number; splitViewId?: number; mutedInfo?: unknown }, tab: Tab): Promise<void> {
     await this.ready;
     if (this.isHome(tab)) { if (change.pinned === false || change.url !== undefined) await this.guardHomeTab(tab.windowId, false); return; }
     if (change.url !== undefined && !this.restoring) await this.syncBackgroundTab(tabId, tab);
     if (change.audible !== undefined || change.mutedInfo !== undefined || change.discarded !== undefined) this.scheduleEmit();
-    if (change.url !== undefined || change.title !== undefined || change.pinned !== undefined || change.groupId !== undefined || change.status === 'complete') await this.onTabEvent(tab.windowId);
+    if (change.url !== undefined || change.title !== undefined || change.pinned !== undefined || change.groupId !== undefined || change.splitViewId !== undefined || change.status === 'complete') await this.onTabEvent(tab.windowId);
   }
 
   async onTabRemoved(tabId: number, info: { windowId: number; isWindowClosing: boolean }): Promise<void> {

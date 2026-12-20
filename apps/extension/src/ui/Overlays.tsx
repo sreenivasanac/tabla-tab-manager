@@ -384,7 +384,8 @@ function ImportWizard() {
   const close = () => ui.open(null);
   const choose = async () => {
     setError(null);
-    const text = await pickTextFile();
+    let text: string | null;
+    try { text = await pickTextFile(); } catch (err) { setError(`Could not read that file: ${(err as Error).message}`); return; }
     if (text === null) return;
     try { setPreview(await rpc<ImportSummary>({ type: 'PREVIEW_WORKONA', rawJson: text }, { quiet: true })); setRaw(text); } catch (err) { setError((err as Error).message); }
   };

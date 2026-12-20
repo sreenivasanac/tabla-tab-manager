@@ -78,13 +78,16 @@ export class BackupManager {
     try {
       const id = await this.p.chrome.downloads.download({ url, filename: `${this.folder()}/${name}`, conflictAction: 'overwrite', saveAs: false });
       let timer: unknown;
+      let timedOut = false;
       const state = this.finished.get(id) ?? (await new Promise<'complete' | 'interrupted'>((resolve) => {
         this.waiters.set(id, resolve);
-        timer = this.p.clock.setTimeout(() => resolve('interrupted'), 60_000);
+        timer = this.p.clock.setTimeout(() => { timedOut = true; resolve('interrupted'); }, 60_000);
       }));
       this.p.clock.clearTimeout(timer);
       this.waiters.delete(id);
       this.finished.delete(id);
+      // Cancel a stalled download so it cannot finish late and race a retry against latest.json.
+      if (timedOut) await this.p.chrome.downloads.cancel?.(id).catch(() => undefined);
       return { id, ok: state === 'complete' };
     } finally {
       await this.p.revokeBlobUrl(url);

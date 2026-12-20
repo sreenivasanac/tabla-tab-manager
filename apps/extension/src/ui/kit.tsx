@@ -187,13 +187,17 @@ export async function copyText(text: string): Promise<void> {
   await navigator.clipboard.writeText(text);
 }
 
-/** Opens a file picker and resolves with the chosen file's text, or null if cancelled. */
+/** Opens a file picker and resolves with the chosen file's text, or null if cancelled. Rejects if reading fails. */
 export function pickTextFile(accept = 'application/json,.json'): Promise<string | null> {
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     const input = document.createElement('input');
     input.type = 'file';
     input.accept = accept;
-    input.onchange = async () => resolve(input.files?.[0] ? await input.files[0].text() : null);
+    input.onchange = () => {
+      const file = input.files?.[0];
+      if (!file) resolve(null);
+      else void file.text().then(resolve, reject);
+    };
     input.oncancel = () => resolve(null);
     input.click();
   });

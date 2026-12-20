@@ -158,9 +158,9 @@ describe('review round 3 regressions', () => {
 
   it('duplicateRows in Same page mode never puts one tab in two rows', () => {
     const groups = findDuplicates([
-      { id: 't1', spaceId: 's', strictUrlKey: 'https://a.com/', looseUrlKey: 'a.com/', title: 'A', url: 'https://a.com/', order: 0 },
-      { id: 't2', spaceId: 's', strictUrlKey: 'https://a.com/', looseUrlKey: 'a.com/', title: 'A', url: 'https://a.com/', order: 1 },
-      { id: 't3', spaceId: 's', strictUrlKey: 'https://a.com/?utm_source=x', looseUrlKey: 'a.com/', title: 'A', url: 'https://a.com/?utm_source=x', order: 2 },
+      { id: 't1', spaceId: 's', strictUrlKey: 'https://a.example.com/', looseUrlKey: 'a.example.com/', title: 'A', url: 'https://a.example.com/', order: 0 },
+      { id: 't2', spaceId: 's', strictUrlKey: 'https://a.example.com/', looseUrlKey: 'a.example.com/', title: 'A', url: 'https://a.example.com/', order: 1 },
+      { id: 't3', spaceId: 's', strictUrlKey: 'https://a.example.com/?utm_source=x', looseUrlKey: 'a.example.com/', title: 'A', url: 'https://a.example.com/?utm_source=x', order: 2 },
     ]);
     const rows = duplicateRows(groups, 'loose');
     const seen = rows.flatMap((r) => r.tabs.map((t) => t.id));
@@ -195,5 +195,62 @@ describe('review round 3 regressions', () => {
     const reversed = [...tabs].reverse().map((t) => t.id);
     await rpc(w.engine, { type: 'REORDER_TABS', spaceId: a.spaceId, orderedIds: reversed });
     expect((await w.engine.lib.tabsOf(a.spaceId)).map((t) => t.id)).toEqual(reversed);
+  });
+
+  it('Split View updates trigger save, restore via createSplit, and degrade cleanly when createSplit is absent', async () => {
+    const w = await installed();
+    await rpc(w.engine, { type: 'UPDATE_SETTINGS', patch: { switchMode: 'close' } });
+    const a = await namedSpace(w, 'A', urls('a', 3));
+    const winTabs = w.fx.windows.get(a.windowId)!.tabs;
+    const t0 = winTabs.find((t) => t.url === u('a/0'))!;
+    const t1 = winTabs.find((t) => t.url === u('a/1'))!;
+    await w.fx.userSplit(t0.id, t1.id);
+    await w.fx.advance(2500);
+    const saved = await w.engine.lib.tabsOf(a.spaceId);
+    const p0 = saved.find((t) => t.url === u('a/0'))?.splitViewPairId;
+    const p1 = saved.find((t) => t.url === u('a/1'))?.splitViewPairId;
+    expect(p0).toBeTruthy();
+    expect(p0).toBe(p1);
+
+    await rpc(w.engine, { type: 'CLOSE_SPACE', spaceId: a.spaceId });
+    await rpc(w.engine, { type: 'SWITCH_SPACE', windowId: w.win, targetSpaceId: a.spaceId });
+    await w.fx.settle();
+    expect(w.fx.calls.some((c) => c.method === 'tabs.createSplit')).toBe(true);
+
+    // Without Chrome 155+ createSplit support, reopening still succeeds with all tabs intact.
+    await rpc(w.engine, { type: 'CLOSE_SPACE', spaceId: a.spaceId });
+    delete (w.fx.platform(w.db).chrome.tabs as { createSplit?: unknown }).createSplit;
+    await rpc(w.engine, { type: 'SWITCH_SPACE', windowId: w.win, targetSpaceId: a.spaceId });
+    await w.fx.settle();
+    expect(await tabUrls(w.engine, a.spaceId)).toEqual(urls('a', 3));
+  });
+
+  it('concurrent Snapshots.record calls assign unique seq values and honor the per-Space cap', async () => {
+    const w = await installed();
+    const spaceId = '01JCONCURRENTSNAPSHOT00001';
+    for (let i = 0; i < 499; i++) {
+      await w.engine.snaps.record(spaceId, { tabs: [{ id: `t${i}`, url: u(`s/${i}`), title: `T${i}`, pinned: false }] }, 'seed', 1_000_000 + i, true);
+    }
+    await Promise.all([
+      w.engine.snaps.record(spaceId, { tabs: [{ id: 'ta', url: u('s/a'), title: 'A', pinned: false }] }, 'a', 2_000_001, true),
+      w.engine.snaps.record(spaceId, { tabs: [{ id: 'tb', url: u('s/b'), title: 'B', pinned: false }] }, 'b', 2_000_002, true),
+    ]);
+    const rows = await w.engine.lib.db.getAllFromIndex('versions', 'bySpaceSeq', IDBKeyRange.bound([spaceId, 0], [spaceId, Number.MAX_SAFE_INTEGER]));
+    expect(rows.length).toBeLessThanOrEqual(500);
+    const seqs = rows.map((r) => r.seq);
+    expect(new Set(seqs).size).toBe(seqs.length);
+  });
+
+  it('cancels a stalled backup download on the 60 s timeout', async () => {
+    const w = await installed();
+    await namedSpace(w, 'A', urls('a', 1));
+    await w.fx.settle();
+    w.fx.manualDownloads = true;
+    const runPromise = w.engine.backup.run(true);
+    for (let i = 0; i < 50 && !w.fx.downloadsLog.some((d) => d.state === 'in_progress'); i++) await new Promise((r) => setImmediate(r));
+    await w.fx.advance(61_000);
+    const status = await runPromise;
+    expect(status.state).toBe('interrupted');
+    expect(w.fx.calls.some((c) => c.method === 'downloads.cancel')).toBe(true);
   });
 });

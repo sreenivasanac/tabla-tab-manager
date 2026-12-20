@@ -42,6 +42,9 @@ describe('privacy of committed files', () => {
   });
 
   it('research notes and the harness config are untouched', () => {
-    expect(execSync('git diff main -- docs/research .t3/harness.json', { cwd: ROOT, encoding: 'utf8' })).toBe('');
+    const base = (() => {
+      try { execSync('git rev-parse --verify main', { cwd: ROOT, stdio: 'ignore' }); return 'main'; } catch { return 'origin/main'; }
+    })();
+    expect(execSync(`git diff ${base} -- docs/research .t3/harness.json`, { cwd: ROOT, encoding: 'utf8' })).toBe('');
   });
 });

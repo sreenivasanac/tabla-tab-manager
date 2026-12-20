@@ -509,6 +509,11 @@ export class FakeChrome {
       },
       search: async (q: { id?: number }) => this.downloadsLog.filter((d) => q.id === undefined || d.id === q.id).map((d) => ({ id: d.id, filename: `/Users/test/Downloads/${d.filename}`, state: d.state, exists: !this.missingFiles.has(d.id) })),
       erase: async (q: { id?: number }) => { this.calls.push({ method: 'downloads.erase', args: [q] }); return []; },
+      cancel: async (id: number) => {
+        this.calls.push({ method: 'downloads.cancel', args: [id] });
+        const d = this.downloadsLog.find((x) => x.id === id);
+        if (d && d.state === 'in_progress') d.state = 'interrupted';
+      },
       removeFile: async (id: number) => {
         this.calls.push({ method: 'downloads.removeFile', args: [id] });
         if (this.unremovable.has(id)) throw new Error('Download file already deleted or in use');

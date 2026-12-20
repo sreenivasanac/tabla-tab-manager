@@ -39,7 +39,8 @@ function Appearance() {
   };
   const importTheme = async () => {
     setError(null);
-    const text = await pickTextFile();
+    let text: string | null;
+    try { text = await pickTextFile(); } catch (err) { setError(`Could not read that file: ${(err as Error).message}`); return; }
     if (text === null) return;
     try { await rpc({ type: 'UPDATE_THEME', customTheme: JSON.parse(text) }, { quiet: true }); showToast({ message: 'Theme applied' }); }
     catch (err) { setError(err instanceof RpcFailure && err.code === 'SCHEMA_VERSION' ? err.message : 'That file is not a theme Tabla can read. It needs the eight base colours for Dark and Light (or one flat "colors" list), each as #rrggbb or oklch(). Nothing was changed.'); }
@@ -164,7 +165,8 @@ function Backups() {
   };
   const restore = async () => {
     setError(null);
-    const text = await pickTextFile();
+    let text: string | null;
+    try { text = await pickTextFile(); } catch (err) { setError(`Could not read that file: ${(err as Error).message}`); return; }
     if (text === null) return;
     ui.open({ kind: 'confirm', title: 'Restore from this backup?', body: 'The backup is merged into what you have now: newer edits here are kept, and anything missing comes back. You can undo it for 7 days.', confirm: 'Restore',
       run: (expectedLibraryHlc) => rpc({ type: 'RESTORE_BACKUP', rawJson: text, expectedLibraryHlc }, { quiet: true }).catch((err) => { if (err instanceof RpcFailure && err.code === 'STALE') throw err; showToast({ message: (err as Error).message, error: true }); }) });
