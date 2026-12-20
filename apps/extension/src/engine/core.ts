@@ -2,7 +2,7 @@ import { ulid } from 'ulid';
 import {
   ALARM, BRAND, DEFAULT_SETTINGS, DEFAULT_THEME_ID, HOME_TAB_REPIN_MAX, HOME_TAB_REPIN_WINDOW_MS, LOCK, NEW_WINDOW_CLASSIFY_FIRST_MS, NEW_WINDOW_CLASSIFY_MS,
   REBIND_COVERAGE, REBIND_POST_BOOT_COVERAGE, SAVE_DEBOUNCE_MS, SCHEMA_VERSION, SHUTDOWN_EARLY_CHECK_MS, SHUTDOWN_FREEZE_MS, SOFT_CLOSE_MS, STARTUP_MAX_MS, STARTUP_QUIET_MS,
-  SWITCH_QUEUE_WATCHDOG_MS, MAX_URL_LENGTH, PARKED_GROUP_MARKER, SettingsSchema, isNewTabUrl, isRealWebsite, looseUrlKey, redactShareKey, smartSessionTitle, strictUrlKey,
+  SWITCH_QUEUE_WATCHDOG_MS, MAX_URL_LENGTH, PARKED_GROUP_MARKER, SettingsSchema, fromSyncItem, mergeEntity, isNewTabUrl, isRealWebsite, looseUrlKey, redactShareKey, smartSessionTitle, strictUrlKey,
   type BackupStatus, type BindingView, type FirstRunOffer, type FullState, type RuntimeView, type Settings, type SnapshotTab, type SnapshotTabGroup, type Space, type StatePatch,
   type TabGroupRecord, type TabRecord, type ThemeConfig, type UiIntent, type UndoToast, type VaultSpaceView,
 } from '@tabla/shared-schema';
@@ -1060,6 +1060,51 @@ export class EngineCore {
         },
       ));
     }, SAVE_DEBOUNCE_MS));
+  }
+
+  /**
+   * Merges changes that arrived from another device (through the Mac app's sync folder) into the
+   * library, field by field. An open window is the source of truth for its Space, and the next
+   * autosave removes any saved tab it does not see in the window; so, in the same commit, a tab
+   * another device added to a Space that is bound here (to a window, or to one that just closed) is
+   * marked "saved, not loaded" for that binding, and a tab another device removed is let go of.
+   * No browser tab is ever opened or closed by this: a page that is on screen stays on screen.
+   */
+  async applyRemoteDelta(items: unknown[]): Promise<{ applied: number }> {
+    let applied = 0;
+    await this.lib.commit(async (w) => {
+      const touched: TabRecord[] = [];
+      for (const raw of items) {
+        const parsed = fromSyncItem(raw);
+        if (!parsed) continue; // damaged or encrypted: skipped, never written
+        const { store, entity } = parsed;
+        this.lib.hlc.receive(entity.hlc);
+        const local = await w.get(store, entity.id);
+        const merged = local ? mergeEntity(local as never, entity as never) : entity;
+        if (local && JSON.stringify(merged) === JSON.stringify(local)) continue;
+        w.putRaw(store, merged as never, (local ?? null) as never);
+        applied += 1;
+        if (store === 'tabs') touched.push(merged as TabRecord);
+      }
+      if (touched.length === 0) return;
+      const holders: Array<{ spaceId: string; deferredTabIds: string[]; tabMap?: Record<string, string> }> = [...this.bindings.values(), ...this.softClosed];
+      for (const tab of touched) {
+        for (const b of holders) {
+          const here = tab.state === 0 && tab.spaceId === b.spaceId;
+          const loaded = b.tabMap ? Object.values(b.tabMap).includes(tab.id) : false;
+          if (here) {
+            if (!loaded && !b.deferredTabIds.includes(tab.id)) b.deferredTabIds = [...b.deferredTabIds, tab.id];
+          } else {
+            // Deleted, archived away or moved to another Space on the other device.
+            b.deferredTabIds = b.deferredTabIds.filter((id) => id !== tab.id);
+            if (b.tabMap) for (const [cid, rid] of Object.entries(b.tabMap)) if (rid === tab.id) delete b.tabMap[cid];
+          }
+        }
+      }
+      this.persistRuntime(w);
+    }, { origin: 'sync' });
+    if (applied) await this.emit();
+    return { applied };
   }
 
   /** Hook for work that follows a successful save (the first backup). */

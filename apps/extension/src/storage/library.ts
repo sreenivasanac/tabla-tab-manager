@@ -58,16 +58,30 @@ export class Writer {
   }
 }
 
+/**
+ * Who caused a commit. `user`: a person's action in Tabla. `engine`: Tabla following the browser
+ * (autosave, switching, recovery). `sync`: a change that arrived from another device. `ai` and
+ * `mcp`: applied on behalf of the AI or an MCP caller.
+ */
+export type CommitOrigin = 'user' | 'engine' | 'sync' | 'ai' | 'mcp';
 export interface CommitOptions {
   /** When set, the commit is recorded in the 7-day undo journal under this label. */
   undoLabel?: string;
   windowContext?: number;
+  /** Left out, the commit is the engine's own. */
+  origin?: CommitOrigin;
+  /** Set on the commit that undoes an earlier batch. */
+  undoOf?: string;
 }
+/** One committed change set, as the listeners (the Mac bridge, the Kosha mirror) see it. */
+export interface CommitEvent { ops: Array<{ store: EntityStore; pre: AnyEntity | null; post: AnyEntity }>; origin: CommitOrigin; batchId?: string; undoLabel?: string; undoOf?: string }
 
 export class Library {
   hlc!: HlcClock;
   deviceId = '';
   private changed: { [S in EntityStore]: Map<string, EntityByStore[S]> } = { spaceGroups: new Map(), spaces: new Map(), tabs: new Map(), tabGroups: new Map() };
+  /** Called after each commit that wrote an entity, once it is durable. A listener must not throw or commit. */
+  readonly commitListeners: Array<(event: CommitEvent) => void> = [];
 
   constructor(readonly db: Db, private readonly p: Platform) {}
 
@@ -151,6 +165,10 @@ export class Library {
       if (w.ops.size) void tx.objectStore('meta').put(this.libraryHlc(), 'libraryHlc');
       await tx.done;
       for (const { store, post } of w.ops.values()) (this.changed[store] as Map<string, AnyEntity>).set(post.id, post);
+      if (w.ops.size) {
+        const event: CommitEvent = { ops: [...w.ops.values()], origin: opts.origin ?? 'engine', batchId, undoLabel: opts.undoLabel, undoOf: opts.undoOf };
+        for (const listener of this.commitListeners) { try { listener(event); } catch (err) { this.p.log('commit listener failed', err); } }
+      }
       return { result, batchId };
     });
   }
@@ -248,7 +266,7 @@ export class Library {
           reverted += 1;
         }
       }
-    });
+    }, { origin: 'user', undoOf: batchId });
     // Read again under the commit lock: ops appended meanwhile (appendUndoOps) are kept, not overwritten.
     await this.p.locks.request(LOCK.commit, async () => {
       const latest = (await this.db.get('undoJournal', batchId)) ?? row;

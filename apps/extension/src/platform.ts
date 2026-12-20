@@ -23,6 +23,14 @@ export interface Platform {
   revokeBlobUrl(url: string): Promise<void>;
   /** Browser brand used as the default profile label. */
   browserBrand(): string;
+  /** Opens the Native Messaging port to the Mac app. Null where the browser has no native messaging. */
+  connectNative(hostName: string): import('./bridge/client').NativePort | null;
+  /** Reads and clears chrome.runtime.lastError. */
+  lastError(): string | undefined;
+  /** True when the person has granted this origin pattern (`https://host/*`). Asking for it happens in the page, inside a click. */
+  hasOriginPermission(pattern: string): Promise<boolean>;
+  /** Network access for the Kosha mirror and the optional AI keys. */
+  fetch(url: string, init?: RequestInit): Promise<Response>;
   log(...args: unknown[]): void;
 }
 

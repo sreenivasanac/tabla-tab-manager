@@ -35,5 +35,7 @@ export function wire(engine: Engine): void {
   });
   c.action.onClicked.addListener((tab) => engine.onActionClicked(tab));
   c.downloads.onChanged.addListener((delta) => engine.onDownloadChanged(delta));
+  // A site permission taken away in the browser's settings: the key that needed it is shown as "Permission removed".
+  c.permissions?.onRemoved.addListener(() => run('permissions', () => engine.onPermissionsRemoved()));
   void engine.start();
 }

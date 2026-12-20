@@ -26,6 +26,10 @@ const platform: Platform = {
   makeBlobUrl: (json) => offscreen<string>({ type: 'BLOB_URL', json }),
   revokeBlobUrl: async (url) => { await offscreen({ type: 'REVOKE', url }).catch(() => undefined); },
   browserBrand,
+  connectNative: (hostName) => (typeof chrome.runtime.connectNative === 'function' ? chrome.runtime.connectNative(hostName) : null),
+  lastError: () => chrome.runtime.lastError?.message,
+  hasOriginPermission: (pattern) => chrome.permissions.contains({ origins: [pattern] }),
+  fetch: (url, init) => fetch(url, init),
   log: (...args) => console.warn('[tabla]', ...args),
 };
 

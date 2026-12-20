@@ -15,7 +15,11 @@ export default defineConfig({
     action: { default_title: 'Tabla - Tab Manager' },
     // `downloads` writes the local backup files. Tabla does not ask for `downloads.ui` (it never
     // changes Chrome's download UI) or for `history`.
-    permissions: ['sidePanel', 'tabs', 'tabGroups', 'storage', 'unlimitedStorage', 'downloads', 'offscreen', 'alarms', 'favicon'],
+    // `nativeMessaging` reaches the optional Mac companion (com.pragnyalabs.tabla); without it installed nothing happens.
+    permissions: ['sidePanel', 'tabs', 'tabGroups', 'storage', 'unlimitedStorage', 'downloads', 'offscreen', 'alarms', 'favicon', 'nativeMessaging'],
+    // No site access by default. One origin is asked for, inside the click, when the person saves a
+    // Claude key (api.anthropic.com), a Jev key (api.typesafe.ai) or their Kosha server's address.
+    optional_host_permissions: ['https://*/*', 'http://localhost/*', 'http://127.0.0.1/*'],
     commands: {
       'universal-search': { suggested_key: { default: 'Alt+S' }, description: 'Search tabs and spaces' },
       'quick-switcher': { suggested_key: { default: 'Alt+A' }, description: 'Switch space' },

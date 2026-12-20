@@ -3,14 +3,16 @@ import {
   ALARM, BRAND, DRAG_LOCK_RETRY_MS, LOCK, MAX_URL_LENGTH, LAZY_MATERIALIZE_NEIGHBORS, PARKED_GROUP_MARKER, PARKED_SOUND_GRACE_MIN, SEARCH_INDEX_MAX_SNAPSHOTS_PER_SPACE, SWITCH_FENCE_SETTLE_MS,
   BackupV1, SettingsSchema, SwRpcRequestSchema, builtInTheme, domainOf, isNewTabUrl, isRealWebsite, isRestorableUrl, looseUrlKey, normalizeRestorableUrl, parseTheme,
   smartSessionTitle, strictUrlKey, SchemaVersionError,
-  type BackupStatus, type DuplicateGroup, type ErrorCode, type SnapshotView, type Space, type SwRpcRequest, type SwRpcResponse, type TabRecord, type UiIntent, type UndoEntryView, type UndoToast,
+  type BackupStatus, type DuplicateGroup, type ErrorCode, type McpWriteOp, type RuntimeView, type SnapshotView, type Space, type SwRpcRequest, type SwRpcResponse, type TabRecord, type UiIntent, type UndoEntryView, type UndoToast,
 } from '@tabla/shared-schema';
 import { findDuplicates } from '../importer/duplicates';
 import { InvalidFileError, planWorkonaImport } from '../importer/workona';
 import type { Platform } from '../platform';
 import { BackupManager, InvalidBackupError, safeLabel } from '../storage/backup';
 import type { WalRow } from '../storage/db';
+import type { CommitOrigin } from '../storage/library';
 import { EngineCore, RpcError, soft, type Binding, type Tab } from './core';
+import { Integrations } from './integrations';
 import { SHUTDOWN_ERROR, TRANSIENT_TAB_ERROR, pickMaterialized } from './pure';
 
 /** How a tab came into a window during a switch, so a failed switch can put it back where it was. */
@@ -20,6 +22,8 @@ const SYNC_OPEN_MAX = 12;
 
 export class Engine extends EngineCore {
   backup!: BackupManager;
+  /** The Mac app bridge, the optional AI keys and the Kosha mirror. */
+  integrations!: Integrations;
 
   constructor(p: Platform) { super(p); }
 
@@ -35,11 +39,23 @@ export class Engine extends EngineCore {
       await soft(() => this.backup.schedule(this.settings.backupEnabled));
       if (!(await soft(() => this.c.alarms.get(ALARM.prune)))) await soft(() => this.c.alarms.create(ALARM.prune, { periodInMinutes: 24 * 60 }));
       this.backupIfDue();
+      this.integrations = new Integrations(this);
+      await this.integrations.start();
     });
     return this.ready;
   }
 
   protected override afterSave(): void { this.backupIfDue(); }
+
+  protected override integrationsView(): Pick<RuntimeView, 'companion' | 'ai' | 'kosha'> {
+    return this.integrations ? this.integrations.view() : super.integrationsView();
+  }
+
+  /** The person took a site permission away in the browser's settings. */
+  async onPermissionsRemoved(): Promise<void> {
+    await this.ready;
+    if (!this.bootError) await this.integrations.onPermissionsRemoved();
+  }
 
   /** Runs a backup now if one is owed: the first save, or an hourly run the sleeping worker missed. */
   backupIfDue(): void {
@@ -757,10 +773,11 @@ export class Engine extends EngineCore {
     for (const id of new Set(spaceIds)) await this.syncLive(id);
   }
 
-  private async closeTabs(spaceId: string, tabIds: string[], label: string): Promise<string | undefined> {
+  /** `origin` is `user` only when a person closed these tabs in Tabla; the shrink guard's own removal is the engine's. */
+  private async closeTabs(spaceId: string, tabIds: string[], label: string, origin: CommitOrigin = 'engine'): Promise<string | undefined> {
     const { batchId } = await this.lib.commit(async (w) => {
       for (const id of tabIds) { const r = await w.get('tabs', id); if (r && r.spaceId === spaceId && r.state === 0) w.patch('tabs', r, { state: 2 }); }
-    }, { undoLabel: label });
+    }, { undoLabel: label, origin });
     const b = this.bindings.get(this.windowOfSpace(spaceId) ?? -1);
     if (b) b.deferredTabIds = b.deferredTabIds.filter((id) => !tabIds.includes(id));
     await this.syncLive(spaceId);
@@ -799,7 +816,7 @@ export class Engine extends EngineCore {
         // In the middle: one fresh order for the whole target Space, with the arrivals in their place.
         [...dest.slice(0, at), ...arriving, ...dest.slice(at)].forEach((r, i) => w.patch('tabs', r, { order: i }));
       }
-    }, { undoLabel: `${copy ? 'Copy' : 'Move'} ${tabIds.length} tab${tabIds.length === 1 ? '' : 's'} to ${to.title}` });
+    }, { undoLabel: `${copy ? 'Copy' : 'Move'} ${tabIds.length} tab${tabIds.length === 1 ? '' : 's'} to ${to.title}`, origin: 'user' });
     const fromB = this.bindings.get(this.windowOfSpace(fromSpaceId) ?? -1);
     if (fromB && !copy) fromB.deferredTabIds = fromB.deferredTabIds.filter((id) => !tabIds.includes(id));
     await this.syncMany([fromSpaceId, toSpaceId]);
@@ -903,6 +920,7 @@ export class Engine extends EngineCore {
     if (this.bootError) return;
     if (alarm.name === ALARM.backup && this.settings.backupEnabled && !this.frozen()) await this.backup.run();
     if (alarm.name === ALARM.parkedGrace) await this.sweepParked();
+    if (alarm.name === ALARM.koshaSweep) await this.integrations.onAlarm();
   }
 
   onDownloadChanged(delta: { id: number; state?: { current?: string } }): void { this.backup?.onDownloadChanged(delta); }
@@ -930,17 +948,91 @@ export class Engine extends EngineCore {
     }
   }
 
+  /** Runs engine work for a caller outside the UI and answers in the same { ok, data } / { ok, code, message } form. */
+  async guarded<T>(work: () => Promise<T>): Promise<SwRpcResponse<T>> {
+    try {
+      await this.ready;
+      if (this.bootError) throw this.bootError;
+      if (this.restoring) throw new RpcError('RECOVERING', 'Tabla is restoring your windows. Try again in a moment.');
+      return { ok: true, data: await work() };
+    } catch (err) {
+      const code: ErrorCode = err instanceof RpcError ? err.code : 'INTERNAL';
+      if (code === 'INTERNAL') this.p.log('guarded work failed', err);
+      return { ok: false, code, message: (err as Error)?.message ?? 'Something went wrong.' };
+    }
+  }
+
+  /**
+   * Applies a list of changes to existing Spaces and tabs as one commit with one undo record: the
+   * moves a person ticked in the reorganize preview, or what an MCP caller was allowed to do. Every
+   * Space and tab is checked inside the commit; a missing one refuses the whole list, so nothing
+   * is half applied. Live windows follow afterwards, as for any other edit.
+   */
+  async applyOps(ops: McpWriteOp[], opts: { origin: CommitOrigin; expectedLibraryHlc?: string; source?: string }): Promise<{ batchId?: string; applied: number }> {
+    this.guard(opts.expectedLibraryHlc);
+    const spaceIds = new Set(ops.flatMap((op) => (op.op === 'move_tabs' ? [op.fromSpaceId, op.toSpaceId] : [op.spaceId])));
+    const wins = [...spaceIds].map((id) => this.windowOfSpace(id)).filter((x): x is number => x !== undefined);
+    const closing = ops.filter((op): op is Extract<McpWriteOp, { op: 'archive_space' | 'delete_space' }> => (op.op === 'archive_space' && op.archived) || op.op === 'delete_space').map((op) => op.spaceId);
+    for (const id of closing) { const w = this.windowOfSpace(id); if (w !== undefined) await this.refuseUnsaveable(w, id); }
+    // What is on screen is saved first, each save checking the revision the caller saw.
+    const seen = await this.saveGuarded(wins, 'apply-changes', opts.expectedLibraryHlc);
+    const tabs = ops.reduce((n, op) => n + (op.op === 'move_tabs' || op.op === 'close_tabs' ? op.tabIds.length : 0), 0);
+    const label = ops.length === 1 && ops[0]!.op === 'move_tabs' ? `Move ${tabs} tab${tabs === 1 ? '' : 's'}` : `${ops.length} change${ops.length === 1 ? '' : 's'}${opts.source ? ` from ${opts.source}` : ''}`;
+    const touched = new Set<string>();
+    const gone: string[] = [];
+    const { batchId } = await this.lib.commit(async (w) => {
+      this.guard(seen);
+      const need = async (id: string) => { const s = await w.get('spaces', id); if (!s || s.state === 2) throw new RpcError('NOT_FOUND', 'One of those spaces no longer exists.'); return s; };
+      for (const op of ops) {
+        if (op.op === 'move_tabs') {
+          const to = await need(op.toSpaceId);
+          await need(op.fromSpaceId);
+          if (to.state !== 0 || to.isTemporary || op.toSpaceId === op.fromSpaceId) throw new RpcError('BAD_REQUEST', 'Tabs can only be moved into another open, named space.');
+          let order = (await this.lib.tabsOf(op.toSpaceId)).reduce((max, r) => Math.max(max, r.order + 1), 0);
+          for (const id of op.tabIds) {
+            const r = await w.get('tabs', id);
+            if (!r || r.spaceId !== op.fromSpaceId || r.state !== 0) throw new RpcError('NOT_FOUND', 'One of those tabs is no longer in that space.');
+            w.patch('tabs', r, { spaceId: op.toSpaceId, tabGroupId: undefined, splitViewPairId: undefined, pinned: false, order: order++ });
+            gone.push(id);
+          }
+          touched.add(op.fromSpaceId).add(op.toSpaceId);
+        } else if (op.op === 'close_tabs') {
+          await need(op.spaceId);
+          for (const id of op.tabIds) {
+            const r = await w.get('tabs', id);
+            if (!r || r.spaceId !== op.spaceId || r.state !== 0) throw new RpcError('NOT_FOUND', 'One of those tabs is no longer in that space.');
+            w.patch('tabs', r, { state: 2 });
+            gone.push(id);
+          }
+          touched.add(op.spaceId);
+        } else if (op.op === 'rename_space') {
+          w.patch('spaces', await need(op.spaceId), { title: op.title.trim(), isTemporary: false, closedAt: undefined });
+        } else if (op.op === 'set_space_kind') {
+          w.patch('spaces', await need(op.spaceId), { spaceKind: op.spaceKind, spaceKindSource: 'user', ...(op.spaceKind === 'knowledge' ? {} : { koshaSyncEnabled: false }) });
+        } else {
+          w.patch('spaces', await need(op.spaceId), { state: op.op === 'delete_space' ? 2 : op.archived ? 1 : 0 });
+        }
+      }
+    }, { undoLabel: label, origin: opts.origin });
+    for (const b of this.bindings.values()) b.deferredTabIds = b.deferredTabIds.filter((id) => !gone.includes(id));
+    for (const id of closing) await this.closeSpace(id, { alreadySaved: true });
+    await this.syncMany([...touched].filter((id) => !closing.includes(id)));
+    await this.emit({ message: label.replace(/^Move /, 'Moved '), ...(batchId ? { batchId } : {}) });
+    return { batchId, applied: ops.length };
+  }
+
   /** Destructive confirmations carry the library clock they were opened at; a change since then refuses. */
   private guard(expected: string | undefined): void {
     if (expected !== undefined && expected !== this.lib.libraryHlc()) throw new RpcError('STALE', 'Your spaces changed while this was open. Check again and confirm.');
   }
 
   private async rpc(req: SwRpcRequest): Promise<unknown> {
-    const readOnly = req.type === 'GET_STATE' || req.type === 'UI_READY' || req.type.startsWith('LIST_') || req.type === 'PREVIEW_WORKONA';
+    const readOnly = req.type === 'GET_STATE' || req.type === 'UI_READY' || req.type.startsWith('LIST_') || req.type === 'PREVIEW_WORKONA' || req.type === 'SEARCH_SEMANTIC' || req.type === 'GET_SECRET_STATUS' || req.type === 'AI_PREVIEW_OPEN';
     await this.checkDeadlines(!readOnly);
     if (this.restoring && !readOnly) throw new RpcError('RECOVERING', 'Tabla is restoring your windows. Try again in a moment.');
     const toast = (message: string, batchId?: string) => this.emit({ message, ...(batchId ? { batchId } : {}) });
     const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
+    if (this.integrations.handles(req)) return this.integrations.rpc(req);
 
     switch (req.type) {
       case 'GET_STATE':
@@ -993,9 +1085,14 @@ export class Engine extends EngineCore {
         if (!space) throw new RpcError('NOT_FOUND', 'That space no longer exists.');
         const patch: Partial<Space> = { ...req.patch };
         if (patch.title !== undefined) { patch.title = patch.title.trim() || space.title; patch.isTemporary = false; patch.closedAt = undefined; } // naming an Unsaved session keeps it
-        if (patch.spaceKind !== undefined) { patch.spaceKindSource = 'user'; if (patch.spaceKind !== 'knowledge') patch.koshaSyncEnabled = false; }
+        if (patch.spaceKind !== undefined) {
+          patch.spaceKindSource = 'user';
+          // Work never mirrors. Knowledge mirrors to Kosha from now on when the person has set Kosha up and left auto-sync on.
+          if (patch.spaceKind !== 'knowledge') patch.koshaSyncEnabled = false;
+          else if (patch.koshaSyncEnabled === undefined && this.settings.koshaAutoSync && this.integrations.kosha.ready() && !space.isTemporary) patch.koshaSyncEnabled = true;
+        }
         // Patched from the row as it is inside the commit, so two edits at once cannot overwrite each other.
-        const { batchId } = await this.lib.commit(async (w) => { const cur = await w.get('spaces', space.id); if (cur) w.patch('spaces', cur, patch); }, { undoLabel: `Edit ${space.title}` });
+        const { batchId } = await this.lib.commit(async (w) => { const cur = await w.get('spaces', space.id); if (cur) w.patch('spaces', cur, patch); }, { undoLabel: `Edit ${space.title}`, origin: 'user' });
         if (patch.title !== undefined) this.backupIfDue();
         return toast(patch.title && patch.title !== space.title ? `Renamed to ${patch.title}` : 'Space updated', batchId);
       }
@@ -1032,7 +1129,7 @@ export class Engine extends EngineCore {
             this.guard(seen);
             const cur = await w.get('spaces', req.spaceId);
             if (cur) w.patch('spaces', cur, { state });
-          }, { undoLabel: `${state === 2 ? 'Delete' : state === 1 ? 'Archive' : 'Unarchive'} ${space.title}` });
+          }, { undoLabel: `${state === 2 ? 'Delete' : state === 1 ? 'Archive' : 'Unarchive'} ${space.title}`, origin: 'user' });
           // Only now do its window or its Vault tabs go away.
           if (state !== 0) await this.closeSpace(space.id, { alreadySaved: true });
           return toast(`${state === 2 ? 'Deleted' : state === 1 ? 'Archived' : 'Restored'} ${space.title}`, batchId);
@@ -1067,7 +1164,7 @@ export class Engine extends EngineCore {
         const batchId = await this.moveChromeTab(req.chromeTabId, req.toSpaceId, req.copy);
         return toast(`${req.copy ? 'Copied' : 'Moved'} tab to ${(await this.lib.get('spaces', req.toSpaceId))?.title ?? 'space'}`, batchId);
       }
-      case 'CLOSE_TABS': return toast(`Closed ${plural(req.tabIds.length, 'tab')}`, await this.closeTabs(req.spaceId, req.tabIds, `Close ${plural(req.tabIds.length, 'tab')}`));
+      case 'CLOSE_TABS': return toast(`Closed ${plural(req.tabIds.length, 'tab')}`, await this.closeTabs(req.spaceId, req.tabIds, `Close ${plural(req.tabIds.length, 'tab')}`, 'user'));
       case 'SORT_TABS': {
         const sortWin = this.windowOfSpace(req.spaceId);
         if (sortWin !== undefined) await this.saveWindow(sortWin, 'sort', true);
@@ -1170,7 +1267,7 @@ export class Engine extends EngineCore {
         await this.syncLive(req.spaceId);
         await this.snapshot(req.spaceId, 'restore-snapshot', true);
         await toast(`Restored ${plural(n, 'tab')}`, batchId);
-        return { restored: n };
+        return { restored: n, batchId };
       }
       case 'LIST_UNDO_JOURNAL': return (await this.lib.listUndo()).map((r): UndoEntryView => ({ batchId: r.batchId, at: r.at, label: r.label, undoneAt: r.undoneAt, expiresAt: r.expiresAt }));
       case 'UNDO_BATCH': {
@@ -1275,6 +1372,8 @@ export class Engine extends EngineCore {
         }
         if (before.hostMode !== this.settings.hostMode) await this.applyHostMode(true);
         await soft(() => this.backup.schedule(this.settings.backupEnabled));
+        if (before.koshaUrl !== this.settings.koshaUrl) { await this.integrations.kosha.reset(); await this.integrations.refreshPermissions(); }
+        if (!before.autoClassifySpaces && this.settings.autoClassifySpaces) this.spawn(this.integrations.classifyNext());
         return this.emit();
       }
       case 'UPDATE_THEME': {
