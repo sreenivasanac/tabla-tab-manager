@@ -788,8 +788,14 @@ export class Engine extends EngineCore {
     const ids = [...new Set(spaceIds)];
     if (ids.length < 2) { for (const id of ids) await this.syncLive(id); return; }
     let both = async () => {
-      for (const id of ids) await this.syncLive(id, false, false, true);
-      for (const id of ids) await this.syncLive(id);
+      // A failure in one Space (a tab that would not close) does not stop the others from being
+      // brought in line: a window left half done would be saved with its incoming tabs missing, and
+      // they would be taken for closed. The failure is reported once every Space has had both passes.
+      let failure: unknown;
+      for (const onlyLetGo of [true, false]) for (const id of ids) {
+        try { await this.syncLive(id, false, false, onlyLetGo); } catch (err) { failure ??= err; }
+      }
+      if (failure) throw failure;
     };
     // Every window involved stays fenced across both passes: a save between them would find the
     // tabs still to be opened missing from their window and take them for closed.

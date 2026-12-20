@@ -1427,7 +1427,9 @@ export class EngineCore {
       const cur = await w.get('tabs', rec.id);
       // While this waited for its turn, another device may have set the tab's address (the page is
       // then let go of) or removed the tab: the page's old address must not be written over that.
-      if (!cur || cur.state !== 0 || cur.url !== rec.url || (e as VaultEntry).detached) return;
+      // A listed page is told by its mark; a page named by the caller (`entry`) has none, so its tab's
+      // address is compared. (Comparing it for listed pages too would drop the second of two quick navigations.)
+      if (!cur || cur.state !== 0 || (e as VaultEntry).detached || (entry && cur.url !== rec.url)) return;
       w.patch('tabs', cur, { url, strictUrlKey: strictUrlKey(url), looseUrlKey: looseUrlKey(url), title: redactShareKey(t.title ?? cur.title).slice(0, 2048) });
       saved = true;
     });

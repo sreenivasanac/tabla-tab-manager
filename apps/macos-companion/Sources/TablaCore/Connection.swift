@@ -119,6 +119,9 @@ public final class Connection: @unchecked Sendable, Hashable {
                 }
             }
         }
+        // The peer is gone (or only its sending side is). Shutting the socket down first releases a
+        // writer blocked on a peer that no longer reads, which would otherwise hold `lock` for good.
+        close()
         // No writer is mid-write while `lock` is held, and none starts once `closed` is set.
         lock.lock()
         unacked.removeAll()

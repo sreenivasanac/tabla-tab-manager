@@ -30,6 +30,30 @@ describe('one batch that moves tabs between several open Spaces', () => {
   });
 });
 
+describe('a batch in which one tab will not close', () => {
+  it('still brings every other Space in line: a tab moved to a Space that is not open is not lost', async () => {
+    const w = await withCompanion();
+    const a = await namedSpace(w, 'Alpha', urls('a', 2));
+    const b = await namedSpace(w, 'Beta', urls('b', 1));
+    const c = await namedSpace(w, 'Gamma', urls('c', 2));
+    await rpc(w.engine, { type: 'CLOSE_SPACE', spaceId: c.spaceId }); // Gamma's tabs are saved, not open
+    await w.fx.advance(2_000); await flush(w);
+    const [closing, moving] = [(await w.engine.lib.tabsOf(a.spaceId))[0]!, (await w.engine.lib.tabsOf(c.spaceId))[0]!];
+    w.fx.failNext('tabs.remove', 'Unexpected failure', 1);
+    // Alpha closes a tab (the browser refuses), and Beta is given a tab from Gamma.
+    const res = await w.companion.ask('mcp.request', { action: 'apply', ops: [
+      { op: 'close_tabs', spaceId: a.spaceId, tabIds: [closing.id] },
+      { op: 'move_tabs', tabIds: [moving.id], fromSpaceId: c.spaceId, toSpaceId: b.spaceId },
+    ] });
+    expect(res).toMatchObject({ ok: false, code: 'PARTIAL' });
+    await w.fx.advance(3_000); await flush(w);
+    // The tab that would not close is still saved; the moved tab is in Beta, saved and open.
+    expect((await w.engine.lib.get('tabs', closing.id))!.state).toBe(0);
+    expect(await w.engine.lib.get('tabs', moving.id)).toMatchObject({ state: 0, spaceId: b.spaceId });
+    expect(pages(w, b.windowId).sort()).toEqual([u('b/0'), u('c/0')].sort());
+  });
+});
+
 describe('the Kosha mirror', () => {
   it('a tab closed just before syncing was paused is still archived once syncing is on again', async () => {
     const w = await installed();

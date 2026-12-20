@@ -551,7 +551,8 @@ export class Integrations {
         await this.snapshots;
         let current = await this.flushOutbox();
         // An earlier delta the Mac app did not take is made up for by a whole-library send, tried here and now.
-        if (current && this.behind) current = await this.sendSnapshot().then(() => true, () => false);
+        // An edit made while that send was being put together waits in the outbox: it goes out too.
+        if (current && this.behind) current = (await this.sendSnapshot().then(() => true, () => false)) && (await this.flushOutbox());
         if (!current) throw new RpcError('UNAVAILABLE', 'The Mac app has not received your latest changes yet. Try again in a moment.');
         const written = await this.run(() => this.bridge.request('backup.write', {}));
         await this.run(() => this.refreshStatus());
