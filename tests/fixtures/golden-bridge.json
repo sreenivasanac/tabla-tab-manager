@@ -1,0 +1,17 @@
+[
+  {"protocolVersion":1,"type":"hello","role":"extension","schemaVersion":1,"deviceId":"01JFGOLDENDEVICE0000000001","profileLabel":"Chromium","capabilities":{"foundationModels":false,"localEmbeddings":false,"jevConfigured":false,"byoLlmConfigured":false,"icloudAvailable":false}},
+  {"protocolVersion":1,"type":"hello","role":"companion","schemaVersion":1,"deviceId":"companion","profileLabel":"Tabla Companion","capabilities":{"foundationModels":true,"localEmbeddings":true,"jevConfigured":false,"byoLlmConfigured":false,"icloudAvailable":true},"version":"0.2.0"},
+  {"type":"bridge.status","companion":"connected"},
+  {"type":"chunk.begin","transferId":"t1","messageType":"library.delta","totalBytes":103,"totalChunks":2,"sha256":"21c0439a000d30ddd6524db0e7f0fd76be5c85b225fb25464bba144eeebec784"},
+  {"type":"chunk.data","transferId":"t1","index":0,"dataB64":"eyJ0eXBlIjoibGlicmFyeS5kZWx0YSIsImlkIjoicmVxLTkiLCJwYXlsb2FkIjp7ImxpYg=="},
+  {"type":"chunk.data","transferId":"t1","index":1,"dataB64":"cmFyeUhsYyI6IjE3NjYwMDAwMDAwMDA6MDAwMzpkZXYwMDAwMSIsIml0ZW1zIjpbXX19"},
+  {"type":"chunk.commit","transferId":"t1"},
+  {"type":"chunk.ack","transferId":"t1"},
+  {"type":"chunk.error","transferId":"t2","code":"ERR_CHECKSUM","message":"The transfer did not match its checksum"},
+  {"type":"ai.classifySpace","id":"req-1","payload":{"spaceId":"01JFGOLDENSPACE00000000001"}},
+  {"type":"reply","id":"req-1","payload":{"spaceKind":"knowledge","confidence":0.91,"rationale":"Mostly papers and reference pages","provider":"apple-intelligence"}},
+  {"type":"search.semantic","id":"req-3","payload":{"query":"distributed clock ordering","limit":20}},
+  {"type":"mcp.request","id":"req-4","payload":{"action":"apply","ops":[{"op":"move_tabs","tabIds":["01JFGOLDENTAB0000000000001"],"fromSpaceId":"01JFGOLDENSPACE00000000001","toSpaceId":"01JFGOLDENSPACE00000000002"}],"expectedLibraryHlc":"1766000000000:0003:dev00001"}},
+  {"type":"library.remoteDelta","id":"req-5","payload":{"items":[{"entityType":"tab","entityId":"01JFGOLDENTAB0000000000001","hlc":"1766000000000:0003:dev00002","state":0,"encrypted":false,"payload":{"spaceId":"01JFGOLDENSPACE00000000001","title":"Hybrid logical clocks","fieldHlcs":{"title":"1766000000000:0003:dev00002"}}}]}},
+  {"type":"error","id":"req-2","code":"ERR_TIMEOUT","message":"Companion did not answer"}
+]

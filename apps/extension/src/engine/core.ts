@@ -405,9 +405,19 @@ export class EngineCore {
     }
     return {
       ...(await this.previousTab(byId)),
+      ...this.integrationsView(),
       bindings, vault: { windowId: this.vaultWindowId, spaces: vault }, settings: this.settings, themeConfig: this.themeConfig,
       recoveryPending: this.recoveryPending, restoring: this.restoring, backup: this.backupStatus, firstRunOffer: offer,
       lastActiveContentTabByWindow: this.lastActive, profileLabel: this.profileLabel, deviceId8: this.lib.deviceId8, libraryHlc: this.lib.libraryHlc(), storage: this.storageInfo,
+    };
+  }
+
+  /** The Mac companion, AI and Kosha part of the view. The engine fills it in; on its own the core has none of them. */
+  protected integrationsView(): Pick<RuntimeView, 'companion' | 'ai' | 'kosha'> {
+    return {
+      companion: { state: 'disconnected' },
+      ai: { providers: { appleIntelligence: false, anthropic: false, jev: false, localEmbeddings: false }, can: {}, anthropicModel: this.settings.anthropicModel, permissionRemoved: [] },
+      kosha: { url: this.settings.koshaUrl, tokenSaved: false, state: 'unset', autoSync: this.settings.koshaAutoSync, pending: 0, log: [] },
     };
   }
 

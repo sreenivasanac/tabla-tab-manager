@@ -47,6 +47,10 @@ const SpaceShape = z.object({
   spaceKindSource: SpaceKindSourceSchema,
   spaceKindConfidence: z.number().min(0).max(1).optional(),
   spaceKindRationale: z.string().optional(),
+  /** Why the AI left this Space untyped (a guardrail, an unsupported language). Local only. */
+  spaceKindSkipReason: z.string().optional(),
+  /** Fingerprint of the tabs the AI last looked at, so it looks again only when they change. Local only. */
+  spaceKindCheckedKey: z.string().optional(),
   koshaSyncEnabled: z.boolean(),
   koshaLastSyncedAt: z.number().optional(),
   activeTabId: z.string().nullable(),

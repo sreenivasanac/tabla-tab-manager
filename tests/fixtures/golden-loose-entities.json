@@ -1,0 +1,102 @@
+{
+  "note": "A newer build added futureField / futureList to a Space and futureFlag to a tab. Reading and writing them again must keep them, with their clocks.",
+  "space": {
+    "id": "01JFGOLDENSPACE00000000001",
+    "state": 0,
+    "groupId": null,
+    "title": "Reading list",
+    "color": "blue",
+    "order": 1,
+    "isTemporary": false,
+    "spaceKind": "work",
+    "spaceKindSource": "default",
+    "koshaSyncEnabled": false,
+    "activeTabId": null,
+    "lastOpenedAt": 5,
+    "createdAt": 1,
+    "futureField": "kept",
+    "futureList": [
+      1,
+      {
+        "deep": true
+      }
+    ],
+    "hlc": "1766000000000:0001:dev0000a",
+    "fieldHlcs": {
+      "state": "1766000000000:0000:dev0000a",
+      "groupId": "1766000000000:0000:dev0000a",
+      "title": "1766000000000:0000:dev0000a",
+      "color": "1766000000000:0000:dev0000a",
+      "order": "1766000000000:0000:dev0000a",
+      "isTemporary": "1766000000000:0000:dev0000a",
+      "spaceKind": "1766000000000:0000:dev0000a",
+      "spaceKindSource": "1766000000000:0000:dev0000a",
+      "koshaSyncEnabled": "1766000000000:0000:dev0000a",
+      "createdAt": "1766000000000:0000:dev0000a",
+      "futureField": "1766000000000:0001:dev0000a"
+    }
+  },
+  "tab": {
+    "id": "01JFGOLDENTAB0000000000001",
+    "state": 0,
+    "spaceId": "01JFGOLDENSPACE00000000001",
+    "url": "https://papers.example.org/hlc.pdf",
+    "strictUrlKey": "https://papers.example.org/hlc.pdf",
+    "looseUrlKey": "papers.example.org/hlc.pdf",
+    "title": "Hybrid logical clocks",
+    "order": 0,
+    "pinned": false,
+    "pinnedScope": "window",
+    "keepRunning": false,
+    "lastActiveAt": 0,
+    "futureFlag": true,
+    "hlc": "1766000000000:0001:dev0000a",
+    "fieldHlcs": {
+      "state": "1766000000000:0000:dev0000a",
+      "spaceId": "1766000000000:0000:dev0000a",
+      "url": "1766000000000:0000:dev0000a",
+      "strictUrlKey": "1766000000000:0000:dev0000a",
+      "looseUrlKey": "1766000000000:0000:dev0000a",
+      "title": "1766000000000:0000:dev0000a",
+      "order": "1766000000000:0000:dev0000a",
+      "pinned": "1766000000000:0000:dev0000a",
+      "pinnedScope": "1766000000000:0000:dev0000a",
+      "keepRunning": "1766000000000:0000:dev0000a",
+      "futureFlag": "1766000000000:0001:dev0000a"
+    }
+  },
+  "spaceGroup": {
+    "id": "01JFGOLDENGROUP00000000001",
+    "state": 0,
+    "title": "Research",
+    "order": 0,
+    "collapsed": false,
+    "futureIcon": "book",
+    "hlc": "1766000000000:0000:dev0000a",
+    "fieldHlcs": {
+      "state": "1766000000000:0000:dev0000a",
+      "title": "1766000000000:0000:dev0000a",
+      "order": "1766000000000:0000:dev0000a",
+      "collapsed": "1766000000000:0000:dev0000a",
+      "futureIcon": "1766000000000:0000:dev0000a"
+    }
+  },
+  "tabGroup": {
+    "id": "01JFGOLDENTABGROUP00000001",
+    "state": 0,
+    "spaceId": "01JFGOLDENSPACE00000000001",
+    "title": "Papers",
+    "color": "blue",
+    "collapsed": false,
+    "futureTint": 3,
+    "hlc": "1766000000000:0000:dev0000a",
+    "fieldHlcs": {
+      "state": "1766000000000:0000:dev0000a",
+      "spaceId": "1766000000000:0000:dev0000a",
+      "title": "1766000000000:0000:dev0000a",
+      "color": "1766000000000:0000:dev0000a",
+      "collapsed": "1766000000000:0000:dev0000a",
+      "futureTint": "1766000000000:0000:dev0000a"
+    }
+  }
+}
