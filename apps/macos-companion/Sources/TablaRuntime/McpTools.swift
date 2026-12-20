@@ -111,8 +111,12 @@ extension CompanionCore {
             let ops: [McpWriteOp]
             do { ops = try raw.map(McpWriteOp.init) } catch { throw ToolFailure(status: "bad_request", message: String(describing: error)) }
             try requireConnected(deviceId)
-            let request: JSONValue = ["action": "apply", "ops": .array(ops.map(\.json)), "expectedLibraryHlc": .string(library.libraryHlc)]
-            guard McpWriteOp.requiresApproval(ops) else { return try await forward(request, deviceId: deviceId) }
+            // A small change is decided on the ops alone, so it may name the newest revision the browser
+            // has reported (a call made straight after another would otherwise be refused as stale).
+            // One that needs approval is summarised from this app's records, and is bound to their revision.
+            func request(at revision: String) -> JSONValue { ["action": "apply", "ops": .array(ops.map(\.json)), "expectedLibraryHlc": .string(revision)] }
+            guard McpWriteOp.requiresApproval(ops) else { return try await forward(request(at: newestRevision(deviceId, library)), deviceId: deviceId) }
+            let request = request(at: library.libraryHlc)
             return propose(tool: tool, deviceId: deviceId, diff: .array(ops.map(\.json)), summary: ops.map { summarize($0, library) }, request: request)
 
         case "tabla_restore_snapshot":
@@ -198,6 +202,11 @@ extension CompanionCore {
     }
 
     /// Records a proposal, shows it in the Mac app, and answers at once: the caller comes back with the id.
+    /// The newest library revision known for a profile: this app's own, or a later one the browser reported.
+    private func newestRevision(_ deviceId: String, _ library: Library) -> String {
+        HLC.max(library.libraryHlc.isEmpty ? nil : library.libraryHlc, profiles[deviceId]?.browserRevision) ?? library.libraryHlc
+    }
+
     private func propose(tool: String, deviceId: String, diff: JSONValue, expectedLibraryHlc: String? = nil, summary: [String], request: JSONValue) -> [String: JSONValue] {
         let library = profiles[deviceId]!.library
         let diffHash = JSON.sha256Hex((try? JSON.canonical(diff)) ?? Data())
@@ -230,10 +239,10 @@ extension CompanionCore {
             throw ToolFailure(status: code == "STALE" ? "stale_hlc" : code == "NOT_FOUND" ? "not_found" : "failed", message: response["message"]?.stringValue ?? "The browser refused the change")
         }
         var out = response["data"]?.objectValue ?? [:]
-        // The browser's revision after what it just did (or described). It only moves forward here; the
-        // next delta would bring the same value a moment later, too late for a call made straight away.
-        if let hlc = out["libraryHlc"]?.stringValue, let current = profiles[deviceId]?.library.libraryHlc, HLC.compare(hlc, current.isEmpty ? nil : current) > 0 {
-            profiles[deviceId]?.library.libraryHlc = hlc
+        // The browser's revision after what it just did (or described), kept beside the library and not
+        // in it: the records that go with this revision arrive with the next delta, a moment later.
+        if let hlc = out["libraryHlc"]?.stringValue, HLC.compare(hlc, profiles[deviceId]?.browserRevision) > 0 {
+            profiles[deviceId]?.browserRevision = hlc
         }
         // Kept for the undo that follows a description; not part of what a tool answers.
         if request["action"] != "describe_undo" { out["libraryHlc"] = nil }

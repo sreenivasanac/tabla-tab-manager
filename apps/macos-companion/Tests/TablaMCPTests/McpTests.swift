@@ -307,15 +307,26 @@ private func move(_ n: Int) -> JSONValue { ["op": "move_tabs", "tabIds": .array(
         }
         let moved = await rig.core.callTool("tabla_apply_changes", arguments: ["ops": [move(5)]])
         #expect(moved["status"] == "applied" && moved["libraryHlc"] == nil)
-        #expect(await rig.core.snapshot().profiles.first?.libraryHlc == after)
         let undone = await rig.core.callTool("tabla_undo_batch", arguments: ["batchId": "batch-apply"])
         #expect(undone["ok"] == true && undone["status"] == "undone", "\(undone)")
-        #expect(await rig.core.snapshot().profiles.first?.libraryHlc == Synthetic.hlc(7_500))
+        // The reported revision is not written into this app's copy of the library: its records are
+        // still the old ones, and a revision read from the library must belong to its records.
+        #expect(await rig.core.snapshot().profiles.first?.libraryHlc == Synthetic.hlc(100))
         // And a second change straight after is checked against the revision the first one left.
         _ = peer.next(where: isMcpRequest); _ = peer.next(where: isMcpRequest); _ = peer.next(where: isMcpRequest)
         _ = await rig.core.callTool("tabla_apply_changes", arguments: ["ops": [move(1)]])
         guard case .domain(_, _, let sent) = try #require(peer.next(where: isMcpRequest)) else { return }
         #expect(sent["expectedLibraryHlc"] == .string(Synthetic.hlc(7_500)))
+        // A change that needs approval is summarised from this app's records, so it is bound to their
+        // revision, not to the newer one the browser reported: approved before the records catch up,
+        // the browser refuses it as stale instead of running what the summary did not describe.
+        let asked = await rig.core.callTool("tabla_apply_changes", arguments: ["ops": [["op": "delete_space", "spaceId": "S2"]]])
+        let proposalId = try #require(asked["proposalId"]?.stringValue)
+        #expect(await rig.core.awaitingProposals().first { $0.id == proposalId }?.expectedLibraryHlc == Synthetic.hlc(100))
+        await rig.core.resolveProposal(proposalId, .approve)
+        _ = await rig.core.callTool("tabla_apply_changes", arguments: ["proposalId": .string(proposalId)])
+        guard case .domain(_, _, let approved) = try #require(peer.next(where: isMcpRequest)) else { return }
+        #expect(approved["action"] == "apply" && approved["expectedLibraryHlc"] == .string(Synthetic.hlc(100)))
     }
 
     @Test func undoThemeAndBadInputAreHandled() async throws {

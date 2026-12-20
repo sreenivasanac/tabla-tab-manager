@@ -83,6 +83,10 @@ public actor CompanionCore {
         var lastActiveAt: Int64
         var state: ProfileState
         var lastSnapshotSha256: String?
+        /// The library revision the browser last reported in an MCP answer. It can be ahead of `library`,
+        /// whose records arrive with the next delta; it is never written into `library`, so a revision
+        /// read from there always belongs to the records beside it.
+        var browserRevision: String?
         var reindex: Task<Void, Never>?
         var save: Task<Void, Never>?
     }
