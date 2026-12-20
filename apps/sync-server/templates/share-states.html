@@ -1,0 +1,87 @@
+<!doctype html>
+<!-- Development-only preview of every share page state (never served by the server).
+     ?state=<name>&layout=space|split&mode=dark|light. The markup here is what share.js renders. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Shared space · Tabla</title>
+<link rel="stylesheet" href="../../extension/node_modules/@fontsource/inter/400.css">
+<link rel="stylesheet" href="../../extension/node_modules/@fontsource/inter/500.css">
+<link rel="stylesheet" href="../../extension/node_modules/@fontsource/inter/600.css">
+<link rel="stylesheet" href="share.css">
+</head>
+<body>
+<div id="app"></div>
+<script>
+const q = new URLSearchParams(location.search);
+const state = q.get('state') || 'unlocked';
+document.documentElement.dataset.mode = q.get('mode') || 'dark';
+document.body.dataset.layout = q.get('layout') || 'space';
+const split = document.body.dataset.layout === 'split';
+
+const P = {
+  lock: '<rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
+  moon: '<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>',
+  sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>',
+  download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/>',
+  check: '<path d="M20 6 9 17l-5-5"/>',
+  alert: '<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/>',
+  clock: '<circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/>',
+  link: '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>',
+};
+const ic = (n) => `<svg class="i" viewBox="0 0 24 24" aria-hidden="true">${P[n]}</svg>`;
+const COLORS = ['#5E6AD2','#1A73E8','#24292F','#B9432A','#1A7433','#0B7A75','#B84A00','#274D82','#9A6A08','#B31B6B'];
+const hash = (s) => { let h = 0; for (const ch of s) h = (h * 31 + ch.charCodeAt(0)) | 0; return Math.abs(h); };
+const esc = (s) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+
+const LONG_TITLE = 'Quarterly planning for the platform migration, vendor evaluations, the security review backlog and every reading list we said we would get to before the offsite';
+const tabs = [
+  ['Launch plan: Q1 2027 (draft)', 'docs.google.com'], ['Pricing page experiments', 'linear.app'], ['Competitor teardown: onboarding flows', 'notion.so'],
+  ['', 'figma.com'], ['How we measure activation, and why the old metric lied to us', 'lennysnewsletter.com'], ['Launch checklist', 'github.com'],
+  ['Customer interview notes, round 3', 'dovetail.com'], ['Status page', 'status.tabla.pragnyalabs.com'],
+];
+const long = state === 'long';
+const space = long
+  ? { title: LONG_TITLE, color: 'orange', n: 1204, tabs: [['A tab title that goes on for a very long time because someone pasted a whole paragraph into the document name field and never cleaned it up, '.repeat(4), 'a-very-long-subdomain.of-an-even-longer-domain-name.example.co.uk/' + 'path/'.repeat(300)], ...tabs] }
+  : { title: 'Q1 launch research', color: 'green', n: 18, tabs };
+
+const row = ([title, domain]) => `<li class="tr"><span class="fav" style="--fv:${COLORS[hash(domain) % COLORS.length]}">${esc(domain[0].toUpperCase())}</span><span class="tt">${esc(title || domain)}</span><span class="dm">${esc(domain.split('/')[0])}</span></li>`;
+const frameTop = `<div class="topbar"></div><header class="top"><a class="brand" href="https://tabla.pragnyalabs.com/"><span class="logo">T</span>Tabla</a><button class="ib" aria-label="Switch to ${document.documentElement.dataset.mode === 'dark' ? 'light' : 'dark'} mode">${ic(document.documentElement.dataset.mode === 'dark' ? 'sun' : 'moon')}</button></header>`;
+const zk = `<p class="zk">${ic('lock')}Decrypted in this browser. The server stores only encrypted data.</p>`;
+const expiry = state === 'noexpiry' ? 'Does not expire' : 'Shared until 19 Jan 2027';
+
+function actions() {
+  if (state === 'importing') return `<div class="actions"><button class="btn primary" disabled aria-busy="true"><span class="spin"></span>Importing…</button></div>`;
+  if (state === 'imported') return `<div class="actions" role="status"><span class="done">${ic('check')}Imported “${esc(space.title.length > 40 ? space.title.slice(0, 40) + '…' : space.title)}” (${space.n} tabs)</span></div>`;
+  if (state === 'noext') return `<div class="actions"><button class="btn primary">${ic('download')}Download .tabla-share.json</button><span class="hint">Tabla is not installed in this browser. Import the file in Tabla: Settings → Backups and import → Import shared Space…</span></div>`;
+  return `<div class="actions"><button class="btn primary">${ic('download')}Import into Tabla</button><button class="btn ghost">Download .tabla-share.json</button></div>`;
+}
+function unlocked() {
+  const shown = space.tabs.slice(0, 8);
+  const head = `<section class="head"><div class="tl">${split ? `<span class="dot c-${space.color}"></span>` : ''}<h1 title="${esc(space.title)}">${esc(space.title)}</h1></div><p class="meta num">${space.n.toLocaleString('en')} tabs · ${expiry}</p>${actions()}</section>`;
+  const list = `<ul class="tabs" aria-label="Tabs in this space">${shown.map(row).join('')}${space.n > shown.length ? `<li class="more num">and ${(space.n - shown.length).toLocaleString('en')} more</li>` : ''}</ul>`;
+  return split ? `<main class="wrap"><aside class="side">${head}${zk}</aside>${list}</main>` : `<main class="wrap">${head}${list}${zk}</main>`;
+}
+const gate = (icon, title, body, extra = '', warn = false) => `<main class="wrap"><div class="gate"><span class="ic ${warn ? 'warn' : ''}">${ic(icon)}</span><h1>${title}</h1><p>${body}</p>${extra}</div></main>`;
+function pass(err) {
+  const limited = state === 'ratelimited';
+  return gate('lock', 'This space needs a passcode', 'Enter the passcode from the person who shared it.',
+    `<form onsubmit="return false"><label for="pc">Passcode</label><div class="row"><div class="inp ${err === 'wrong' ? 'bad' : ''}"><input id="pc" type="password" autocomplete="off" ${err === 'wrong' ? 'aria-invalid="true" aria-describedby="pce" value="hunter22"' : ''} ${limited ? 'disabled' : ''}></div><button class="btn primary" ${limited ? 'disabled' : ''}>${state === 'unlocking' ? '<span class="spin"></span>Unlocking…' : 'Unlock'}</button></div>${
+      err === 'wrong' ? `<p class="err" id="pce" role="alert">${ic('alert')}That passcode is not right. Check it and try again.</p>` : ''}${
+      limited ? `<p class="err" role="alert">${ic('clock')}<span class="num">Too many tries. Try again in 9:42.</span></p>` : ''}</form>${zk}`);
+}
+const views = {
+  loading: () => `<main class="wrap"><section class="head" aria-busy="true"><div class="loading"><div class="skel" style="width:55%;height:20px"></div><div class="skel" style="width:30%"></div></div></section><ul class="tabs">${'<li class="tr"><span class="skel" style="width:16px;height:16px;border-radius:4px"></span><span class="skel" style="width:60%"></span></li>'.repeat(5)}</ul><p class="zk"><span class="spin"></span>Decrypting in this browser…</p></main>`,
+  unlocked, noexpiry: unlocked, noext: unlocked, importing: unlocked, imported: unlocked, long: unlocked,
+  locked: () => pass(null), unlocking: () => pass(null), wrong: () => pass('wrong'), ratelimited: () => pass('limited'),
+  expired: () => gate('clock', 'This link has expired', 'Ask the person who shared it for a new link.'),
+  revoked: () => gate('link', 'This link no longer works', 'It was turned off by the person who shared it, or it never existed.'),
+  missingkey: () => gate('alert', 'This link is missing its key', 'Copy the whole link, including the part after #, and open it again. The key never reaches our server, so we cannot fill it in.', '', true),
+  decryptfailed: () => gate('alert', 'This link could not be opened', 'The key in the link does not match this space. Check that the whole link was copied.', '', true),
+};
+if ((views[state] || unlocked) === unlocked) document.body.classList.add('c-' + space.color);
+document.getElementById('app').innerHTML = frameTop + (views[state] || unlocked)();
+</script>
+</body>
+</html>

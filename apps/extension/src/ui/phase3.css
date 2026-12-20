@@ -1,0 +1,85 @@
+/* Phase 3 (sync backends, end-to-end encryption, share links) on top of base.css, app.css and phase2.css.
+   ThemeSchemaV1 tokens only; no text-transform. */
+
+.ell{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;flex:1}
+.statpill.warn{color:var(--text);background:var(--warn-bg)}
+.statpill.warn .led{background:var(--status-warn)}
+.warn-text{display:flex;gap:6px;align-items:flex-start;color:var(--status-warn);font-size:12.5px}
+.warn-text .i{margin-top:1px;flex:none}
+.btn.danger{color:var(--text-muted)}
+.btn.danger:hover,.btn.danger:focus-visible{color:var(--status-danger);background:var(--danger-bg)}
+
+/* Notice with an action: blocked items, sharing without a server */
+.qnote{display:flex;align-items:center;gap:10px;padding:10px 12px;border-radius:var(--r);background:var(--warn-bg);color:var(--text)}
+.qnote>.i{color:var(--status-warn);flex:none;align-self:flex-start;margin-top:2px}
+.qnote .tx{flex:1;min-width:0}
+.qnote .tx b{display:block;font-weight:500}
+.qnote .tx span{display:block;color:var(--text-muted);font-size:12.5px}
+
+/* End-to-end encryption */
+.lockcard{display:flex;flex-direction:column;gap:12px;padding:14px;border-radius:var(--r);background:var(--warn-bg)}
+.lockcard .tx b{display:block;font-weight:600}
+.lockcard .tx span{display:block;color:var(--text-muted);font-size:12.5px;margin-top:2px;max-width:62ch}
+.lockcard .inp{background:var(--surface)}
+.rkey{color:var(--text);letter-spacing:.04em}
+.prog{height:6px;border-radius:3px;background:var(--chip);overflow:hidden}
+.prog i{display:block;height:100%;background:var(--accent);border-radius:3px;transition:width 140ms ease-out}
+
+/* Active share links */
+.shares{list-style:none;display:flex;flex-direction:column}
+.shr{display:flex;align-items:center;gap:10px;min-height:44px;padding:6px 0;border-top:1px solid var(--line)}
+.shr:first-child{border-top:0}
+.shr .tx{flex:1;min-width:0}
+.shr .tx b{display:block;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.shr .tx span{display:block;color:var(--text-muted);font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.shr .cap .i{color:var(--text-muted)}
+
+/* Overview layout: one list of sync destinations, one open */
+.dests{border:1px solid var(--border);border-radius:var(--r);overflow:hidden}
+.dest+.dest{border-top:1px solid var(--border)}
+.dest-h{display:flex;align-items:center;gap:12px;width:100%;min-height:52px;padding:8px 14px;text-align:left}
+.dest-h:hover{background:var(--row-hover)}
+.dest-h>.i:first-child{color:var(--text-muted)}
+.dest-h .tx{flex:1;min-width:0;display:flex;flex-direction:column}
+.dest-h .tx b{font-weight:500}
+.dest-h .tx span{color:var(--text-muted);font-size:12.5px}
+.dest-h .chev{color:var(--text-muted);transition:transform 140ms ease-out}
+.dest.open .chev{transform:rotate(180deg)}
+.dest.open .dest-h{background:color-mix(in oklab,var(--text) 3%,var(--surface-raised))}
+.dest-b{display:flex;flex-direction:column;gap:12px;padding:4px 14px 16px 42px}
+
+/* Share space… dialog */
+.smodal{position:absolute;z-index:30;left:50%;top:50%;transform:translate(-50%,-50%);width:480px;max-width:calc(100vw - 32px);display:flex;flex-direction:column;background:var(--surface-raised);border:1px solid var(--border);border-radius:12px;box-shadow:var(--mode-shadow);overflow:hidden}
+.smodal.inline{position:relative;left:auto;top:auto;transform:none;animation:none}
+.sm-h{display:flex;align-items:center;gap:10px;padding:16px 14px 14px 20px;border-bottom:1px solid var(--border)}
+.sm-h .dot{width:10px;height:10px}
+.sm-h .tx{flex:1;min-width:0}
+.sm-h h2{font-size:16px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sm-h .tx span{color:var(--text-muted);font-size:12.5px}
+.sm-b{display:flex;flex-direction:column;gap:16px;padding:18px 20px 20px}
+.seg.full{display:flex}
+.seg.full button{flex:1}
+.slink{color:var(--text)}
+
+/* Sidebar footer sync cue */
+.synccue{display:flex;align-items:center;gap:7px;min-width:0;height:28px;padding:0 6px;margin-left:-6px;border-radius:6px;color:var(--text-muted);font-size:12px}
+.synccue:hover{background:var(--hover);color:var(--text)}
+.synccue .spin{width:10px;height:10px;border-width:1.5px;flex:none}
+.synccue .led{flex:none}
+.led.err{background:var(--status-danger)}
+.synccue.warn,.synccue.err{color:var(--text)}
+
+@media (max-width:640px){
+  .smodal{inset:auto 0 0 0;transform:none;left:0;top:auto;width:auto;max-width:none;border-radius:12px 12px 0 0}
+  .smodal.inline{border-radius:12px}
+  .sm-b .btnrow .btn{flex:1;justify-content:center;height:44px}
+  .dest-b{padding-left:14px}
+  .dest-h .statpill{display:none}
+  .shr{flex-wrap:wrap}
+  .qnote{flex-wrap:wrap}
+  .qnote .tx{flex:1 1 calc(100% - 30px)}
+  .qnote .btn{margin-left:24px}
+  .fline{flex-wrap:wrap}
+  .fline .tx{flex:1 1 100%}
+  .shr .hide-sm{display:none}
+}

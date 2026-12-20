@@ -6,6 +6,15 @@ const MANIFEST_KEY = 'MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA7KUcjiSRMmH2NV
 
 export default defineConfig({
   modules: ['@wxt-dev/module-react'],
+  hooks: {
+    // states.html is the development-only page that shows every UI state side by side with fixtures.
+    // A production build (`wxt build`, mode production) never ships it.
+    'entrypoints:resolved': (wxt, entrypoints) => {
+      if (wxt.config.mode !== 'production') return;
+      const i = entrypoints.findIndex((e) => e.name === 'states');
+      if (i >= 0) entrypoints.splice(i, 1);
+    },
+  },
   manifest: {
     name: 'Tabla - Tab Manager',
     short_name: 'Tabla',
