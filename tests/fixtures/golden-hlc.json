@@ -414,6 +414,93 @@
           "futureField": "1766000000500:0000:dev0000b"
         }
       }
+    },
+    {
+      "name": "equal clocks with different values (a damaged copy): this side keeps its own value",
+      "local": {
+        "id": "01JFGOLDENSPACE00000000001",
+        "state": 0,
+        "groupId": null,
+        "title": "Reading list",
+        "color": "blue",
+        "order": 1,
+        "isTemporary": false,
+        "spaceKind": "work",
+        "spaceKindSource": "default",
+        "koshaSyncEnabled": false,
+        "activeTabId": null,
+        "lastOpenedAt": 5,
+        "createdAt": 1,
+        "hlc": "1766000000000:0000:dev0000a",
+        "fieldHlcs": {
+          "state": "1766000000000:0000:dev0000a",
+          "groupId": "1766000000000:0000:dev0000a",
+          "title": "1766000000000:0000:dev0000a",
+          "color": "1766000000000:0000:dev0000a",
+          "order": "1766000000000:0000:dev0000a",
+          "isTemporary": "1766000000000:0000:dev0000a",
+          "spaceKind": "1766000000000:0000:dev0000a",
+          "spaceKindSource": "1766000000000:0000:dev0000a",
+          "koshaSyncEnabled": "1766000000000:0000:dev0000a",
+          "createdAt": "1766000000000:0000:dev0000a"
+        }
+      },
+      "incoming": {
+        "id": "01JFGOLDENSPACE00000000001",
+        "state": 0,
+        "groupId": null,
+        "title": "Reading list",
+        "color": "blue",
+        "order": 7,
+        "isTemporary": false,
+        "spaceKind": "work",
+        "spaceKindSource": "default",
+        "koshaSyncEnabled": false,
+        "activeTabId": null,
+        "lastOpenedAt": 5,
+        "createdAt": 1,
+        "hlc": "1766000000000:0000:dev0000a",
+        "fieldHlcs": {
+          "state": "1766000000000:0000:dev0000a",
+          "groupId": "1766000000000:0000:dev0000a",
+          "title": "1766000000000:0000:dev0000a",
+          "color": "1766000000000:0000:dev0000a",
+          "order": "1766000000000:0000:dev0000a",
+          "isTemporary": "1766000000000:0000:dev0000a",
+          "spaceKind": "1766000000000:0000:dev0000a",
+          "spaceKindSource": "1766000000000:0000:dev0000a",
+          "koshaSyncEnabled": "1766000000000:0000:dev0000a",
+          "createdAt": "1766000000000:0000:dev0000a"
+        }
+      },
+      "expected": {
+        "id": "01JFGOLDENSPACE00000000001",
+        "state": 0,
+        "groupId": null,
+        "title": "Reading list",
+        "color": "blue",
+        "order": 1,
+        "isTemporary": false,
+        "spaceKind": "work",
+        "spaceKindSource": "default",
+        "koshaSyncEnabled": false,
+        "activeTabId": null,
+        "lastOpenedAt": 5,
+        "createdAt": 1,
+        "hlc": "1766000000000:0000:dev0000a",
+        "fieldHlcs": {
+          "state": "1766000000000:0000:dev0000a",
+          "groupId": "1766000000000:0000:dev0000a",
+          "title": "1766000000000:0000:dev0000a",
+          "color": "1766000000000:0000:dev0000a",
+          "order": "1766000000000:0000:dev0000a",
+          "isTemporary": "1766000000000:0000:dev0000a",
+          "spaceKind": "1766000000000:0000:dev0000a",
+          "spaceKindSource": "1766000000000:0000:dev0000a",
+          "koshaSyncEnabled": "1766000000000:0000:dev0000a",
+          "createdAt": "1766000000000:0000:dev0000a"
+        }
+      }
     }
   ]
 }
