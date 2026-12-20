@@ -205,7 +205,7 @@ export function Settings({ initialTab }: { initialTab?: string }) {
   const vaultSpaces = Object.keys(rt.vault.spaces).length;
   const vaultTabs = Object.values(rt.vault.spaces).reduce((n, v) => n + v.tabCount, 0);
   const num = (key: 'vaultMaxLiveSpaces' | 'vaultMaxLiveTabs' | 'lazyThreshold', min: number, max: number) => (
-    <div className="inp" style={{ width: 90 }}><input type="number" aria-label={key} min={min} max={max} defaultValue={st[key]} onBlur={(e) => { const raw = e.target.value.trim(); const n = raw === '' ? NaN : Number(raw); const v = Math.min(max, Math.max(min, Math.round(Number.isFinite(n) ? n : st[key]))); if (v !== st[key]) act.settings({ [key]: v }); }} /></div>
+    <div className="inp" style={{ width: 90 }}><input type="number" aria-label={key} min={min} max={max} defaultValue={st[key]} onBlur={(e) => { const raw = e.target.value.trim(); const n = raw === '' ? NaN : Number(raw); const v = Math.min(max, Math.max(min, Math.round(Number.isFinite(n) ? n : st[key]))); e.target.value = String(v); if (v !== st[key]) act.settings({ [key]: v }); }} /></div>
   );
   return (
     <Modal label="Settings" onClose={() => ui.open(null)}>

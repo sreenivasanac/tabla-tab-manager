@@ -220,14 +220,21 @@ export class Library {
               skipped += 1;
             }
           }
-          // A tab group is only restored together with the Space it belongs to: a tab that stays in
-          // another Space (its move back was skipped) stays ungrouped there.
-          if (op.store === 'tabs' && 'tabGroupId' in patch) {
+          // A tab only ever ends up in a live tab group of the Space it ends up in: a group is not
+          // restored onto a tab that stays in another Space (its move back was skipped), and a tab
+          // moved back keeps no group it joined in the other Space after the move.
+          if (op.store === 'tabs' && ('tabGroupId' in patch || 'spaceId' in patch)) {
             const endSpace = 'spaceId' in patch ? patch.spaceId : cur.spaceId;
-            if (!same(endSpace, op.pre.spaceId)) {
+            const fits = async (groupId: unknown) => {
+              const g = typeof groupId === 'string' ? await w.get('tabGroups', groupId) : undefined;
+              return !!g && g.state !== 2 && g.spaceId === endSpace;
+            };
+            if (typeof patch.tabGroupId === 'string' && !(await fits(patch.tabGroupId))) {
               delete patch.tabGroupId;
               skipped += 1;
             }
+            const endGroup = 'tabGroupId' in patch ? patch.tabGroupId : cur.tabGroupId;
+            if (typeof endGroup === 'string' && !(await fits(endGroup))) patch.tabGroupId = undefined;
           }
           if (op.store !== 'spaces' && typeof op.pre.spaceId === 'string') spaces.add(op.pre.spaceId);
         }

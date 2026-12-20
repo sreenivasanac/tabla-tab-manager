@@ -147,6 +147,25 @@ describe('PR #1 review regressions', () => {
     expect(after.tabGroupId).toBeUndefined();
   });
 
+  it('undoing a tab move drops a group the tab joined in the other Space after the move', async () => {
+    const w = await installed();
+    const { spaceId: a } = await rpc(w.engine, { type: 'CREATE_SPACE', title: 'A' });
+    const { spaceId: b } = await rpc(w.engine, { type: 'CREATE_SPACE', title: 'B' });
+    await w.engine.lib.commit((wr) => { wr.create('tabs', w.engine.lib.tabFields(w.fx.clock.t, a, { url: u('t'), order: 0 })); });
+    const tab = (await w.engine.lib.tabsOf(a))[0]!;
+    await rpc(w.engine, { type: 'MOVE_TABS', tabIds: [tab.id], fromSpaceId: a, toSpaceId: b });
+    const move = await journal(w, 'Move');
+    const cur = (await w.engine.lib.get('tabs', tab.id))!;
+    await w.engine.lib.commit((wr) => {
+      wr.create('tabGroups', { id: 'g-b', state: 0, spaceId: b, title: 'In B', color: 'blue', collapsed: false } as never);
+      wr.patch('tabs', cur as never, { tabGroupId: 'g-b' } as never);
+    });
+    await rpc(w.engine, { type: 'UNDO_BATCH', batchId: move.batchId });
+    const after = (await w.engine.lib.get('tabs', tab.id))!;
+    expect(after.spaceId).toBe(a);
+    expect(after.tabGroupId).toBeUndefined();
+  });
+
   it('undo of an adoption that is still saving its tabs waits and reverts all of them', async () => {
     const w = await installed();
     const win = await w.fx.userOpenWindow(urls('adopt', 3));
