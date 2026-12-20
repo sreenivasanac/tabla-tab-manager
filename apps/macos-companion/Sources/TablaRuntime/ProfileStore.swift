@@ -6,6 +6,10 @@ public struct FolderSyncSetting: Codable, Sendable, Equatable {
     /// "folder" or "icloud".
     public var mode: String
     public var path: String
+    public init(mode: String, path: String) {
+        self.mode = mode
+        self.path = path
+    }
 }
 
 /// Settings of the Mac app that are not secrets (`config.json`). Keys live in the Keychain.
@@ -25,6 +29,8 @@ public struct ProfileState: Codable, Sendable, Equatable {
     public var lastBackupAt: Int64?
     public var lastBackupPath: String?
     public var folderSyncError: String?
+    /// Checksum of the last full library the extension sent, as verified on arrival.
+    public var lastSnapshotSha256: String?
     public init() {}
 }
 

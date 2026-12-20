@@ -202,6 +202,15 @@ let baking = AISpace(id: "baking", title: "Baking", tabs: [tab("b1", "Bread flou
         await #expect(throws: AIError.rateLimited(retryAfterSeconds: 30)) { _ = try await AIEngine(local: model, embedder: nil).suggestMoves(in: inbox, candidates: [research], mode: .reorganize) }
     }
 
+    @Test func aSuggestedNameIsNeverShoutedAndLosesItsQuotes() {
+        #expect(AIEngine.tidyName("BAKING AND TRAVEL") == "Baking and travel")
+        #expect(AIEngine.tidyName("\"Clock papers.\"") == "Clock papers")
+        #expect(AIEngine.tidyName("HLC") == "HLC")
+        #expect(AIEngine.tidyName("AWS billing") == "AWS billing")
+        #expect(AIEngine.tidyName(String(repeating: "long ", count: 40)).count <= 60)
+        #expect(AIEngine.tidyName(" \n ") == "")
+    }
+
     @Test func anAnswerThatIsNotWorkOrKnowledgeIsAFailureNotAGuess() async {
         let model = ScriptedModel(script: [.success(.kind(kind: "play", confidence: 1, rationale: ""))])
         await #expect(throws: AIError.self) { _ = try await AIEngine(local: model, embedder: nil).classify(inbox) }
@@ -222,6 +231,7 @@ let baking = AISpace(id: "baking", title: "Baking", tabs: [tab("b1", "Bread flou
         let raw: [ModelMove] = [
             .init(tab: 1, to: "A", why: "about clocks", confidence: 0.93), .init(tab: 2, to: "b", why: "baking", confidence: 0.6),
             .init(tab: 9, to: "A", why: "no such tab", confidence: 0.99), .init(tab: 3, to: "Z", why: "no such space", confidence: 0.99), .init(tab: 1, to: "B", why: "again", confidence: 0.99),
+            .init(tab: 3, to: "H", why: "a letter that was not offered", confidence: 0.99), .init(tab: 0, to: "A", why: "tabs are numbered from 1", confidence: 0.99),
         ]
         let misplaced = try await AIEngine(local: ScriptedModel(script: [.success(.moves(raw))]), embedder: nil).suggestMoves(in: inbox, candidates: [research, baking], mode: .misplaced)
         #expect(misplaced.moves == [AIMove(tabId: "t1", fromSpaceId: "inbox", toSpaceId: "research", rationale: "about clocks", confidence: 0.93)])

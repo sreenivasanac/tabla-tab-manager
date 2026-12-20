@@ -120,15 +120,24 @@ public actor AIEngine: AIProviding {
 
     // MARK: Names, kinds, moves
 
+    /// A model's name as Tabla shows it: no quotes or trailing full stop, at most 60 characters, and
+    /// never shouted. A name of several words in capitals becomes sentence case; a short acronym is left alone.
+    static func tidyName(_ raw: String) -> String {
+        var title = String(raw.trimmingCharacters(in: CharacterSet(charactersIn: " \"'.\n")).prefix(60))
+        let letters = title.filter(\.isLetter)
+        if letters.count > 4, title.contains(" "), letters.allSatisfy(\.isUppercase) { title = title.prefix(1).uppercased() + title.dropFirst().lowercased() }
+        return title
+    }
+
     public func suggestSpaceName(_ space: AISpace) async throws -> (title: String, provider: AIProviderName) {
         guard let (model, provider) = textModel() else { throw AIError.unavailable("Suggest name needs Apple Intelligence on this Mac or a Claude key.") }
         guard !space.tabs.isEmpty else { throw AIError.failed("This space has no tabs to name it from.") }
         do {
             let (reply, _) = try await generate(.name, model: model, tabs: space.tabs, instructions: Prompts.nameInstructions) { Prompts.namePrompt($0) }
             guard case .name(let raw) = reply else { throw AIError.failed("The model did not suggest a name.") }
-            let title = raw.trimmingCharacters(in: CharacterSet(charactersIn: " \"'.\n")).prefix(60)
+            let title = Self.tidyName(raw)
             guard !title.isEmpty else { throw AIError.failed("The model did not suggest a name.") }
-            return (String(title), provider)
+            return (title, provider)
         } catch TextModelError.guardrailViolation {
             throw AIError.failed("The model declined to read these tabs.")
         } catch TextModelError.unsupportedLanguage {

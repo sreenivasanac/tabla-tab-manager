@@ -106,6 +106,11 @@ public struct ApprovalGate: Sendable {
         public var createdAt: Int64
         public var expiresAt: Int64
         public var state: State
+
+        public init(id: String, deviceId: String, profileLabel: String, tool: String, diffHash: String, expectedLibraryHlc: String, summary: [String], request: JSONValue, createdAt: Int64, expiresAt: Int64, state: State) {
+            self.id = id; self.deviceId = deviceId; self.profileLabel = profileLabel; self.tool = tool; self.diffHash = diffHash; self.expectedLibraryHlc = expectedLibraryHlc
+            self.summary = summary; self.request = request; self.createdAt = createdAt; self.expiresAt = expiresAt; self.state = state
+        }
     }
 
     public enum Redeemed: Sendable, Equatable {

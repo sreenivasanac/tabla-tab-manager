@@ -42,6 +42,14 @@ public struct ProfileSummary: Sendable, Equatable, Codable {
     public var lastBackupPath: String?
     public var indexed: Int
     public var indexTotal: Int
+
+    public init(deviceId: String, deviceId8: String, profileLabel: String, connected: Bool, libraryHlc: String, spaces: Int, tabs: Int, lastActiveAt: Int64, lastSnapshotSha256: String?,
+                folderSync: FolderSyncSetting?, lastFolderSyncAt: Int64?, folderSyncError: String?, lastBackupAt: Int64?, lastBackupPath: String?, indexed: Int, indexTotal: Int) {
+        self.deviceId = deviceId; self.deviceId8 = deviceId8; self.profileLabel = profileLabel; self.connected = connected; self.libraryHlc = libraryHlc
+        self.spaces = spaces; self.tabs = tabs; self.lastActiveAt = lastActiveAt; self.lastSnapshotSha256 = lastSnapshotSha256
+        self.folderSync = folderSync; self.lastFolderSyncAt = lastFolderSyncAt; self.folderSyncError = folderSyncError
+        self.lastBackupAt = lastBackupAt; self.lastBackupPath = lastBackupPath; self.indexed = indexed; self.indexTotal = indexTotal
+    }
 }
 
 public struct CompanionSnapshot: Sendable, Equatable, Codable {
@@ -49,6 +57,13 @@ public struct CompanionSnapshot: Sendable, Equatable, Codable {
     public var capabilities: BridgeCapabilities
     public var profiles: [ProfileSummary]
     public var mcpClients: Int
+
+    public init(version: String, capabilities: BridgeCapabilities, profiles: [ProfileSummary], mcpClients: Int) {
+        self.version = version
+        self.capabilities = capabilities
+        self.profiles = profiles
+        self.mcpClients = mcpClients
+    }
 }
 
 struct BridgeFailure: Error, Sendable {
@@ -123,6 +138,12 @@ public actor CompanionCore {
                 return
             }
             if mcpClients.contains(connection) {
+                // `TablaCompanion --status` and `--dump` ask the running app what it holds.
+                if type == "status.get" {
+                    let snapshot = await self.snapshot()
+                    connection.send(.reply(id: id, (try? JSON.value(from: JSON.encode(snapshot))) ?? .null))
+                    return
+                }
                 guard type == "mcp.call" else { connection.send(.error(id: id, code: .badRequest, message: "tabla-mcp may only send mcp.call")); return }
                 // A tool call may wait on the extension: it runs beside the connection's queue, not in it.
                 Task { await self.answerMcp(id: id, payload: payload, on: connection) }
@@ -231,6 +252,7 @@ public actor CompanionCore {
             let before = profiles[deviceId]!.library
             profiles[deviceId]!.library.replace(withBackup: backup, libraryHlc: hlc)
             profiles[deviceId]!.lastSnapshotSha256 = sha256
+            profiles[deviceId]!.state.lastSnapshotSha256 = sha256
             // What this snapshot changed goes out to the sync folder, as the extension's own edits.
             let known = Dictionary(uniqueKeysWithValues: before.syncItems().map { ("\($0.entityType)/\($0.entityId)", $0.hlc) })
             let changed = profiles[deviceId]!.library.syncItems().filter { known["\($0.entityType)/\($0.entityId)"] != $0.hlc }
@@ -477,7 +499,7 @@ public actor CompanionCore {
         guard let p = profiles[deviceId] else { return nil }
         let index = await ai.indexStatus(profile: deviceId)
         return ProfileSummary(deviceId: deviceId, deviceId8: p.library.deviceId8, profileLabel: p.library.profileLabel, connected: p.connection != nil, libraryHlc: p.library.libraryHlc,
-                              spaces: p.library.spaces().count, tabs: p.library.liveTabs(includeArchived: true).count, lastActiveAt: p.lastActiveAt, lastSnapshotSha256: p.lastSnapshotSha256,
+                              spaces: p.library.spaces().count, tabs: p.library.liveTabs(includeArchived: true).count, lastActiveAt: p.lastActiveAt, lastSnapshotSha256: p.lastSnapshotSha256 ?? p.state.lastSnapshotSha256,
                               folderSync: config.folderSync[deviceId], lastFolderSyncAt: p.state.lastFolderSyncAt, folderSyncError: p.state.folderSyncError,
                               lastBackupAt: p.state.lastBackupAt, lastBackupPath: p.state.lastBackupPath, indexed: index.indexed, indexTotal: index.total)
     }
