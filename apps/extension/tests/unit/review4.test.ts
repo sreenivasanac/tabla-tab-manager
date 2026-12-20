@@ -147,7 +147,7 @@ describe('PR #1 review regressions', () => {
     expect(after.tabGroupId).toBeUndefined();
   });
 
-  it('undoing a tab move drops a group the tab joined in the other Space after the move', async () => {
+  it('undoing a tab move keeps the tab in a group it joined in its new Space after the move', async () => {
     const w = await installed();
     const { spaceId: a } = await rpc(w.engine, { type: 'CREATE_SPACE', title: 'A' });
     const { spaceId: b } = await rpc(w.engine, { type: 'CREATE_SPACE', title: 'B' });
@@ -162,8 +162,8 @@ describe('PR #1 review regressions', () => {
     });
     await rpc(w.engine, { type: 'UNDO_BATCH', batchId: move.batchId });
     const after = (await w.engine.lib.get('tabs', tab.id))!;
-    expect(after.spaceId).toBe(a);
-    expect(after.tabGroupId).toBeUndefined();
+    expect(after.spaceId).toBe(b);
+    expect(after.tabGroupId).toBe('g-b');
   });
 
   it('undo of an adoption that is still saving its tabs waits and reverts all of them', async () => {
