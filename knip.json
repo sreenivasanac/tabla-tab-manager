@@ -1,0 +1,12 @@
+{
+  "workspaces": {
+    "apps/extension": {
+      "entry": ["entrypoints/**/*.{ts,tsx}", "tests/**/*.test.ts", "tests/e2e/*.spec.ts"],
+      "project": ["src/**/*.{ts,tsx}", "entrypoints/**/*.{ts,tsx}", "tests/**/*.ts"]
+    },
+    "packages/shared-schema": {
+      "entry": ["tests/**/*.test.ts"],
+      "project": ["src/**/*.ts", "tests/**/*.ts"]
+    }
+  }
+}
