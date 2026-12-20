@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { setShareLinkHosts, type Space } from '@tabla/shared-schema';
-import { spaceFields } from '../../src/storage/fields';
 import { rpc, startWorker, type World } from './harness';
 import { DRIVE_CLIENT, FakeDrive, FakeSyncServer, SERVER, connect, connectDrive, createSpace, device, landed, sync, syncNow, syncView, titles } from './phase3-helpers';
 

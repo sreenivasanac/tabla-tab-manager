@@ -464,20 +464,17 @@ export class SyncEngine {
   // Push
   // ------------------------------------------------------------------------------------------
 
-  private isDirty(key: BackendKey, entity: AnyEntity): boolean {
+  private isDirty(key: BackendKey, store: EntityStore, entity: AnyEntity): boolean {
     const mark = entity.pushedHlcByBackend?.[key];
     if (mark !== undefined && entity.hlc <= mark) return false;
     // Set aside until it changes: a new clock means a new item, which gets its own chance.
-    return this.blocked[key]?.[`${SYNC_TYPE[this.storeOf(entity)]}/${entity.id}`]?.hlc !== entity.hlc;
+    return this.blocked[key]?.[`${SYNC_TYPE[store]}/${entity.id}`]?.hlc !== entity.hlc;
   }
-
-  private stores = new WeakMap<AnyEntity, EntityStore>();
-  private storeOf(entity: AnyEntity): EntityStore { return this.stores.get(entity)!; }
 
   /** What is owed to a destination, deletions first, then parents before the things inside them. */
   private async dirty(key: BackendKey): Promise<Array<{ store: EntityStore; entity: AnyEntity }>> {
     const rows: Array<{ store: EntityStore; entity: AnyEntity }> = [];
-    for (const store of PUSH_ORDER) for (const entity of await this.e.lib.all(store)) { this.stores.set(entity, store); if (this.isDirty(key, entity)) rows.push({ store, entity }); }
+    for (const store of PUSH_ORDER) for (const entity of await this.e.lib.all(store)) if (this.isDirty(key, store, entity)) rows.push({ store, entity });
     return [...rows.filter((r) => r.entity.state === 2), ...rows.filter((r) => r.entity.state !== 2)];
   }
 
@@ -662,10 +659,9 @@ export class SyncEngine {
       let owed = 0;
       for (const store of PUSH_ORDER) for (const entity of await this.e.lib.all(store)) {
         total += 1;
-        this.stores.set(entity, store);
         // An item set aside is not done: it is still at the destination in its old form.
         // Across every destination in use: one that is done does not fill the bar for one that is not.
-        if (BACKEND_KEYS.some((k) => this.enabled(k) && (this.isDirty(k, entity) || this.blocked[k]?.[`${SYNC_TYPE[store]}/${entity.id}`] !== undefined))) owed += 1;
+        if (BACKEND_KEYS.some((k) => this.enabled(k) && (this.isDirty(k, store, entity) || this.blocked[k]?.[`${SYNC_TYPE[store]}/${entity.id}`] !== undefined))) owed += 1;
       }
       this.progress = { done: total - owed, total };
       this.e.scheduleEmit();

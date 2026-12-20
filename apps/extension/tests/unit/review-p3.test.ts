@@ -4,7 +4,7 @@ import { startShareBridge } from '../../src/sync/share-bridge';
 import { spaceFields } from '../../src/storage/fields';
 import { namedSpace, rpc, u, type World } from './harness';
 import { flush, withCompanion } from './phase2-helpers';
-import { FakeSyncServer, SERVER, SERVER_TOKEN, connect, createSpace, device, sync, syncNow, syncView, titles } from './phase3-helpers';
+import { FakeSyncServer, SERVER, connect, createSpace, device, sync, syncNow, syncView, titles } from './phase3-helpers';
 
 // Review round 1 of Phase 3: one test per defect the reviewers reproduced.
 const OTHER = 'https://second.example.org';
