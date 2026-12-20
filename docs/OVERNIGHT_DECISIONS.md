@@ -250,9 +250,22 @@ Run `d42538b1d2807f816749cf5f3f194bdb`, branch `t3/phase-3-sync-share-server-1`.
 - **A rejected token or a lost Google sign-in is not retried** by edits or the alarm until the person acts; a wait the server asked for survives an edit.
 - **A restored backup** whose merge leaves an entity's clock unchanged is owed to every destination again and reaches the Mac app.
 
+### Changed in review round 2
+
+- **Round 1 assumed a device may accept the other encryption form as synced once its own switch is over. That was wrong for a device with encryption on.** Now a device that says "on" always re-encrypts readable items it merges, whoever wrote them. A device that is off rewrites encrypted items only during its own switch, so two devices that disagree settle on the encrypted form, and the one that is off says "another device still has encryption on". Turning encryption off for the whole library still means turning it off on each device; a library-wide setting would need a new synced record.
+- **Unlocking a device starts the same migration as switching on**: what it had synced in readable form is owed again, and its own Drive files are rewritten.
+- **The key, the mode and the migration record are saved in one transaction**, with a small key check. A key offered later must open the item that locked sync or that check; with neither, no key is taken.
+- **A lock ends every cycle in flight**, on every destination.
+- **Each destination's cursor is updated inside the commit**, so a server pull and a Drive pull at the same moment cannot overwrite each other's cursor.
+- **A push answer must account for every item** (`accepted` plus the refusals named), or nothing is marked as sent. A batch refused as too large is retried with half as many items, down to one.
+- **The saved share hosts are loaded before the first backup and the first snapshot to the Mac app.**
+- **Another Google client ID is another destination**, with or without a disconnect in between.
+- **Settings shows a stuck switch**: the error, the direction (encrypting or back to readable), a progress count that includes items set aside, and Drive's own "Retry blocked items".
+- **The share page is redrawn only when something happened**, so the keyboard focus stays on the download button.
+
 ### Verified in this build step (this Mac)
 
-- `pnpm -r typecheck` clean; `pnpm -r test` 62 schema + 412 extension; `cargo test` 24; `swift test` 114.
+- `pnpm -r typecheck` clean; `pnpm -r test` 62 schema + 427 extension; `cargo test` 24; `swift test` 114.
 - `pnpm test:e2e` including three tests that run the built extension against the built server on `localhost` with a throwaway database: two browser profiles syncing, encryption switched on from Settings (the server's rows checked with `sqlite3` for plaintext), a share created from the Space menu, opened at 390 and 1440 px in Dark and Light, imported with one click, a forged-origin import refused, the link revoked, the passcode page and its limit, and the `.tabla-share.json` fallback in a browser without Tabla.
 - 9 server rules and 20 extension rules were each broken on purpose and the tests failed as expected (two gaps found this way were closed with new tests).
 - Cost: $0.00.

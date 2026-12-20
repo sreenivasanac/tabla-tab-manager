@@ -87,6 +87,13 @@ export async function open(key: CryptoKey, payload: EncryptedPayload, expectedAa
   } catch { throw new SyncCryptoError('The key does not open this data.'); }
 }
 
+const KEY_CHECK_AAD = 'tabla-e2e-key-check:v1';
+/** A small ciphertext kept beside the key. A key offered later is the right one only if it opens this. */
+export const makeKeyCheck = (key: CryptoKey): Promise<EncryptedPayload> => seal(key, KEY_CHECK_AAD, 'tabla', 'none', '');
+export async function passesKeyCheck(key: CryptoKey, check: EncryptedPayload): Promise<boolean> {
+  try { return (await open(key, check, KEY_CHECK_AAD)) === 'tabla'; } catch { return false; }
+}
+
 /** What a sync item's ciphertext is bound to: its type, id, clock and state travel in the clear and are authenticated. */
 export const syncAad = (item: Pick<SyncItem, 'entityType' | 'entityId' | 'hlc' | 'state'>): string => `${item.entityType}:${item.entityId}:${item.hlc}:${item.state}`;
 

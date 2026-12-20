@@ -141,3 +141,54 @@ export async function createSpace(w: World, title: string): Promise<string> {
 export const titles = async (w: World): Promise<string[]> => (await w.engine.lib.all('spaces')).filter((s) => s.state === 0 && !s.isTemporary).map((s) => s.title).sort();
 export const marks = async (w: World, spaceId: string) => (await w.engine.lib.get('spaces', spaceId))?.pushedHlcByBackend ?? {};
 export const syncView = async (w: World) => (await rpc<any>(w.engine, { type: 'GET_STATE' })).runtime.sync;
+
+// A stand-in for Google Drive's app folder: files by name, with ids and checksums.
+export class FakeDrive {
+  files = new Map<string, { id: string; content: string; rev: number }>();
+  tokens = new Set<string>(['drive-token-1']);
+  calls: string[] = [];
+  private n = 0;
+  attach(w: World): void {
+    const prev = w.fx.fetchHandler;
+    w.fx.fetchHandler = (url, init) => (url.startsWith(DRIVE_API) ? this.handle(url, init) : prev ? prev(url, init) : Promise.reject(new TypeError('Failed to fetch')));
+    w.fx.grantedOrigins.add(`${DRIVE_API}/*`);
+    w.engine.sync.driveApiBase = DRIVE_API;
+    w.engine.sync.driveAuthUrl = DRIVE_AUTH;
+  }
+  handle(url: string, init?: RequestInit): Response {
+    const u = new URL(url);
+    const method = init?.method ?? 'GET';
+    this.calls.push(`${method} ${u.pathname}`);
+    const token = ((init?.headers as Record<string, string>)?.authorization ?? '').replace('Bearer ', '');
+    if (!this.tokens.has(token)) return new Response('{}', { status: 401 });
+    const byId = (id: string) => [...this.files.values()].find((f) => f.id === id);
+    if (u.pathname === '/drive/v3/files' && method === 'GET') {
+      if (u.searchParams.get('spaces') !== 'appDataFolder') return new Response('{}', { status: 400 });
+      return Response.json({ files: [...this.files].map(([name, f]) => ({ id: f.id, name, md5Checksum: `${f.id}-${f.rev}` })) });
+    }
+    if (u.pathname === '/drive/v3/files' && method === 'POST') {
+      const meta = JSON.parse(String(init!.body));
+      if (meta.parents?.[0] !== 'appDataFolder') return new Response('{}', { status: 400 });
+      const id = `f${++this.n}`;
+      this.files.set(meta.name, { id, content: '', rev: 0 });
+      return Response.json({ id });
+    }
+    const media = /^\/drive\/v3\/files\/([^/]+)$/.exec(u.pathname);
+    if (media && method === 'GET') return new Response(byId(media[1]!)?.content ?? '', { status: byId(media[1]!) ? 200 : 404 });
+    const upload = /^\/upload\/drive\/v3\/files\/([^/]+)$/.exec(u.pathname);
+    if (upload && method === 'PATCH') { const f = byId(upload[1]!)!; f.content = String(init!.body); f.rev += 1; return Response.json({ id: f.id }); }
+    return new Response('{}', { status: 404 });
+  }
+}
+// Where a sign-in returns to: the browser's own address for this extension's id.
+export const EXT_ID = 'fakeextensionidfakeextensionidfa';
+export const REDIRECT = `https://${EXT_ID}.chromiumapp.org/`;
+/** Where Google sends the browser back to: the token, and the `state` the request carried. */
+export const landed = (token: string, request: string) => `${REDIRECT}#access_token=${token}&token_type=Bearer&expires_in=3600&state=${encodeURIComponent(new URL(request).searchParams.get('state') ?? '')}`;
+export async function connectDrive(w: World, drive: FakeDrive): Promise<void> {
+  drive.attach(w);
+  w.fx.authFlow = (url) => landed('drive-token-1', url);
+  await rpc(w.engine, { type: 'SYNC_CONFIGURE_GDRIVE', action: 'connect', clientId: DRIVE_CLIENT });
+  await w.fx.settle();
+}
+

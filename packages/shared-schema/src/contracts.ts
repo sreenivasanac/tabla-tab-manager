@@ -325,7 +325,7 @@ export interface ServerSyncView { url: string; tokenSaved: boolean; state: SyncB
 export type DriveSyncState = 'unset' | 'connecting' | 'connected' | 'syncing' | 'signInAgain' | 'offline' | 'locked' | 'permissionRemoved';
 export interface DriveSyncView { clientId: string; redirectUri: string; state: DriveSyncState; lastSyncedAt?: number; blocked: number; message?: string }
 export type E2eState = 'off' | 'on' | 'migrating' | 'locked';
-export interface E2eView { state: E2eState; migration?: { done: number; total: number }; error?: string }
+export interface E2eView { state: E2eState; migration?: { done: number; total: number }; /** While migrating: true when the library is being encrypted, false when it is being sent again readable. */ encrypting?: boolean; error?: string }
 export interface SyncView { server: ServerSyncView; drive: DriveSyncView; e2e: E2eView }
 /** A share link this profile made. The title and colour are remembered here only: the server never has them. */
 export interface ShareSummary { token: string; shareId: string; title: string; color: string; /** null: made in another profile, so not known here. */ tabCount: number | null; createdAt: number; expiresAt: number | null; hasPasscode: boolean }

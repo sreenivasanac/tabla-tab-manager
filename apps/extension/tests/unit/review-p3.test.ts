@@ -232,7 +232,9 @@ describe('encryption across devices and destinations', () => {
     await a.fx.advance(100); await a.fx.settle();
     const forms: boolean[] = [];
     for (const w of [a, b, a, b, a]) { await syncNow(w); forms.push(server.stored(id).encrypted); }
-    expect(forms).toEqual([false, false, false, false, false]);
+    // A's switch makes its rows readable once; B, which still has encryption on, encrypts them
+    // again; A, no longer switching, leaves them be. It settles there instead of going back and forth.
+    expect(forms).toEqual([false, true, true, true, true]);
     const sent = server.pushes().length;
     await syncNow(b); await syncNow(a);
     expect(server.pushes().length).toBe(sent);

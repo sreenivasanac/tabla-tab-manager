@@ -9,7 +9,6 @@
   var MODE_KEY = 'tabla-share-mode';
   var AAD_PREFIX = 'tabla-share:v1:';
   var FIRST_ROWS = 100;
-  var EXTENSION_WAIT_MS = 600;
   var IMPORT_WAIT_MS = 20000;
   var SPACE_COLORS = ['red', 'purple', 'orange', 'green', 'magenta', 'teal', 'blue', 'neutral'];
   var FAV_COLORS = ['#5E6AD2', '#1A73E8', '#24292F', '#B9432A', '#1A7433', '#0B7A75', '#B84A00', '#274D82', '#9A6A08', '#B31B6B'];
@@ -295,8 +294,8 @@
   var importTimer = null;
   function askForExtension() {
     window.postMessage({ type: 'TABLA_SHARE_PING' }, location.origin);
-    // No answer in a moment: the page offers the file. A late answer still switches the button.
-    setTimeout(function () { if (!extension && view.name === 'unlocked') render(); }, EXTENSION_WAIT_MS);
+    // Until Tabla's script answers, the page already offers the file. It is drawn again only when
+    // an answer really arrives: redrawing on a timer would take the keyboard focus off the button.
   }
   window.addEventListener('message', function (event) {
     // Only this page's own window and origin: a frame or another site cannot fake an answer.

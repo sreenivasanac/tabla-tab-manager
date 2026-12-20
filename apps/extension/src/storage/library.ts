@@ -108,6 +108,13 @@ export class Library {
     await this.db.put('meta', value, key);
   }
 
+  /** Writes several meta values in one transaction: all of them are saved, or none is. */
+  async setMetaMany(entries: Record<string, unknown>): Promise<void> {
+    const tx = this.db.transaction('meta', 'readwrite');
+    for (const [key, value] of Object.entries(entries)) void tx.store.put(value, key);
+    await tx.done;
+  }
+
   get<S extends EntityStore>(store: S, id: string): Promise<EntityByStore[S] | undefined> {
     return this.db.get(store, id) as Promise<EntityByStore[S] | undefined>;
   }

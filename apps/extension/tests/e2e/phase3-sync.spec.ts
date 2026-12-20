@@ -271,6 +271,10 @@ test('a passcode share, the missing-key and wrong-key pages, and the file fallba
     // No extension here: the page offers the file instead.
     await expect(page.getByRole('button', { name: 'Import into Tabla' })).toHaveCount(0);
     await expect(page.locator('.actions .hint')).toContainText('Tabla is not installed in this browser');
+    // The page does not redraw itself while waiting for an extension that is not there: focus stays put.
+    await page.getByRole('button', { name: 'Download .tabla-share.json' }).focus();
+    await page.waitForTimeout(900);
+    await expect(page.getByRole('button', { name: 'Download .tabla-share.json' })).toBeFocused();
     await page.screenshot({ path: `${SHOTS}/share-page-noext-dark-1440.png` });
     const download = page.waitForEvent('download');
     await page.getByRole('button', { name: 'Download .tabla-share.json' }).click();

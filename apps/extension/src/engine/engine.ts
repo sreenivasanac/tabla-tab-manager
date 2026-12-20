@@ -34,6 +34,10 @@ export class Engine extends EngineCore {
     const ready = super.start();
     this.ready = ready.then(async () => {
       if (this.bootError) return;
+      // First of all: the share hosts this profile knows. The backup and the Mac bridge below send
+      // the library out, and a link to the person's own server must already lose its key by then.
+      this.sync = new SyncEngine(this);
+      await this.sync.loadHosts();
       this.backup = new BackupManager(this.p, this.lib, this.snaps, {
         profileLabel: () => this.profileLabel,
         status: () => this.backupStatus,
@@ -44,7 +48,6 @@ export class Engine extends EngineCore {
       this.backupIfDue();
       this.integrations = new Integrations(this);
       await this.integrations.start();
-      this.sync = new SyncEngine(this);
       await this.sync.start();
     });
     return this.ready;

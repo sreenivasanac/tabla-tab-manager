@@ -17,7 +17,7 @@ export type { DriveSyncView, ServerSyncView };
 export interface MacFolderView { mode: 'off' | 'icloud' | 'folder'; path?: string; lastSyncedAt?: number; companionRunning: boolean }
 /** `setup`: the person switched encryption on here and is choosing a passphrase; nothing is on yet. */
 export type E2eState = 'off' | 'setup' | 'on' | 'migrating' | 'locked';
-export interface E2eView { state: E2eState; migration?: { done: number; total: number }; recoveryKey?: string; error?: string; busy?: boolean }
+export interface E2eView { state: E2eState; migration?: { done: number; total: number }; /** While migrating: encrypting (true) or sending again readable (false). */ encrypting?: boolean; recoveryKey?: string; error?: string; busy?: boolean }
 export interface ShareRow { id: string; title: string; color: string; /** null: not known here (the link was made in another profile). */ tabCount: number | null; createdAt: number; expiresAt: number | null; passcode: boolean }
 
 /** What the person can do on the page. Left out (the states page), the controls are drawn but do nothing. */
@@ -25,7 +25,7 @@ export interface SyncHandlers {
   saveServer(url: string, token: string): void;
   disconnectServer(): void;
   syncNow(backend: 'server' | 'gdrive'): void;
-  retryBlocked(): void;
+  retryBlocked(backend: 'server' | 'gdrive'): void;
   connectDrive(clientId: string): void;
   disconnectDrive(): void;
   copy(text: string, what: string): void;
@@ -95,7 +95,7 @@ function ServerBody({ s, now, on }: { s: ServerSyncView; now?: number; on?: Part
         <div className="qnote" role="status">
           <Icon name="alert" sm />
           <div className="tx"><b>{plural(s.blocked, 'item')} could not sync</b><span>The server refused {s.blocked === 1 ? 'it' : 'them'}. Everything else keeps syncing, and nothing was deleted.</span></div>
-          <button className="btn sm" onClick={() => on?.retryBlocked?.()}>Retry blocked items</button>
+          <button className="btn sm" onClick={() => on?.retryBlocked?.('server')}>Retry blocked items</button>
         </div>
       )}
       <div className="btnrow">
@@ -121,6 +121,13 @@ function DriveBody({ d, now, on }: { d: DriveSyncView; now?: number; on?: Partia
       </div>
       {d.state === 'signInAgain' && <ErrText>Google signed Tabla out. Sign in again to keep syncing; your tabs here are unchanged.</ErrText>}
       {d.state === 'permissionRemoved' && <ErrText>The browser no longer lets Tabla reach Google Drive, so nothing is syncing there. Press Connect Google Drive to allow it again.</ErrText>}
+      {d.blocked > 0 && (
+        <div className="qnote" role="status">
+          <Icon name="alert" sm />
+          <div className="tx"><b>{plural(d.blocked, 'item')} could not sync</b><span>Google Drive did not take {d.blocked === 1 ? 'it' : 'them'}. Everything else keeps syncing, and nothing was deleted.</span></div>
+          <button className="btn sm" onClick={() => on?.retryBlocked?.('gdrive')}>Retry blocked items</button>
+        </div>
+      )}
       {d.state === 'offline' && <WarnText>Could not reach Google Drive. Changes stay on this device and sync when it is back.</WarnText>}
       <div className="btnrow">
         {d.state === 'connected' || d.state === 'syncing' || d.state === 'offline' || d.state === 'locked'
@@ -164,10 +171,10 @@ function E2eBody({ e, on }: { e: E2eView; on?: Partial<SyncHandlers> }) {
   if (e.state === 'locked') return (
     <div className="lockcard">
       <div className="tx"><b>Unlock sync on this device</b><span>Another device turned on end-to-end encryption. Enter its passphrase or recovery key. Until then nothing syncs, and nothing here is overwritten.</span></div>
-      <form style={{ display: 'contents' }} onSubmit={(ev) => { ev.preventDefault(); if (unlock.trim() && !e.busy) on?.unlock?.(unlock); }}>
+      <form style={{ display: 'contents' }} onSubmit={(ev) => { ev.preventDefault(); if (unlock.length > 0 && !e.busy) on?.unlock?.(unlock); }}>
         <div className="fld"><label htmlFor="e2eun">Passphrase or recovery key</label><div className="inp"><input id="e2eun" type="password" autoComplete="off" value={unlock} onChange={(ev) => setUnlock(ev.target.value)} /></div></div>
         {e.error && <ErrText>{e.error}</ErrText>}
-        <div className="btnrow"><button type="submit" className="btn primary" disabled={!unlock.trim() || e.busy}>{e.busy ? <><span className="spin" />Unlocking…</> : 'Unlock sync'}</button></div>
+        <div className="btnrow"><button type="submit" className="btn primary" disabled={unlock.length === 0 || e.busy}>{e.busy ? <><span className="spin" />Unlocking…</> : 'Unlock sync'}</button></div>
       </form>
     </div>
   );
@@ -193,15 +200,17 @@ function E2eBody({ e, on }: { e: E2eView; on?: Partial<SyncHandlers> }) {
   return (
     <>
       <div className="line" style={{ borderBottom: 0, padding: 0 }}>
-        <div className="tx">Encrypt before syncing<span>{e.state === 'off' ? 'Titles and addresses are readable by the server you sync to.' : 'Titles and addresses are encrypted on this device. The server sees only ciphertext.'}</span></div>
+        <div className="tx">Encrypt before syncing<span>{e.state === 'off' ? 'Titles and addresses are readable by the server you sync to.'
+          : e.state === 'migrating' ? (e.encrypting === false ? 'Your library is being sent again in readable form.' : 'Your library is being sent again, encrypted. Until that finishes, some of it is still readable where you sync.')
+          : 'Titles and addresses are encrypted on this device. The server sees only ciphertext.'}</span></div>
         <Toggle on={e.state !== 'off'} label="Encrypt before syncing" disabled={e.state === 'migrating' || e.busy} onChange={(v) => on?.toggleE2e?.(v)} />
       </div>
-      {e.error && e.state !== 'migrating' && <ErrText>{e.error}</ErrText>}
+      {e.error && <ErrText>{e.error}</ErrText>}
       {e.state === 'migrating' && !e.migration && <span className="hint" role="status">Sending your library again in its new form. Safe to close: it picks up where it stopped.</span>}
       {e.state === 'migrating' && e.migration && (
         <div className="fld">
-          <div className="prog" role="progressbar" aria-label="Encrypting your library" aria-valuemin={0} aria-valuemax={e.migration.total} aria-valuenow={e.migration.done}><i style={{ width: `${(100 * e.migration.done) / Math.max(1, e.migration.total)}%` }} /></div>
-          <span className="hint num">Encrypting {e.migration.done.toLocaleString()} of {e.migration.total.toLocaleString()} items. Safe to close: it picks up where it stopped.</span>
+          <div className="prog" role="progressbar" aria-label={e.encrypting === false ? 'Sending your library again in readable form' : 'Encrypting your library'} aria-valuemin={0} aria-valuemax={e.migration.total} aria-valuenow={e.migration.done}><i style={{ width: `${(100 * e.migration.done) / Math.max(1, e.migration.total)}%` }} /></div>
+          <span className="hint num">{e.encrypting === false ? `Sending ${e.migration.done.toLocaleString()} of ${e.migration.total.toLocaleString()} items again in readable form.` : `Encrypting ${e.migration.done.toLocaleString()} of ${e.migration.total.toLocaleString()} items.`} Safe to close: it picks up where it stopped.</span>
         </div>
       )}
     </>
@@ -245,7 +254,7 @@ export function SyncSettingsView({ server, drive, folder, e2e, shares, error, no
       <Section id="sec-server" icon="globe" title="Tabla server" status={SERVER_STATUS[server.state]}><ServerBody s={server} now={now} on={on} /></Section>
       <Section id="sec-drive" icon="archive" title="Google Drive" status={DRIVE_STATUS[drive.state]}><DriveBody d={drive} now={now} on={on} /></Section>
       <Section id="sec-folder" icon="monitor" title="Mac folder" status={folderStatus(folder)}><FolderBody f={folder} now={now} on={on} /></Section>
-      <Section id="sec-e2e" icon="eyeoff" title="End-to-end encryption" status={E2E_STATUS[e2e.state]}><E2eBody e={e2e} on={on} /></Section>
+      <Section id="sec-e2e" icon="eyeoff" title="End-to-end encryption" status={e2e.state === 'migrating' && e2e.encrypting === false ? ['Decrypting…', 'busy'] : E2E_STATUS[e2e.state]}><E2eBody e={e2e} on={on} /></Section>
       <Section id="sec-share" icon="link" title="Share links" status={shares?.length ? [`${shares.length} active`, 'ok'] : ['None', 'off']}><SharesBody shares={shares} now={now} on={on} /></Section>
     </>
   );

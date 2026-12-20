@@ -1,7 +1,7 @@
 import {
   ALARM, E2E_PASSPHRASE_MIN, E2E_PBKDF2_ITERATIONS, GDRIVE_API_BASE, GDRIVE_AUTH_URL, GDRIVE_SCOPE, SCHEMA_VERSION, SHARE_PASSCODE_MIN, SYNC_ALARM_MIN, SYNC_DEFAULT_SERVER_URL, SYNC_INVALID_STRIKES, SYNC_PULL_LIMIT,
   SYNC_PUSH_DEBOUNCE_MS, SYNC_PUSH_MAX_BYTES, SYNC_RETRY_BASE_MS, SYNC_RETRY_MAX_MS, SYNC_SLOW_PROBE_AFTER, SYNC_SLOW_PROBE_MS, originOf, originPattern, redactShareKey, setShareLinkHosts, shareHostOf, toSyncItem,
-  type DriveSyncState, type EntityByStore, type EntityStore, type ShareCreated, type ShareSummary, type SwRpcRequest, type SyncBackendState, type SyncItem, type SyncPushResponse, type SyncView,
+  type DriveSyncState, type EncryptedPayload, type EntityByStore, type EntityStore, type ShareCreated, type ShareSummary, type SwRpcRequest, type SyncBackendState, type SyncItem, type SyncPushResponse, type SyncView,
 } from '@tabla/shared-schema';
 import { RpcError } from '../engine/core';
 import type { Engine } from '../engine/engine';
@@ -9,7 +9,7 @@ import type { CommitEvent, PushedAck } from '../storage/library';
 import { newId } from '../storage/fields';
 import { GoogleDriveAppDataAdapter } from './adapters/gdrive';
 import { ServerAdapter } from './adapters/server';
-import { SyncCryptoError, decryptSyncItem, deriveKeyBytes, encryptSyncItem, formatRecoveryKey, fromB64, importKey, parseRecoveryKey, randomBytes, toB64, toB64Url } from './crypto';
+import { SyncCryptoError, decryptSyncItem, deriveKeyBytes, encryptSyncItem, formatRecoveryKey, fromB64, importKey, makeKeyCheck, parseRecoveryKey, passesKeyCheck, randomBytes, toB64, toB64Url } from './crypto';
 import { ShareTooLargeError, buildShareBundle, planShareImport, sealShare } from './shares';
 import { BACKEND_KEYS, SyncAuthError, SyncHttpError, clockPrint, type BackendKey, type SyncBackend } from './types';
 
@@ -25,7 +25,7 @@ interface CursorRecord { cursor: string; schemaVersion: number; e2eEnabled: bool
 type Cursors = Record<string, Record<string, Record<string, CursorRecord>>>;
 interface BlockedItem { entityType: string; entityId: string; hlc: string; code: string; message: string; blockedAt: number }
 type Blocked = Record<string, Record<string, BlockedItem>>;
-interface E2eConfig { enabled: boolean; saltB64?: string; /** Encrypted data arrived that this device cannot read yet. */ locked?: boolean; /** The salt of the item that locked sync: the library it came from, which need not be the one this device set up earlier. */ lockSaltB64?: string }
+interface E2eConfig { enabled: boolean; saltB64?: string; /** A small ciphertext made with the key: a key offered later must open it. */ keyCheck?: EncryptedPayload; /** Encrypted data arrived that this device cannot read yet. */ locked?: boolean; /** The salt of the item that locked sync: the library it came from, which need not be the one this device set up earlier. */ lockSaltB64?: string }
 interface E2eMigration { targetEncrypted: boolean; startedAt: number; completedStores: EntityStore[]; /** This device's own Drive files were rewritten in the new form, so none of the old form is left in them. */ driveRewritten?: boolean }
 /** A share link as remembered here, with the server that issued it: it is listed and turned off there and nowhere else. */
 type StoredShare = ShareSummary & { origin: string };
@@ -33,7 +33,7 @@ type Failure = 'offline' | 'unauthorized' | 'tooLarge' | 'signInAgain';
 interface BackendRuntime {
   running: boolean; testing: boolean; queued: boolean; error?: Failure; message?: string; lastSyncedAt?: number;
   /** Failures in a row, for the growing wait; server errors in a row, for the slow probe. */
-  failures: number; serverErrors: number; notBefore: number; timer?: unknown; timerAt: number; maxBytes: number; work: Promise<void>; permission: boolean;
+  failures: number; serverErrors: number; notBefore: number; timer?: unknown; timerAt: number; maxBytes: number; /** The most items in one request; lowered when a batch is refused as too large, so the item at fault ends up alone. */ maxItems: number; work: Promise<void>; permission: boolean;
 }
 
 /** The session this work belonged to has ended (the destination changed): its result is dropped. */
@@ -48,7 +48,7 @@ const MIN_BATCH_BYTES = 65_536;
 const DAY_MS = 86_400_000;
 const utf8 = new TextEncoder();
 const bytesOf = (text: string) => utf8.encode(text).length;
-const freshRuntime = (): BackendRuntime => ({ running: false, testing: false, queued: false, failures: 0, serverErrors: 0, notBefore: 0, timerAt: 0, maxBytes: SYNC_PUSH_MAX_BYTES, work: Promise.resolve(), permission: true });
+const freshRuntime = (): BackendRuntime => ({ running: false, testing: false, queued: false, failures: 0, serverErrors: 0, notBefore: 0, timerAt: 0, maxBytes: SYNC_PUSH_MAX_BYTES, maxItems: Infinity, work: Promise.resolve(), permission: true });
 
 /**
  * Everything Phase 3 adds to the service worker: sync with the Tabla server and Google Drive,
@@ -70,6 +70,8 @@ export class SyncEngine {
   private migration: E2eMigration | null = null;
   private progress: { done: number; total: number } | undefined;
   private unlockError: string | undefined;
+  /** Encryption is off here, and encrypted items keep arriving: another device still has it on. */
+  private peerEncrypts = false;
   private shares: StoredShare[] = [];
   /** Hosts of every server this profile has used. Their share links lose their keys for good, whichever server is in use now. */
   private hostHistory: string[] = [];
@@ -86,6 +88,16 @@ export class SyncEngine {
   random: () => number = Math.random;
 
   constructor(private readonly e: Engine) {}
+
+  /**
+   * The share hosts whose links lose their keys, read from what is saved. Called before anything
+   * else in the worker can send or store the library, and again by start().
+   */
+  async loadHosts(): Promise<void> {
+    this.config = { ...DEFAULT_CONFIG, ...((await this.e.lib.getMeta<Partial<SyncConfig>>('syncConfig')) ?? {}) };
+    this.hostHistory = (await this.e.lib.getMeta<string[]>('shareHostHistory')) ?? [];
+    setShareLinkHosts(this.redactionHosts());
+  }
 
   /** Called once the library is open. Nothing is contacted unless the person set a destination up. */
   async start(): Promise<void> {
@@ -264,11 +276,14 @@ export class SyncEngine {
         if (key === 'gdrive' && this.migration && !this.migration.driveRewritten) await this.rewriteDrive(epoch);
         if (!(await this.pushAll(backend, epoch))) break;
       }
-      Object.assign(rt, { error: undefined, message: undefined, failures: 0, serverErrors: 0, notBefore: 0, lastSyncedAt: this.e.now() });
+      // A cycle that went through lets batches grow again after a "too large" answer had shrunk them.
+      Object.assign(rt, { error: undefined, message: undefined, failures: 0, serverErrors: 0, notBefore: 0, lastSyncedAt: this.e.now(), maxItems: rt.maxItems * 2 });
       await this.e.lib.setMeta('syncLastAt', Object.fromEntries(BACKEND_KEYS.map((k) => [k, this.rt[k].lastSyncedAt])));
       await this.finishMigration();
     } catch (err) {
-      if (!(err instanceof StaleSession)) this.failed(key, err);
+      // An error from a session that has ended (the destination was changed meanwhile, or sync
+      // locked) says nothing about the destination that is configured now.
+      if (!(err instanceof StaleSession) && epoch === this.sessionEpoch) this.failed(key, err);
     } finally {
       rt.running = false;
       rt.testing = false;
@@ -323,17 +338,21 @@ export class SyncEngine {
 
   /**
    * Readable items, or null when one cannot be read: sync is then locked and nothing of the page is
-   * used. While this device is itself switching encryption, `owedBack` names the items that arrived
-   * in the old form: merging them must not count as "the destination holds this", or they would
-   * never be sent in the new form. Outside a switch of its own a device rewrites nothing: an item
-   * in the other form is another device's choice, and two devices that disagree would otherwise
-   * rewrite each other's items for ever.
+   * used. `owedBack` names the items that arrived in a form this device must replace: merging them
+   * must not count as "the destination holds this".
+   *   - Encryption on here: every readable item, always. A device that says "on" never leaves
+   *     readable data behind, whoever wrote it and whenever.
+   *   - Encryption off here: encrypted items only while this device is itself switching off. After
+   *     that an encrypted item is another device's doing and is left alone, so two devices that
+   *     disagree settle (on the encrypted form) instead of rewriting each other for ever; this
+   *     device then tells the person that another one still has encryption on.
    */
   private async decryptAll(items: SyncItem[]): Promise<{ items: SyncItem[]; owedBack: Set<string> } | null> {
     const out: SyncItem[] = [];
     const owedBack = new Set<string>();
     for (const item of items) {
-      if (this.migration && item.encrypted !== this.e2e.enabled) owedBack.add(`${item.entityType}/${item.entityId}`);
+      if (item.encrypted !== this.e2e.enabled && (this.e2e.enabled || this.migration)) owedBack.add(`${item.entityType}/${item.entityId}`);
+      if (item.encrypted && !this.e2e.enabled && !this.migration) this.peerEncrypts = true;
       if (!item.encrypted) { out.push(item); continue; }
       try {
         if (!this.key) throw new SyncCryptoError('no key');
@@ -351,6 +370,9 @@ export class SyncEngine {
     // The salt that unlocks is the one this item was encrypted with. One kept from an earlier setup
     // on this device belongs to another library and is not used for it.
     this.e2e = { ...this.e2e, locked: true, lockSaltB64: sample.payload.saltB64 || this.e2e.saltB64 };
+    // Whatever any destination has in flight ends here: a cycle that began before the lock must
+    // not merge, move a cursor or send readable data after it.
+    this.sessionEpoch += 1;
     await this.e.lib.setMeta('e2eConfig', this.e2e);
     await this.e.lib.setMeta('e2eSample', sample);
     this.e.scheduleEmit();
@@ -394,9 +416,16 @@ export class SyncEngine {
       // The session is checked again inside the commit, under its lock, and the cursor is written in
       // the same transaction as the merge: a destination disconnected while this waited for the lock
       // merges nothing and moves no cursor, and a cursor never gets ahead of what was merged.
-      const next = this.cursorsWith(backend, page.serverCursor);
-      await this.e.applyRemoteDelta(readable.items, { syncBackendKey: backend.key, owedBack: readable.owedBack, guard: () => this.check(epoch), meta: { syncCursors: next } });
-      this.cursors = next;
+      // The new cursor map is built inside the commit too: two destinations pull at the same time,
+      // and one built earlier would write an old copy of the other's cursor back over its new one.
+      const before = cursor;
+      try {
+        await this.e.applyRemoteDelta(readable.items, { syncBackendKey: backend.key, owedBack: readable.owedBack, guard: () => this.check(epoch), meta: () => { this.cursors = this.cursorsWith(backend, page.serverCursor); return { syncCursors: this.cursors }; } });
+      } catch (err) {
+        // Nothing was written: the cursor in memory goes back with it.
+        if (this.cursorOf(backend) === page.serverCursor && before !== page.serverCursor) this.cursors = this.cursorsWith(backend, before);
+        throw err;
+      }
       cursor = page.serverCursor;
       if (!page.hasMore) return true;
     }
@@ -457,7 +486,7 @@ export class SyncEngine {
       if (overhead + size > SYNC_PUSH_MAX_BYTES) { await this.block(backend.key, item, 'too_large', 'This item is larger than one sync request can carry.'); continue; }
       const ack: PushedAck = { store, id: entity.id, hlc: entity.hlc, clockPrint: clockPrint(entity) };
       const last = batches[batches.length - 1];
-      if (last && last.bytes + size <= rt.maxBytes) { last.items.push(item); last.acks.push(ack); last.bytes += size; }
+      if (last && last.bytes + size <= rt.maxBytes && last.items.length < rt.maxItems) { last.items.push(item); last.acks.push(ack); last.bytes += size; }
       else batches.push({ items: [item], acks: [ack], bytes: overhead + size });
     }
     let moved = false;
@@ -466,16 +495,23 @@ export class SyncEngine {
       let res: SyncPushResponse;
       try { res = await backend.push(envelope(batch.items)); } catch (err) {
         if (!(err instanceof SyncHttpError) || err.status !== 413) throw err;
+        // An answer for a destination that is no longer the one configured changes nothing here.
+        this.check(epoch);
         // Too large for the server or a proxy on the way. One item alone is set aside; a batch is
-        // tried again in halves.
+        // tried again with half as many items, down to one, so the item at fault is found.
         // Either way the cycle stops here: what follows may depend on what was refused.
         if (batch.items.length === 1) { await this.block(backend.key, batch.items[0]!, 'too_large', err.message); this.schedule(backend.key, SYNC_RETRY_BASE_MS); return false; }
         rt.maxBytes = Math.max(MIN_BATCH_BYTES, Math.floor(rt.maxBytes / 2));
+        rt.maxItems = Math.ceil(batch.items.length / 2);
         throw err;
       }
       this.check(epoch);
       const keyOf = (x: { entityType: string; entityId: string }) => `${x.entityType}/${x.entityId}`;
-      const refused = new Set([...res.rejected, ...res.conflicts].map(keyOf));
+      const sent = new Set(batch.items.map(keyOf));
+      const refused = new Set([...res.rejected, ...res.conflicts].map(keyOf).filter((k) => sent.has(k)));
+      // Every item is either kept or named as refused. An answer that does not add up acknowledges
+      // nothing: marking an item the server did not keep would drop it from the outbox for good.
+      if (res.accepted !== batch.items.length - refused.size) throw new SyncHttpError(502, 'The server\'s answer did not account for every item, so nothing was marked as sent.');
       // Compare-and-set: an entity that changed while the request was in flight keeps no mark.
       if ((await this.e.lib.ackPushed(backend.key, batch.acks.filter((a) => !refused.has(`${SYNC_TYPE[a.store]}/${a.id}`)), clockPrint)) > 0) moved = true;
       this.reportProgress(backend.key);
@@ -514,18 +550,22 @@ export class SyncEngine {
   private async setE2e(enabled: boolean, recoveryKey?: string, saltB64?: string): Promise<void> {
     if (this.isLocked()) throw new RpcError('BAD_REQUEST', 'Unlock sync on this device first.');
     if (enabled === this.e2e.enabled) return;
+    let key = this.key;
+    let next: E2eConfig = { ...this.e2e, enabled: false };
     if (enabled) {
       const raw = recoveryKey ? parseRecoveryKey(recoveryKey) : null;
       if (!raw || !saltB64) throw new RpcError('BAD_REQUEST', 'Set a passphrase first.');
-      this.key = await importKey(raw);
-      // The CryptoKey itself is stored: usable after a restart, impossible to read back out.
-      await this.e.lib.setMeta('e2eKey', this.key);
-      this.e2e = { enabled: true, saltB64 };
-    } else this.e2e = { ...this.e2e, enabled: false };
-    await this.e.lib.setMeta('e2eConfig', this.e2e);
+      key = await importKey(raw);
+      next = { enabled: true, saltB64, keyCheck: await makeKeyCheck(key) };
+    }
+    const migration: E2eMigration = { targetEncrypted: enabled, startedAt: this.e.now(), completedStores: [] };
+    // The key, the mode and the work still to do are saved in one transaction. A worker that dies
+    // here leaves either the old mode, or the new one with its migration to resume: never the new
+    // mode with nothing to resume. The CryptoKey itself is stored: usable after a restart,
+    // impossible to read back out.
+    await this.e.lib.setMetaMany({ ...(enabled ? { e2eKey: key } : {}), e2eConfig: next, e2eMigration: migration });
+    [this.key, this.e2e, this.migration, this.peerEncrypts] = [key, next, migration, false];
     this.sessionEpoch += 1;
-    this.migration = { targetEncrypted: enabled, startedAt: this.e.now(), completedStores: [] };
-    await this.e.lib.setMeta('e2eMigration', this.migration);
     await this.runMigration();
   }
 
@@ -586,7 +626,8 @@ export class SyncEngine {
       for (const store of PUSH_ORDER) for (const entity of await this.e.lib.all(store)) {
         total += 1;
         this.stores.set(entity, store);
-        if (BACKEND_KEYS.some((k) => (key ? k === key : this.enabled(k)) && this.isDirty(k, entity))) owed += 1;
+        // An item set aside is not done: it is still at the destination in its old form.
+        if (BACKEND_KEYS.some((k) => (key ? k === key : this.enabled(k)) && (this.isDirty(k, entity) || this.blocked[k]?.[`${SYNC_TYPE[store]}/${entity.id}`] !== undefined))) owed += 1;
       }
       this.progress = { done: total - owed, total };
       this.e.scheduleEmit();
@@ -601,16 +642,20 @@ export class SyncEngine {
     const refuse = () => { this.unlockError = 'That passphrase does not unlock this library. Check it, or use the recovery key.'; this.e.scheduleEmit(); return new RpcError('BAD_REQUEST', this.unlockError); };
     if (!raw) throw refuse();
     const key = await importKey(raw);
-    // Proven against the item that locked sync: a wrong key changes nothing here.
+    // Proven before anything is saved: against the item that locked sync, or, when the stored key
+    // was lost and nothing new has arrived, against the check kept from when encryption was set up.
+    // With neither there is nothing to prove a key against, and none is taken.
     if (sample) { try { await decryptSyncItem(key, sample); } catch { throw refuse(); } }
-    this.key = key;
-    this.unlockError = undefined;
-    await this.e.lib.setMeta('e2eKey', key);
-    // The library is encrypted: from now on this device sends encrypted too.
-    this.e2e = { enabled: true, saltB64 };
-    await this.e.lib.setMeta('e2eConfig', this.e2e);
-    await this.e.lib.setMeta('e2eSample', undefined);
+    else if (!this.e2e.keyCheck || !(await passesKeyCheck(key, this.e2e.keyCheck))) throw refuse();
+    const wasOn = this.e2e.enabled;
+    const next: E2eConfig = { enabled: true, saltB64, keyCheck: this.e2e.keyCheck && !sample ? this.e2e.keyCheck : await makeKeyCheck(key) };
+    // A device that was syncing readable data until now owes all of it again, encrypted, and its
+    // own Drive files are rewritten: the same migration as switching encryption on here.
+    const migration: E2eMigration | null = wasOn ? this.migration : { targetEncrypted: true, startedAt: this.e.now(), completedStores: [] };
+    await this.e.lib.setMetaMany({ e2eKey: key, e2eConfig: next, e2eSample: undefined, e2eMigration: migration });
+    [this.key, this.e2e, this.migration, this.unlockError, this.peerEncrypts] = [key, next, migration, undefined, false];
     this.sessionEpoch += 1;
+    if (!wasOn) await this.runMigration();
     await Promise.all(BACKEND_KEYS.filter((k) => this.enabled(k)).map((k) => this.run(k, true)));
   }
 
@@ -776,7 +821,8 @@ export class SyncEngine {
     return {
       server: { url: this.config.serverUrl, tokenSaved, state: serverState, blocked: this.blockedCount('server'), ...(s.lastSyncedAt ? { lastSyncedAt: s.lastSyncedAt } : {}), ...(s.message && s.error ? { message: s.message } : {}) },
       drive: { clientId: this.config.gdriveClientId, redirectUri: this.e.p.authRedirectUrl(), state: driveState, blocked: this.blockedCount('gdrive'), ...(d.lastSyncedAt ? { lastSyncedAt: d.lastSyncedAt } : {}), ...(d.message && d.error ? { message: d.message } : {}) },
-      e2e: { state: locked ? 'locked' : this.migration ? 'migrating' : this.e2e.enabled ? 'on' : 'off', ...(this.migration && this.progress ? { migration: this.progress } : {}), ...(locked && this.unlockError ? { error: this.unlockError } : !locked && this.migration && stuck > 0 ? { error: `${stuck} item${stuck === 1 ? '' : 's'} could not be sent in ${stuck === 1 ? 'its' : 'their'} new form, so the switch is not finished: ${stuck === 1 ? 'it is' : 'they are'} still on the server as before. Shorten or remove ${stuck === 1 ? 'it' : 'them'}, then press Retry blocked items.` } : {}) },
+      e2e: { state: locked ? 'locked' : this.migration ? 'migrating' : this.e2e.enabled ? 'on' : 'off', ...(this.migration ? { encrypting: this.migration.targetEncrypted } : {}), ...(this.migration && this.progress ? { migration: this.progress } : {}),
+        ...(!locked && !this.migration && !this.e2e.enabled && this.peerEncrypts ? { error: 'Another device still has encryption on, so this library stays encrypted on the server. Turn it off there as well, or turn it back on here.' } : {}), ...(locked && this.unlockError ? { error: this.unlockError } : !locked && this.migration && stuck > 0 ? { error: `${stuck} item${stuck === 1 ? '' : 's'} could not be sent in ${stuck === 1 ? 'its' : 'their'} new form, so the switch is not finished: ${stuck === 1 ? 'it is' : 'they are'} still on the server as before. Shorten or remove ${stuck === 1 ? 'it' : 'them'}, then press Retry blocked items.` } : {}) },
     };
   }
 
@@ -841,7 +887,7 @@ export class SyncEngine {
     if (host && !this.hostHistory.includes(host)) { this.hostHistory = [...this.hostHistory, host]; await this.e.lib.setMeta('shareHostHistory', this.hostHistory); }
     await this.e.lib.setMeta('syncConfig', this.config);
     await this.e.lib.setMeta('syncSecrets', this.secrets);
-    Object.assign(this.rt.server, { error: undefined, message: undefined, failures: 0, serverErrors: 0, notBefore: 0, maxBytes: SYNC_PUSH_MAX_BYTES });
+    Object.assign(this.rt.server, { error: undefined, message: undefined, failures: 0, serverErrors: 0, notBefore: 0, maxBytes: SYNC_PUSH_MAX_BYTES, maxItems: Infinity });
     // A host that is new here may already sit in saved tabs with its keys: those are cleaned before anything is sent.
     if (setShareLinkHosts(this.redactionHosts()).length > 0 && (await this.redactionSweep()) > 0 && this.e.settings.backupEnabled) {
       // The newest backup file is written again now, so it no longer holds what was just cleaned.
@@ -869,6 +915,8 @@ export class SyncEngine {
       const id = (clientId ?? this.config.gdriveClientId).trim();
       if (!/^[\w.-]+\.apps\.googleusercontent\.com$/.test(id)) throw new RpcError('BAD_REQUEST', 'Paste the OAuth client ID from Google Cloud. It ends in .apps.googleusercontent.com.');
       if (!(await this.e.p.hasOriginPermission(`${this.driveApiBase}/*`))) throw new RpcError('PERMISSION_MISSING', 'Tabla needs your permission to reach Google Drive.');
+      // Another client ID is another destination, whether or not the old one was disconnected first.
+      if (id !== this.config.gdriveClientId) { await this.forgetDestination('gdrive'); delete this.cursors.gdrive; await this.e.lib.setMeta('syncCursors', this.cursors); }
       this.config = { ...this.config, gdriveClientId: id, gdriveEnabled: true };
       this.rt.gdrive.testing = true;
       this.e.scheduleEmit();

@@ -65,7 +65,7 @@ export function SyncSettings() {
     },
     disconnectServer: () => run('server', async () => { await rpc({ type: 'SYNC_CONFIGURE_SERVER', url: sync.server.url, token: null }, { quiet: true }); showToast({ message: 'Server sync turned off. Nothing on this device was changed.' }); }),
     syncNow: (backend) => void rpc({ type: 'SYNC_NOW', backend }).catch(() => undefined),
-    retryBlocked: () => void rpc({ type: 'SYNC_CLEAR_BLOCKED' }).catch(() => undefined),
+    retryBlocked: (backend) => void rpc({ type: 'SYNC_CLEAR_BLOCKED', backend }).catch(() => undefined),
     connectDrive: (clientId) => {
       const granted = chrome.permissions.request({ origins: [`${GDRIVE_API_BASE}/*`] });
       run('drive', async () => {
@@ -104,7 +104,7 @@ export function SyncSettings() {
   const status = rt.companion.status;
   const folder: MacFolderView = { companionRunning: rt.companion.state === 'connected', mode: status?.folderSync.mode ?? 'off', path: status?.folderSync.path, lastSyncedAt: status?.folderSync.lastSyncedAt };
   const e2e: E2eView = {
-    state: sync.e2e.state === 'off' && setup ? 'setup' : sync.e2e.state, migration: sync.e2e.migration, busy: busy === 'e2e',
+    state: sync.e2e.state === 'off' && setup ? 'setup' : sync.e2e.state, migration: sync.e2e.migration, encrypting: sync.e2e.encrypting, busy: busy === 'e2e',
     ...(prepared ? { recoveryKey: prepared.recoveryKey } : {}), ...(e2eError ?? sync.e2e.error ? { error: e2eError ?? sync.e2e.error } : {}),
   };
   return (

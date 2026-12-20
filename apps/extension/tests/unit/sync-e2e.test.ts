@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { hasShareKey } from '@tabla/shared-schema';
 import { namedSpace, rpc, tabUrls, urls } from './harness';
-import { DRIVE_API, DRIVE_AUTH, DRIVE_CLIENT, FakeSyncServer, createSpace, device, sync, syncNow, syncView, titles } from './phase3-helpers';
+import { DRIVE_API, DRIVE_CLIENT, FakeDrive, FakeSyncServer, REDIRECT, connectDrive, createSpace, device, landed, sync, syncNow, syncView, titles } from './phase3-helpers';
 import type { World } from './harness';
 
 const PASS = 'correct horse battery staple';
@@ -150,56 +150,6 @@ describe('end-to-end encryption', () => {
     expect(await syncView(a)).toMatchObject({ e2e: { state: 'off' } });
   });
 });
-
-// A stand-in for Google Drive's app folder: files by name, with ids and checksums.
-class FakeDrive {
-  files = new Map<string, { id: string; content: string; rev: number }>();
-  tokens = new Set<string>(['drive-token-1']);
-  calls: string[] = [];
-  private n = 0;
-  attach(w: World): void {
-    const prev = w.fx.fetchHandler;
-    w.fx.fetchHandler = (url, init) => (url.startsWith(DRIVE_API) ? this.handle(url, init) : prev ? prev(url, init) : Promise.reject(new TypeError('Failed to fetch')));
-    w.fx.grantedOrigins.add(`${DRIVE_API}/*`);
-    w.engine.sync.driveApiBase = DRIVE_API;
-    w.engine.sync.driveAuthUrl = DRIVE_AUTH;
-  }
-  handle(url: string, init?: RequestInit): Response {
-    const u = new URL(url);
-    const method = init?.method ?? 'GET';
-    this.calls.push(`${method} ${u.pathname}`);
-    const token = ((init?.headers as Record<string, string>)?.authorization ?? '').replace('Bearer ', '');
-    if (!this.tokens.has(token)) return new Response('{}', { status: 401 });
-    const byId = (id: string) => [...this.files.values()].find((f) => f.id === id);
-    if (u.pathname === '/drive/v3/files' && method === 'GET') {
-      if (u.searchParams.get('spaces') !== 'appDataFolder') return new Response('{}', { status: 400 });
-      return Response.json({ files: [...this.files].map(([name, f]) => ({ id: f.id, name, md5Checksum: `${f.id}-${f.rev}` })) });
-    }
-    if (u.pathname === '/drive/v3/files' && method === 'POST') {
-      const meta = JSON.parse(String(init!.body));
-      if (meta.parents?.[0] !== 'appDataFolder') return new Response('{}', { status: 400 });
-      const id = `f${++this.n}`;
-      this.files.set(meta.name, { id, content: '', rev: 0 });
-      return Response.json({ id });
-    }
-    const media = /^\/drive\/v3\/files\/([^/]+)$/.exec(u.pathname);
-    if (media && method === 'GET') return new Response(byId(media[1]!)?.content ?? '', { status: byId(media[1]!) ? 200 : 404 });
-    const upload = /^\/upload\/drive\/v3\/files\/([^/]+)$/.exec(u.pathname);
-    if (upload && method === 'PATCH') { const f = byId(upload[1]!)!; f.content = String(init!.body); f.rev += 1; return Response.json({ id: f.id }); }
-    return new Response('{}', { status: 404 });
-  }
-}
-// Where a sign-in returns to: the browser's own address for this extension's id.
-const EXT_ID = 'fakeextensionidfakeextensionidfa';
-const REDIRECT = `https://${EXT_ID}.chromiumapp.org/`;
-/** Where Google sends the browser back to: the token, and the `state` the request carried. */
-const landed = (token: string, request: string) => `${REDIRECT}#access_token=${token}&token_type=Bearer&expires_in=3600&state=${encodeURIComponent(new URL(request).searchParams.get('state') ?? '')}`;
-async function connectDrive(w: World, drive: FakeDrive): Promise<void> {
-  drive.attach(w);
-  w.fx.authFlow = (url) => landed('drive-token-1', url);
-  await rpc(w.engine, { type: 'SYNC_CONFIGURE_GDRIVE', action: 'connect', clientId: DRIVE_CLIENT });
-  await w.fx.settle();
-}
 
 describe('Google Drive app folder: review round 1', () => {
   it('an answer that does not carry the state this sign-in sent is not taken', async () => {

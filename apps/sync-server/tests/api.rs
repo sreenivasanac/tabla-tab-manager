@@ -540,5 +540,9 @@ async fn the_share_page_is_static_strict_and_says_nothing_about_the_share() {
     // The key is read from the fragment and used only to decrypt: it is never put into a request.
     assert!(js.contains("location.hash") && js.contains("crypto.subtle.decrypt"));
     assert!(!js.contains("eval(") && !js.contains("document.write"));
+    // The page is redrawn when something happened, never on a timer: a timed redraw takes the
+    // keyboard focus off the button a person is on. The only timers are the passcode countdown,
+    // the import time-out and focusing the passcode field.
+    assert!(!js.contains("EXTENSION_WAIT"), "no speculative redraw while waiting for the extension");
     assert_eq!(server.send(anonymous("GET", "/s/bad%20token").body(Body::empty()).unwrap()).await.status(), StatusCode::NOT_FOUND);
 }
