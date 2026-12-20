@@ -307,7 +307,26 @@ Run `d42538b1d2807f816749cf5f3f194bdb`, branch `t3/phase-3-sync-share-server-1`.
 
 ## 7. Harness Run 5 — Phase 4: SwiftUI iPhone Companion App
 
-*(Pending execution — will populate with Run ID, PR link, merge status, `decidedForYou` options/rationales, iOS Simulator build/test/screenshot verification, and API-price cost.)*
+Run `4d42f9f3b0462a57a4c806b28271a2ce`, 20 December 2026. Local build only. PR, merge and distribution are separate workflow steps. No paid API calls were needed for the build.
+
+### Autopilot choices
+
+- The harness picked native inset lists for Spaces. Spaces, Search and Settings use SwiftUI navigation. The six Tabla themes start in Dark Workona Slate. The phone supports browsing, saving and light edits. Desktop keeps the bulk tools.
+- Choose a Space on each save. The extension reads a local Space index, writes an atomic record in the App Group and checks the file before dismissing. The app reuses its ID for the tab, so replay preserves later edits even after the last 500 receipts expire.
+- Paste the server token in Settings. The app keeps credentials in Keychain. Unlock existing encrypted libraries on the phone with the passphrase or recovery key. Change encryption settings on desktop.
+- Share a Tabla link to the extension to preview it on the next app launch. The app consumes a protected handoff file so the key stays out of custom URL schemes and ordinary saved tabs. iCloud Drive is optional. The folder picker grants access through a security-scoped bookmark.
+- Target iOS 26 and verify in Simulator first. Before testing on hardware, register `com.pragnyalabs.tabla.ios` and `com.pragnyalabs.tabla.ios.share` with the signing team and enable `group.com.pragnyalabs.tabla` for both. Review encryption export compliance before TestFlight.
+
+### Evidence and limits
+
+Xcode built the app, Share Extension and UI tests with ad hoc Simulator signing. Both binaries contained the App Group entitlement. On an iPhone Simulator running iOS 27.2, Safari saved a page while Tabla was terminated and the local Rust server was stopped. After relaunch the selected Space contained the page offline. With the same server database back online, an independent Swift library pulled twice and found one matching tab with the expected parent and both URL keys. This used a new client identity on the Mac as the peer. The Simulator also passed delete and Undo.
+
+[Light](screenshots/ios/spaces-light.png) · [Dark](screenshots/ios/spaces-dark.png) · [Share picker](screenshots/ios/share-picker.png) · [Offline](screenshots/ios/offline.png)
+
+- 62 shared Swift tests passed with the three server checks enabled, plus 67 Mac tests. The encrypted server database dump contained none of the three test plaintext markers. The Mac packaging smoke test passed.
+- 63 schema and 455 extension tests passed. One live Kosha test skipped. Type checking, the extension build, 27 Rust tests and three Chromium sync and sharing tests passed.
+- The extra Knip scan reported 22 existing unused exports. They remain in place. The generated extension encryption sequences and Knip configuration came from project memory.
+- No physical phone, second physical device, iOS 26 runtime, production account, real iCloud Drive propagation or device provisioning was tested. Folder tests used local directories. The full Chromium suite was outside this run.
 
 ---
 

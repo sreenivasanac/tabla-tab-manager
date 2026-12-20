@@ -2,7 +2,7 @@
 
 Tabla is a free, open-source tab and workspace manager for Chromium browsers (Chrome, Comet, Brave, Edge), modelled on Workona. Each browser window holds one Space; switching Spaces swaps the window's tabs, and every tab is saved on your computer first.
 
-> **Status:** Phase 1 (the browser extension), Phase 2 (the Mac companion, on-device AI, search by meaning, the Kosha mirror and an MCP server for Claude Code) and Phase 3 (a sync and share server you host yourself, Google Drive sync, optional end-to-end encryption and share links) are built. The extension runs as an unpacked extension, the companion is built and signed on your own Mac, and the server is one Rust binary. The iPhone app is a later phase and is not in this repository yet.
+> **Status:** Phase 1 (the browser extension), Phase 2 (the Mac companion, on-device AI, search by meaning, the Kosha mirror and an MCP server for Claude Code) and Phase 3 (a sync and share server you host yourself, Google Drive sync, optional end-to-end encryption and share links) are built. The extension runs as an unpacked extension, the companion is built and signed on your own Mac, and the server is one Rust binary. Phase 4 adds an [iPhone companion](#the-iphone-companion) and a Share Extension. Both have run in Simulator.
 
 ## Screenshots
 
@@ -50,13 +50,29 @@ Sync and sharing (optional, off until you set it up in Settings, Sync & Sharing)
 
 Without a Mac, you can save your own Anthropic or TypeSafe Jev key in Settings, AI & Integrations. A key is used only when you click an AI action; Jev can classify Spaces and suggest moves but cannot write names.
 
+## The iPhone companion
+
+Open `apps/ios/TablaIOS.xcodeproj` in Xcode and run the TablaApp scheme on an iPhone Simulator with iOS 26 or later. The project is checked in. If you edit `apps/ios/project.yml`, run `xcodegen generate` from that directory.
+
+Create a Space, then share a page from Safari to Tabla. Choose the Space and tap Save. The Share Extension can save while Tabla is closed. When you next open Tabla, the page appears in that Space even if the sync server is offline.
+
+| Spaces in Light mode | Spaces in Dark mode | Choose a Space | Offline after saving |
+|---|---|---|---|
+| <img src="docs/screenshots/ios/spaces-light.png" width="200" alt="Light Spaces list"> | <img src="docs/screenshots/ios/spaces-dark.png" width="200" alt="Dark Spaces list after sync"> | <img src="docs/screenshots/ios/share-picker.png" width="200" alt="Safari Share Extension picker"> | <img src="docs/screenshots/ios/offline.png" width="200" alt="Saved link count while offline"> |
+
+In Settings, check the server address (default `https://tabla.pragnyalabs.com`), paste your sync token and tap **Save and test**. Tabla keeps the token in Keychain. If you enabled encryption on desktop, unlock with your passphrase or recovery key. Use desktop to turn encryption on or off. For optional folder sync, select the same iCloud Drive folder on both devices.
+
+To preview a Tabla share, share the complete link to Tabla and open the app, or choose **Open share link** in Settings. Anyone with the full link has its decryption key. Send any passcode separately.
+
+Run `swift test --package-path packages/tabla-swift` for the shared library. To repeat the offline test, use a dedicated booted iPhone Simulator with Safari set up and no Tabla installation. Run `bash apps/ios/test-offline.sh <UDID>` from the repository root with Xcode and Rust installed and port 18746 free. The script runs a local server, leaves the test library on the Simulator and prints the directory containing its screenshots and logs.
+
 ## Status
 
 Checked in this repository:
 
-- 507 unit tests (`pnpm test`: 62 schema + 445 extension, plus one that runs only against a real Kosha server named in `KOSHA_LIVE_URL`) run the engine against an in-memory browser: first run, browser restart and extension reload recovery, window close and whole-browser quit, both switch modes, the tab-loss guard, undo, snapshots, import, backup and search; for Phase 2, the chunked bridge client, a change from another device arriving in a Space that is open, the Kosha mirror's rules, which AI provider may do what, and that a key is never saved without the site permission; and, for Phase 3, two devices converging through an in-memory copy of the server's rules, edits and merges that land while a push is in flight, rejected and oversized items, retries, a locked device, an interrupted encryption switch, Google Drive with two devices, share creation and import, and which page may ask the extension for what.
-- 25 Rust tests (`cargo test` in `apps/sync-server`): refusing to start without a valid token hash, the bearer token on every private route, push and pull, conflicts, concurrent writers, the 1 MiB and 6 MiB limits, share expiry, revoke and passcode, the per-address limit on passcode tries, and that no public route can reach synced data.
-- 114 Swift tests (`swift test` in `apps/macos-companion`): the same golden fixtures and clock vectors as the TypeScript side, a 5 MB library sent through the real `tabla-bridge` binary with a disconnect in the middle, two browser profiles kept apart, folder sync between two devices, the 14-day backup retention, prompt sizing and the on-device model's error cases, hybrid search ranking, and every MCP tool and approval state over the socket and over stdio.
+- 518 unit tests (`pnpm test`: 63 schema + 455 extension, plus one that runs only against a real Kosha server named in `KOSHA_LIVE_URL`) run the engine against an in-memory browser: first run, browser restart and extension reload recovery, window close and whole-browser quit, both switch modes, the tab-loss guard, undo, snapshots, import, backup and search; for Phase 2, the chunked bridge client, a change from another device arriving in a Space that is open, the Kosha mirror's rules, which AI provider may do what, and that a key is never saved without the site permission; and, for Phase 3, two devices converging through an in-memory copy of the server's rules, edits and merges that land while a push is in flight, rejected and oversized items, retries, a locked device, an interrupted encryption switch, Google Drive with two devices, share creation and import, and which page may ask the extension for what.
+- 27 Rust tests (`cargo test` in `apps/sync-server`): refusing to start without a valid token hash, the bearer token on every private route, push and pull, conflicts, concurrent writers, the 1 MiB and 6 MiB limits, share expiry, revoke and passcode, the per-address limit on passcode tries, and that no public route can reach synced data.
+- 129 Swift tests (67 in `apps/macos-companion` and 62 in `packages/tabla-swift`, including three staged server checks): the same golden fixtures and clock vectors as the TypeScript side, a 5 MB library sent through the real `tabla-bridge` binary with a disconnect in the middle, two browser profiles kept apart, folder sync between two devices, the 14-day backup retention, prompt sizing and the on-device model's error cases, hybrid search ranking, and every MCP tool and approval state over the socket and over stdio.
 - 25 tests (`pnpm test:e2e`) drive the built extension in Chromium: adoption, 40-tab switches in both modes, a real browser restart, backup and restore into a new profile, the keyboard palette and the themes; the Phase 2 screens against a scripted Native Messaging host; one against the real bridge and companion (a 5 MB library verified by checksum, a change over 1 MiB coming back, and the companion being stopped and started again); and three against the real sync server running on the same machine (two browser profiles syncing, encryption switched on from Settings, a share link created, opened, imported with one click and revoked, the passcode and its limit, and the file fallback in a browser without Tabla). The companion test is skipped when the Swift binaries have not been built, and the server tests when the server has not been built.
 - Measured in Chromium on an Apple Silicon Mac with 608 Spaces and 6,729 tabs: import 0.28–0.39 s, search open to first result 56–96 ms, warm search p95 3.2–7.3 ms, sidebar scroll 60–61 fps. A 40-tab to 40-tab switch takes about 0.9 s, including a 0.4 s settle.
 - On-device AI, measured on the same Mac (macOS 26.7): naming a 60-tab Space 3.3 s, Work or Knowledge 0.8–1.0 s, proposing a reorganization of 60 tabs 23–26 s. Cost: none.
@@ -149,8 +165,12 @@ apps/extension/
   src/kosha/              the one-way Tabla to Kosha mirror
   src/sync/               sync engine, server and Google Drive adapters, encryption, share links
   tests/                  fake browser, unit tests, Playwright tests
-apps/macos-companion/     SwiftPM package (macOS 26)
+apps/ios/                 SwiftUI iPhone app, Share Extension and Simulator tests
+packages/tabla-swift/     SwiftPM package shared by iOS and macOS
+  Sources/TablaIntake/    App Group queue and Space index
+  Sources/TablaSync/      local library, server sync, encryption and share links
   Sources/TablaCore/      Swift mirror of shared-schema: entities, HLC merge, bridge frames, folder sync
+apps/macos-companion/     SwiftPM package (macOS 26)
   Sources/TablaAI/        Apple Intelligence, hybrid search, clustering, Claude and Jev clients, Keychain
   Sources/TablaRuntime/   socket server, per-profile libraries, folder sync, backups, MCP approval gate
   Sources/TablaCompanion/ the menu bar app and its command-line test modes
