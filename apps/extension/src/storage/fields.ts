@@ -1,5 +1,5 @@
 import { monotonicFactory } from 'ulid';
-import { MAX_TITLE_LENGTH, MAX_URL_LENGTH, looseUrlKey, strictUrlKey, type Space, type SpaceColor, type SpaceGroup, type TabRecord } from '@tabla/shared-schema';
+import { MAX_TITLE_LENGTH, MAX_URL_LENGTH, looseUrlKey, redactShareKey, strictUrlKey, type Space, type SpaceColor, type SpaceGroup, type TabRecord } from '@tabla/shared-schema';
 
 // Field builders for new entities. ULIDs are monotonic, so ids minted in the same millisecond
 // still sort in creation order.
@@ -16,14 +16,16 @@ export function spaceFields(now: number, f: { title: string; groupId?: string | 
   };
 }
 
-export function tabFields(now: number, spaceId: string, f: { url: string; title?: string; order: number; pinned?: boolean; pinnedScope?: 'window' | 'space'; tabGroupId?: string; favIconUrl?: string; keepRunning?: boolean }): New<TabRecord> {
+export function tabFields(now: number, spaceId: string, f: { url: string; title?: string; order: number; pinned?: boolean; pinnedScope?: 'window' | 'space'; tabGroupId?: string; favIconUrl?: string; keepRunning?: boolean; importedFrom?: 'workona-resource' }): New<TabRecord> {
   // Inline data: favicons are never stored; the UI renders icons through /_favicon/.
   const fav = f.favIconUrl && !f.favIconUrl.startsWith('data:') && f.favIconUrl.length < 2048 ? f.favIconUrl : undefined;
-  const url = f.url.slice(0, MAX_URL_LENGTH);
+  // An over-long address is never cut (that would save a different address): callers skip those tabs.
+  if (f.url.length > MAX_URL_LENGTH) throw new RangeError('address too long to save');
+  const url = redactShareKey(f.url);
   return {
-    id: newId(now), state: 0, spaceId, url, strictUrlKey: strictUrlKey(url), looseUrlKey: looseUrlKey(url), title: (f.title ?? '').slice(0, MAX_TITLE_LENGTH),
+    id: newId(now), state: 0, spaceId, url, strictUrlKey: strictUrlKey(url), looseUrlKey: looseUrlKey(url), title: redactShareKey(f.title ?? '').slice(0, MAX_TITLE_LENGTH),
     order: f.order, pinned: f.pinned ?? false, pinnedScope: f.pinnedScope ?? 'window', keepRunning: f.keepRunning ?? false, lastActiveAt: 0,
-    ...(f.tabGroupId ? { tabGroupId: f.tabGroupId } : {}), ...(fav ? { favIconUrl: fav } : {}),
+    ...(f.tabGroupId ? { tabGroupId: f.tabGroupId } : {}), ...(fav ? { favIconUrl: fav } : {}), ...(f.importedFrom ? { importedFrom: f.importedFrom } : {}),
   };
 }
 

@@ -8,7 +8,8 @@ import { SYNTHETIC_HOST_SUFFIXES } from '../../../../tests/fixtures/synthetic-ui
 // or email in test data must be made up. This fails on any host outside the synthetic allowlist.
 const ROOT = fileURLToPath(new URL('../../../../', import.meta.url));
 const tracked = execSync('git ls-files', { cwd: ROOT, encoding: 'utf8' }).split('\n').filter(Boolean);
-const DATA_FILES = tracked.filter((f) => /^(tests\/fixtures\/|apps\/extension\/tests\/)/.test(f) && /\.(json|ts|tsx)$/.test(f));
+// Test data, plus anything a design or screenshot folder may hold as text (mockup pages, their data files).
+const DATA_FILES = tracked.filter((f) => /^(tests\/fixtures\/|apps\/extension\/tests\/|docs\/design\/|docs\/screenshots\/)/.test(f) && /\.(json|ts|tsx|mjs|js|html|md|svg)$/.test(f));
 const ALLOWED_EMAILS = new Set(['test.user@example.com']);
 const hostAllowed = (host: string) => SYNTHETIC_HOST_SUFFIXES.some((s) => host === s || host.endsWith(`.${s}`));
 

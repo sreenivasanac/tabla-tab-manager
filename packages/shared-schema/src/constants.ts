@@ -64,6 +64,9 @@ export const BACKUP_INTERVAL_MIN = 60;
 export const BACKUP_DAILY_RETENTION = 14;
 export const UNINSTALL_URL_MAX = 1023;
 
+/** Hosts that serve Tabla share links (`/s/<token>#k=<key>`); the key part is never stored. */
+export const SHARE_LINK_HOSTS = ['tabla.pragnyalabs.com'] as const;
+
 export const MAX_URL_LENGTH = 8192;
 export const MAX_TITLE_LENGTH = 2048;
 
@@ -81,4 +84,6 @@ export const ALARM = {
 export const LOCK = {
   commit: 'tabla:commit',
   win: (windowId: number) => `tabla:win:${windowId}`,
+  /** Reserves a Space while a window is switching to it, so it cannot be opened twice at once. */
+  space: (spaceId: string) => `tabla:space:${spaceId}`,
 } as const;

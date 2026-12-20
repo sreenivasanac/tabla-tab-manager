@@ -133,8 +133,9 @@ function TabsCard({ space, tabs }: { space: Space; tabs: TabRecord[] }) {
     const loose = new Map<string, number>();
     const strict = new Map<string, number>();
     for (const t of tabs) { loose.set(t.looseUrlKey, (loose.get(t.looseUrlKey) ?? 0) + 1); strict.set(t.strictUrlKey, (strict.get(t.strictUrlKey) ?? 0) + 1); }
+    // The chip opens the "Exact address" preview, so it counts exact extras only.
     let n = 0;
-    for (const c of loose.values()) n += c - 1;
+    for (const c of strict.values()) n += c - 1;
     return { copies: loose, extra: n };
   }, [tabs]);
   const sel = ui.selected;
@@ -241,15 +242,8 @@ export function Workspace({ onMenuButton }: { onMenuButton: () => void }) {
   const space = currentSpace(s);
   const tabs = space ? tabsBySpace(s).get(space.id) ?? [] : [];
   const [kindAnchor, setKindAnchor] = useState<Anchor | null>(null);
-  const [saving, setSaving] = useState(false);
-  const firstRev = useRef(true);
-  // A short "Saving" beat each time a change for this window lands, then back to "Saved".
-  useEffect(() => {
-    if (firstRev.current) { firstRev.current = false; return; }
-    setSaving(true);
-    const t = setTimeout(() => setSaving(false), 700);
-    return () => clearTimeout(t);
-  }, [s.version]);
+  // "Saving" is the service worker's own state: a change in this window is waiting to be written.
+  const saving = !!myBinding(s)?.saving;
 
   const offer = s.runtime?.firstRunOffer;
   const editing = !!space && ui.renaming === space.id;

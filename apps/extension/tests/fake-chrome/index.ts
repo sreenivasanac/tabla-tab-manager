@@ -379,6 +379,19 @@ export class FakeChrome {
         const w: FakeWindow = { id: this.ids.window++, type: p.type ?? 'normal', incognito: false, focused: p.focused ?? true, state: p.state ?? 'normal', tabs: [] };
         if (w.focused) for (const o of this.windows.values()) o.focused = false;
         this.windows.set(w.id, w);
+        if (p.tabId !== undefined) {
+          // Chrome moves the given tab into the new window instead of opening a page.
+          const t = this.needTab(p.tabId);
+          const from = this.windows.get(t.windowId)!;
+          from.tabs = from.tabs.filter((x) => x !== t);
+          t.pinned = false; t.groupId = -1; t.active = true;
+          w.tabs.push(t);
+          this.reindex(from); this.reindex(w);
+          void this.fire(this.ev.winCreated, { id: w.id, type: w.type, incognito: false, focused: w.focused });
+          void this.fire(this.ev.tabDetached, t.id, { oldWindowId: from.id, oldPosition: 0 });
+          void this.fire(this.ev.tabAttached, t.id, { newWindowId: w.id, newPosition: 0 });
+          return this.win(w, true);
+        }
         const urls = p.url === undefined ? ['chrome://newtab/'] : Array.isArray(p.url) ? p.url : [p.url];
         const tabs = urls.map((url, i) => this.mkTab(w, { url, active: i === 0 }));
         // Real Chrome fires onCreated before the create() promise resolves.

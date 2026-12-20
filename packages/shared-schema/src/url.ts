@@ -1,3 +1,5 @@
+import { SHARE_LINK_HOSTS } from './constants';
+
 // URL helpers shared by re-binding, duplicate cleanup, import, restore and search.
 //   strictUrlKey — "the same address": used to re-bind windows and to merge.
 //   looseUrlKey  — "the same page": used for duplicate badges, hints and frecency.
@@ -50,6 +52,17 @@ export function looseUrlKey(raw: string): string {
   params.sort(([a, av], [b, bv]) => (a === b ? (av < bv ? -1 : av > bv ? 1 : 0) : a < b ? -1 : 1));
   const query = params.length ? `?${params.map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`).join('&')}` : '';
   return `${host}${port}${trimPath(u.pathname)}${query}${keepsFragment(u) ? u.hash : ''}`;
+}
+
+/**
+ * A Tabla share link carries its decryption key after `#`. The key must never reach storage,
+ * snapshots or backups, so it is cut off before an address (or a title that repeats it) is saved.
+ */
+export function redactShareKey(raw: string, hosts: readonly string[] = SHARE_LINK_HOSTS): string {
+  if (!raw.includes('#')) return raw;
+  const u = tryParse(raw);
+  if (!u || !hosts.includes(u.hostname.toLowerCase()) || !u.pathname.startsWith('/s/')) return raw;
+  return raw.slice(0, raw.indexOf('#'));
 }
 
 /** chrome:// pages that are plain UI and safe to reopen. Everything else under chrome:// is refused. */

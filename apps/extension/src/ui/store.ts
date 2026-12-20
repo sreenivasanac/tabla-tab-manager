@@ -34,6 +34,15 @@ export const useUi = <T,>(select: (s: UiState) => T): T => useSyncExternalStore(
 export const searchIndex = new SearchIndex();
 let toastSeq = 0;
 let port: chrome.runtime.Port | null = null;
+/** `at` of the last shortcut intent shown: the same intent can arrive by Port and by GET_STATE. */
+let lastIntentAt = 0;
+let extrasTimer: ReturnType<typeof setTimeout> | undefined;
+let reconnectDelay = 0;
+const takeIntent = (intent: UiIntent | undefined): { intent?: UiIntent } => {
+  if (!intent || intent.at <= lastIntentAt) return {};
+  lastIntentAt = intent.at;
+  return { intent };
+};
 
 export class RpcFailure extends Error {
   constructor(public readonly code: string, message: string) { super(message); }
@@ -59,7 +68,7 @@ export const setIntent = (intent: UiIntent['intent']) => set({ intent: { windowI
 function applyFull(full: FullState): void {
   const byId = <T extends { id: string }>(rows: T[]) => new Map(rows.map((r) => [r.id, r]));
   searchIndex.setLibrary(full);
-  set({ ready: true, fatal: undefined, stateRev: full.stateRev, spaces: byId(full.spaces), groups: byId(full.spaceGroups), tabs: byId(full.tabs), tabGroups: byId(full.tabGroups), runtime: full.runtime, version: state.version + 1, ...(full.intent ? { intent: full.intent } : {}) });
+  set({ ready: true, fatal: undefined, stateRev: full.stateRev, spaces: byId(full.spaces), groups: byId(full.spaceGroups), tabs: byId(full.tabs), tabGroups: byId(full.tabGroups), runtime: full.runtime, version: state.version + 1, ...takeIntent(full.intent) });
   void refreshSearchExtras();
 }
 
@@ -73,7 +82,12 @@ function applyPatch(patch: StatePatch): void {
   const c = patch.changed as Partial<LibraryView>;
   const tabs = merge(state.tabs, c.tabs);
   const touched = !!(c.tabs?.length || c.spaces?.length || c.spaceGroups?.length || c.tabGroups?.length);
-  if (touched) searchIndex.applyPatch(c, () => tabs.values());
+  if (touched) {
+    searchIndex.applyPatch(c, () => tabs.values());
+    // Closed-tab history changes with the library: refresh it shortly after, once per burst.
+    clearTimeout(extrasTimer);
+    extrasTimer = setTimeout(() => void refreshSearchExtras(), 3000);
+  }
   set({
     stateRev: patch.stateRev, spaces: merge(state.spaces, c.spaces), groups: merge(state.groups, c.spaceGroups), tabs, tabGroups: merge(state.tabGroups, c.tabGroups),
     runtime: patch.runtime, version: touched ? state.version + 1 : state.version, ...(patch.toast ? { toast: { ...(patch.toast as Toast), id: ++toastSeq } } : {}),
@@ -84,7 +98,7 @@ function applyPatch(patch: StatePatch): void {
 export async function resync(force = false): Promise<void> {
   try {
     const res = await rpc<FullState | { upToDate: true; intent?: UiIntent }>({ type: 'GET_STATE', windowId: state.windowId, ...(force || state.stateRev < 0 ? {} : { sinceRev: state.stateRev }) }, { quiet: true });
-    if ('upToDate' in res) { if (res.intent) set({ intent: res.intent }); } else applyFull(res);
+    if ('upToDate' in res) { const next = takeIntent(res.intent); if (next.intent) set(next); } else applyFull(res);
   } catch (err) {
     if (!state.ready) set({ fatal: (err as Error).message });
   }
@@ -103,13 +117,25 @@ function connect(): void {
     port = chrome.runtime.connect({ name: 'tabla-ui' });
   } catch { port = null; return; }
   port.onMessage.addListener((msg: StatePatch | { type: 'UI_INTENT'; intent: UiIntent }) => {
-    if (msg.type === 'UI_INTENT') { if (msg.intent.windowId === state.windowId) set({ intent: msg.intent }); return; }
+    if (msg.type === 'UI_INTENT') {
+      if (msg.intent.windowId !== state.windowId) return;
+      const next = takeIntent(msg.intent);
+      if (next.intent) set(next);
+      // Consume the stored copy now, so a later focus or visibility change cannot replay it.
+      void resync();
+      return;
+    }
+    reconnectDelay = 0;
     if (msg.stateRev === state.stateRev + 1) applyPatch(msg);
     else if (msg.stateRev > state.stateRev) void resync(true); // we missed a revision: take the whole state
   });
   port.onDisconnect.addListener(() => {
     port = null;
-    if (document.visibilityState === 'visible') { connect(); void resync(); }
+    if (document.visibilityState !== 'visible') return;
+    // Reconnect at once the first time; back off (up to 10 s) if the worker keeps dropping the Port.
+    const delay = reconnectDelay;
+    reconnectDelay = Math.min(10_000, Math.max(500, reconnectDelay * 2));
+    setTimeout(() => { if (document.visibilityState === 'visible') { connect(); void resync(); } }, delay);
   });
 }
 

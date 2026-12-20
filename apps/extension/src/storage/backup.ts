@@ -5,6 +5,8 @@ import {
 import type { Platform } from '../platform';
 import type { Library } from './library';
 
+export class InvalidBackupError extends Error {}
+
 interface DailyEntry { date: string; downloadId: number }
 
 export const safeLabel = (label: string) => label.trim().replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || 'Chromium';
@@ -34,9 +36,19 @@ export class BackupManager {
   folder(): string { return backupFolder(this.ctx.profileLabel(), this.lib.deviceId8); }
 
   async schedule(enabled: boolean): Promise<void> {
-    if (enabled) await this.p.chrome.alarms.create(ALARM.backup, { delayInMinutes: BACKUP_INTERVAL_MIN, periodInMinutes: BACKUP_INTERVAL_MIN });
-    else await this.p.chrome.alarms.clear(ALARM.backup);
+    // Creating an alarm that already exists would restart its hour, so a worker that wakes more
+    // often than hourly would never back up. Keep the existing one.
+    if (!enabled) await this.p.chrome.alarms.clear(ALARM.backup);
+    else if (!(await this.p.chrome.alarms.get(ALARM.backup))) await this.p.chrome.alarms.create(ALARM.backup, { delayInMinutes: BACKUP_INTERVAL_MIN, periodInMinutes: BACKUP_INTERVAL_MIN });
     await this.p.chrome.runtime.setUninstallURL(uninstallUrl(this.ctx.profileLabel(), this.lib.deviceId8));
+  }
+
+  /** True when a backup is due: none was ever written, or the last one is older than the interval. */
+  async isDue(): Promise<boolean> {
+    if (this.ctx.status().state === 'interrupted') return false;
+    const last = await this.lib.getMeta<number>('lastExternalBackupAt');
+    if (last === undefined) return (await this.lib.all('spaces')).some((s) => s.state !== 2);
+    return this.p.clock.now() - last >= BACKUP_INTERVAL_MIN * 60_000;
   }
 
   async payload(): Promise<BackupFile> {
@@ -55,10 +67,13 @@ export class BackupManager {
     const url = await this.p.makeBlobUrl(json);
     try {
       const id = await this.p.chrome.downloads.download({ url, filename: `${this.folder()}/${name}`, conflictAction: 'overwrite', saveAs: false });
+      let timer: unknown;
       const state = this.finished.get(id) ?? (await new Promise<'complete' | 'interrupted'>((resolve) => {
         this.waiters.set(id, resolve);
-        this.p.clock.setTimeout(() => resolve('interrupted'), 60_000);
+        timer = this.p.clock.setTimeout(() => resolve('interrupted'), 60_000);
       }));
+      this.p.clock.clearTimeout(timer);
+      this.waiters.delete(id);
       this.finished.delete(id);
       return { id, ok: state === 'complete' };
     } finally {
@@ -75,7 +90,15 @@ export class BackupManager {
     const before = this.ctx.status();
     if (before.state === 'interrupted' && !manual) return before;
     const dl = this.p.chrome.downloads;
-    const json = JSON.stringify(await this.payload());
+    const payload = await this.payload();
+    // A file that would not restore must never replace the last good one.
+    const valid = BackupFileV1.safeParse(payload);
+    if (!valid.success) {
+      const bad: BackupStatus = { ...before, state: 'interrupted', error: 'Tabla found data it could not write to a backup safely. The previous backup files were left as they are.' };
+      await this.ctx.setStatus(bad);
+      return bad;
+    }
+    const json = JSON.stringify(payload);
     await this.ctx.setStatus({ ...before, state: 'running' });
     // Hide Chrome's download bubble only for the duration of our own writes.
     await dl.setUiOptions({ enabled: false }).catch(() => undefined);
@@ -83,9 +106,11 @@ export class BackupManager {
     try {
       const prev = await this.lib.getMeta<string>('lastGoodBackupBlob');
       const ids: number[] = [];
-      if (prev) { const r = await this.write('prev-good.json', prev); ids.push(r.id); }
-      const latest = await this.write('latest.json', json);
-      ids.push(latest.id);
+      // prev-good.json first; if it cannot be written, latest.json (still the good copy on disk) is not touched.
+      let prevOk = true;
+      if (prev) { const r = await this.write('prev-good.json', prev); ids.push(r.id); prevOk = r.ok; }
+      const latest = prevOk ? await this.write('latest.json', json) : { id: -1, ok: false };
+      if (latest.id >= 0) ids.push(latest.id);
       if (!latest.ok) {
         status = { ...before, state: 'interrupted', error: 'Chrome did not finish saving the backup. If "Ask where to save each file" is on, turn it off or back up manually.' };
       } else {
@@ -99,6 +124,9 @@ export class BackupManager {
       }
       // Keep chrome://downloads clean; the files themselves stay on disk.
       for (const id of ids) await dl.erase({ id }).catch(() => undefined);
+    } catch (err) {
+      // The download call itself was refused: report it instead of staying "Backing up…" for ever.
+      status = { ...before, state: 'interrupted', error: `Chrome refused to save the backup (${String((err as Error)?.message ?? err)}).` };
     } finally {
       await dl.setUiOptions({ enabled: true }).catch(() => undefined);
     }
@@ -132,6 +160,11 @@ export class BackupManager {
     try { data = JSON.parse(rawJson); } catch { throw new Error('This file is not valid JSON.'); }
     assertSchemaVersion(data, 'This backup');
     const file = BackupFileV1.parse(data);
+    // Every tab and tab group must belong to a Space that exists in the file or here already;
+    // otherwise a newer clock in the file could move a good local tab out of sight.
+    const known = new Set([...file.spaces.map((s) => s.id), ...(await this.lib.all('spaces')).map((s) => s.id)]);
+    const stray = [...file.tabs, ...file.tabGroups].filter((x) => !known.has(x.spaceId)).length;
+    if (stray > 0) throw new InvalidBackupError(`This backup is damaged: ${stray} of its tabs belong to a space that is not in the file. Nothing was changed.`);
     const stores: EntityStore[] = ['spaceGroups', 'spaces', 'tabs', 'tabGroups'];
     const { batchId } = await this.lib.commit(async (w) => {
       for (const store of stores) for (const incoming of file[store]) {

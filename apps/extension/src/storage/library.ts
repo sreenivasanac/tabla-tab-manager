@@ -1,4 +1,4 @@
-import { LOCK, UNDO_RETENTION_DAYS, createHlcClock, stampNew, stampPatch, type EntityByStore, type EntityStore, type HlcClock, type LibraryView, type TabGroupRecord, type TabRecord } from '@tabla/shared-schema';
+import { LOCK, UNDO_RETENTION_DAYS, createHlcClock, patchChanges, stampNew, stampPatch, type EntityByStore, type EntityStore, type HlcClock, type LibraryView, type TabGroupRecord, type TabRecord } from '@tabla/shared-schema';
 import type { Platform } from '../platform';
 import type { Db, UndoOp, UndoRow } from './db';
 import { groupFields, newId, spaceFields, tabFields } from './fields';
@@ -40,8 +40,9 @@ export class Writer {
     const k = this.key(store, entity.id);
     const existing = this.ops.get(k);
     const base = (existing?.post ?? entity) as EntityByStore[S];
+    // Check before minting a clock: a save that changes nothing must not move the library revision.
+    if (!patchChanges(base, patch)) return base;
     const post = stampPatch(base, patch, this.lib.hlc.tick());
-    if (post === base) return base;
     this.ops.set(k, { store, pre: existing ? existing.pre : entity, post });
     return post;
   }
@@ -157,7 +158,7 @@ export class Library {
    * Forward undo: writes new mutations with fresh clocks, field by field, and only where the
    * current value is still what the original operation left. Fields edited since are skipped.
    */
-  async undo(batchId: string): Promise<{ reverted: number; skipped: number; affectedSpaceIds: string[] } | null> {
+  async undo(batchId: string, opts: { spaceIsOpen?: (spaceId: string) => boolean } = {}): Promise<{ reverted: number; skipped: number; affectedSpaceIds: string[] } | null> {
     const row = await this.db.get('undoJournal', batchId);
     if (!row || row.undoneAt || row.expiresAt < this.p.clock.now()) return null;
     let reverted = 0;
@@ -171,9 +172,19 @@ export class Library {
         if (spaceId) spaces.add(spaceId);
         const patch: Record<string, unknown> = {};
         if (op.pre === null) {
-          // The operation created this entity: undo removes it unless it was removed or restored since.
-          if (cur.state === op.post.state) patch.state = 2;
-          else skipped += 1;
+          // The operation created this entity: undo removes it unless it was removed, restored or
+          // edited since. A Space that was renamed, recoloured or retyped later is someone's work now;
+          // one that holds tabs this operation did not create, and is not open in a window, would
+          // take those tabs out of sight with it. Both are left in place and reported as skipped.
+          let keep = cur.state !== op.post.state;
+          if (!keep && op.store === 'spaces') {
+            const edited = ['title', 'color', 'spaceKind', 'groupId'].some((f) => (cur.fieldHlcs as Record<string, string>)[f] !== (op.post.fieldHlcs as Record<string, string>)[f]);
+            const mine = new Set(row.ops.filter((o) => o.store === 'tabs').map((o) => o.id));
+            const foreignTabs = (await this.tabsOf(op.id)).some((t) => !mine.has(t.id));
+            keep = edited || (foreignTabs && !opts.spaceIsOpen?.(op.id));
+          }
+          if (keep) skipped += 1;
+          else patch.state = 2;
         } else {
           for (const key of Object.keys(op.post)) {
             if (key === 'id' || key === 'hlc' || key === 'fieldHlcs') continue;

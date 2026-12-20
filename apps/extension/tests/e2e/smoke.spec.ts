@@ -10,3 +10,22 @@ test('fresh install opens one unpinned Tabla tab with the offer to adopt, and no
   expect(s.runtime.firstRunOffer.dismissed).toBe(false);
   expect(s.spaces).toHaveLength(0);
 });
+
+test('the manifest exposes nothing to web pages, and site icons still load inside Tabla', async ({ tabla }) => {
+  const manifest = await tabla.sw(() => chrome.runtime.getManifest());
+  expect((manifest as { web_accessible_resources?: unknown }).web_accessible_resources).toBeUndefined();
+  expect(manifest.content_scripts).toBeUndefined();
+  const home = await tabla.home();
+  const size = await home.evaluate(async (pageUrl) => {
+    const img = new Image();
+    img.src = `${chrome.runtime.getURL('/_favicon/')}?pageUrl=${encodeURIComponent(pageUrl)}&size=32`;
+    await img.decode();
+    return img.naturalWidth;
+  }, `${tabla.site}/any`);
+  expect(size).toBeGreaterThan(0);
+  // A web page cannot load it.
+  const web = await tabla.context.newPage();
+  await web.goto(`${tabla.site}/probe`);
+  const leaked = await web.evaluate((src) => new Promise<boolean>((resolve) => { const img = new Image(); img.onload = () => resolve(true); img.onerror = () => resolve(false); img.src = src; }), `chrome-extension://${tabla.extId}/_favicon/?pageUrl=${encodeURIComponent(tabla.site)}&size=32`);
+  expect(leaked).toBe(false);
+});

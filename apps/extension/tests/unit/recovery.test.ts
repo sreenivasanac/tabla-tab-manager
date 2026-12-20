@@ -47,16 +47,19 @@ describe('B2: extension reload or update', () => {
     expect(await saved(w2)).toBe(12);
   });
 
-  it('closes a Vault tab no Space claims and drops mappings to tabs that are gone', async () => {
+  it('moves an unsaved stray page out of the Vault, closes a saved stray one, and drops mappings to tabs that are gone', async () => {
     const { w, c, winA } = await withVault();
     w.fx.reloadExtension();
     // While the worker was down: a stray tab landed in the Vault and one Vault tab was closed.
     const vault = w.fx.windows.get(w.engine.vaultWindowId!)!;
     const stray = await w.fx.api.tabs.create({ windowId: vault.id, url: u('stray') });
+    const savedStray = await w.fx.api.tabs.create({ windowId: vault.id, url: u('a/0') }); // a copy of a page that is saved
     const gone = vault.tabs.find((t) => t.url === u('c/0'))!;
     vault.tabs = vault.tabs.filter((t) => t !== gone);
     const engine = await startWorker(w.fx, w.db);
-    expect(w.fx.tab(stray.id)).toBeUndefined();
+    expect(w.fx.tab(savedStray.id)).toBeUndefined();
+    expect(w.fx.tab(stray.id)).toBeDefined(); // the only copy of that page: kept, in a window of its own
+    expect(w.fx.tab(stray.id)!.windowId).not.toBe(vault.id);
     expect(engine.vaultTabs.has(gone.id)).toBe(false);
     expect(await tabUrls(engine, c.spaceId)).toEqual(urls('c', 3)); // the saved tab is untouched
     await rpc(engine, { type: 'SWITCH_SPACE', windowId: winA, targetSpaceId: c.spaceId });

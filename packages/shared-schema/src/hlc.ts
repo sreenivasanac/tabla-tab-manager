@@ -48,6 +48,9 @@ export function createHlcClock(deviceId8: string, now: () => number = Date.now, 
       lastMs = p.epochMs;
       counter = p.counter;
     }
+    // last() is the high-water mark of everything issued or seen, so it survives a restart
+    // (seed) and a restore (receive) even before the next local tick.
+    if (compareHlc(hlc, last) > 0) last = hlc;
   };
   if (seed) absorb(seed);
   return {
@@ -88,6 +91,11 @@ function sameValue(a: unknown, b: unknown): boolean {
  * Apply a local edit: only fields whose value actually changes get a fresh field clock, so an
  * untouched field keeps losing to a newer remote edit of that field.
  */
+/** True when applying `patch` would change at least one field. Lets a writer skip minting a clock for a no-op. */
+export function patchChanges<T extends HlcEntity>(entity: T, patch: Partial<T>): boolean {
+  return Object.entries(patch).some(([key, value]) => !META_FIELDS.has(key) && !sameValue((entity as Record<string, unknown>)[key], value));
+}
+
 export function stampPatch<T extends HlcEntity>(entity: T, patch: Partial<T>, hlc: HlcTimestamp): T {
   const next = { ...entity, fieldHlcs: { ...entity.fieldHlcs } } as T;
   let changed = false;

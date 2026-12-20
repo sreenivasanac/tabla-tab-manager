@@ -72,6 +72,8 @@ const TabRecordShape = z.object({
   tabGroupId: z.string().optional(),
   splitViewPairId: z.string().optional(),
   lastActiveAt: z.number(),
+  /** Set on tabs created from a legacy Workona saved resource: these are never mirrored to Kosha. */
+  importedFrom: z.literal('workona-resource').optional(),
 });
 /** Parsing keeps fields a newer build added; the TypeScript type lists only the known ones. */
 export const TabRecordSchema = TabRecordShape.loose();

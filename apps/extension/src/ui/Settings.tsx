@@ -196,7 +196,7 @@ function Backups() {
         <span className="hint num">{backup.state === 'interrupted' ? 'Backup paused: Chrome did not finish the last file. ' : ''}{backup.lastAt ? `Last backup ${relativeTime(backup.lastAt)} · ${Math.round((backup.bytes ?? 0) / 1024).toLocaleString()} KB` : 'No backup written yet'}{rt.storage ? ` · ${mb(rt.storage.usageBytes)} stored in this browser${rt.storage.persisted ? ' (protected from automatic clearing)' : ''}` : ''}</span>
         {backup.priorFolders.length > 0 && <span className="hint">Earlier folders, still on disk: {backup.priorFolders.map((f) => `Downloads/${f}/`).join(', ')}</span>}
       </div>
-      <Line title="Also copy to a folder you choose" note={dir ? `${dir.name}${dir.granted ? '' : ' · permission needed again'}` : 'Optional. Downloads stays the guaranteed copy.'}>
+      <Line title="Copy to a folder you choose when you press Back up now" note={dir ? `${dir.name}${dir.granted ? '' : ' · permission needed again'}` : 'Optional. The hourly backup always goes to Downloads.'}>
         {dir && !dir.granted ? <button className="btn sm" onClick={() => void writeCustom(true)}>Allow again</button> : <button className="btn sm" onClick={() => void pickDir()}>{dir ? 'Change…' : 'Choose folder…'}</button>}
       </Line>
       {error && <p className="err-text" role="alert">{error}</p>}

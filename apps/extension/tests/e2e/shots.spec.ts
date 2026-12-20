@@ -16,9 +16,19 @@ test('screenshots at 1440x900 (Home Tab) and 390x844 (Side Panel page), Dark and
   await home.setViewportSize({ width: 1440, height: 900 });
   await expect(home.locator('.titlerow h1')).toHaveText('Tabla build');
   await expect(home.locator('.tr')).toHaveCount(15);
+  // Still pictures: no transition may be caught half-way, and no passing toast or "Saving" beat.
+  const settle = async (page: typeof home) => {
+    await page.addStyleTag({ content: '*,*::before,*::after{transition:none!important;animation:none!important}' });
+    await expect(page.locator('.save')).toContainText('Saved', { timeout: 10_000 });
+    await page.locator('.toast').waitFor({ state: 'detached', timeout: 12_000 }).catch(() => undefined);
+    await page.mouse.move(700, 880);
+  };
+  await settle(home);
   await home.screenshot({ path: `${OUT}/home-populated-dark-1440.png` });
   await tabla.rpc({ type: 'UPDATE_SETTINGS', patch: { appearance: 'light' } });
   await expect(home.locator('html')).toHaveAttribute('data-mode', 'light');
+  await expect.poll(() => home.evaluate(() => getComputedStyle(document.querySelector('.search')!).backgroundColor)).not.toBe('rgb(47, 48, 52)');
+  await settle(home);
   await home.screenshot({ path: `${OUT}/home-populated-light-1440.png` });
   await tabla.rpc({ type: 'UPDATE_SETTINGS', patch: { appearance: 'dark' } });
   await expect(home.locator('html')).toHaveAttribute('data-mode', 'dark');

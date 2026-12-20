@@ -20,11 +20,11 @@ test('backup: latest.json, prev-good.json and a dated file land in an isolated f
   // Playwright stores every download under a generated name, so the files are told apart by content
   // here; the folder and file names (Tabla/<label>-<id>/latest.json …) are asserted in the unit tests.
   const files = () => readdirSync(downloads).filter((f) => f.endsWith('.json') || !f.includes('.')).map((f) => { try { return JSON.parse(readFileSync(join(downloads, f), 'utf8')); } catch { return null; } }).filter(Boolean);
-  const first = await tabla.rpc<any>({ type: 'EXPORT_BACKUP' });
-  expect(first.state).toBe('ok');
-  expect(first.path.startsWith(downloads)).toBe(true); // Settings shows the real absolute path reported by the download
+  // Naming the first Space starts the first backup by itself.
+  await expect.poll(() => files().length, { timeout: 15_000 }).toBe(2); // latest + today's dated copy
+  await expect.poll(async () => (await state(tabla)).runtime.backup.state).toBe('ok');
   const s = await state(tabla);
-  await expect.poll(() => files().length).toBe(2); // latest + today's dated copy
+  expect(s.runtime.backup.path.startsWith(downloads)).toBe(true); // Settings shows the real absolute path reported by the download
   await tabla.rpc({ type: 'CREATE_SPACE', title: 'Second run' });
   expect((await tabla.rpc<any>({ type: 'EXPORT_BACKUP' })).state).toBe('ok');
   await expect.poll(() => files().length).toBe(4); // + prev-good + the new latest (no second dated copy on the same day)

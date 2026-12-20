@@ -29,7 +29,8 @@ export class SearchIndex {
   private mini = this.fresh();
   private spaces = new Map<string, Space>();
   private frecency = new Map<string, Frecency>();
-  private snapshotIds: string[] = [];
+  /** Snapshot document id -> its Space, so the documents can follow that Space. */
+  private snapshotIds = new Map<string, string>();
 
   private fresh() {
     return new MiniSearch<SearchDoc>({
@@ -56,7 +57,7 @@ export class SearchIndex {
   /** Full rebuild from GET_STATE. */
   setLibrary(view: LibraryView): void {
     this.mini = this.fresh();
-    this.snapshotIds = [];
+    this.snapshotIds = new Map();
     this.spaces = new Map(view.spaces.filter((s) => s.state !== 2).map((s) => [s.id, s]));
     const docs: SearchDoc[] = [...this.spaces.values()].map((s) => this.spaceDoc(s));
     for (const t of view.tabs) { const s = this.spaces.get(t.spaceId); if (s && t.state === 0) docs.push(this.tabDoc(t, s)); }
@@ -67,7 +68,12 @@ export class SearchIndex {
   applyPatch(changed: Partial<LibraryView>, allTabs: () => Iterable<TabRecord>): void {
     for (const s of changed.spaces ?? []) {
       const before = this.spaces.get(s.id);
-      if (s.state === 2) { this.spaces.delete(s.id); this.drop(`s:${s.id}`); } else { this.spaces.set(s.id, s); this.upsert(this.spaceDoc(s)); }
+      if (s.state === 2) {
+        this.spaces.delete(s.id);
+        this.drop(`s:${s.id}`);
+        // Its closed-tab history goes with it.
+        for (const [docId, spaceId] of this.snapshotIds) if (spaceId === s.id) { this.drop(docId); this.snapshotIds.delete(docId); }
+      } else { this.spaces.set(s.id, s); this.upsert(this.spaceDoc(s)); }
       // A rename, type or archive change shows on every tab of the Space.
       if (!before || before.title !== s.title || before.spaceKind !== s.spaceKind || before.state !== s.state) {
         for (const t of allTabs()) if (t.spaceId === s.id) { if (s.state === 2 || t.state !== 0) this.drop(`t:${t.id}`); else this.upsert(this.tabDoc(t, s)); }
@@ -81,14 +87,14 @@ export class SearchIndex {
 
   /** Closed tabs from recent snapshots (already deduplicated by the service worker). */
   setSnapshotTabs(list: Array<{ spaceId: string; url: string; title: string; at: number }>): void {
-    for (const id of this.snapshotIds) this.drop(id);
-    this.snapshotIds = [];
+    for (const id of this.snapshotIds.keys()) this.drop(id);
+    this.snapshotIds = new Map();
     list.forEach((x, i) => {
       const s = this.spaces.get(x.spaceId);
       if (!s) return;
       const doc: SearchDoc = { id: `h:${i}`, kind: 'snapshot', title: displayTitle(x.title, x.url), url: x.url, domain: domainOf(x.url), spaceId: s.id, spaceTitle: s.title, spaceKind: s.spaceKind, archived: s.state === 1, looseKey: looseUrlKey(x.url), at: x.at };
       this.mini.add(doc);
-      this.snapshotIds.push(doc.id);
+      this.snapshotIds.set(doc.id, s.id);
     });
   }
 

@@ -252,8 +252,9 @@ describe('external backup', () => {
     await namedSpace(w, 'A', urls('a', 3));
     const folder = `Tabla/Chromium-${w.engine.lib.deviceId8}`;
     expect(w.fx.uninstallUrl).toBe(`https://github.com/sreenivasanac/tabla-tab-manager?dir=${folder}#local-backups`);
-    const first = await rpc(w.engine, { type: 'EXPORT_BACKUP' });
-    expect(first).toMatchObject({ state: 'ok', path: `/Users/test/Downloads/${folder}` });
+    // Naming the first Space triggers the first backup at once; nobody has to wait an hour for it.
+    await w.fx.settle();
+    expect(w.engine.backupStatus).toMatchObject({ state: 'ok', path: `/Users/test/Downloads/${folder}` });
     expect(w.fx.downloadsLog.map((d) => d.filename)).toEqual([`${folder}/latest.json`, `${folder}/${new Date(w.fx.clock.t).toISOString().slice(0, 10)}.json`]);
     await rpc(w.engine, { type: 'CREATE_SPACE', title: 'Later' });
     await w.fx.advance(60 * 60_000); // the hourly alarm

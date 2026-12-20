@@ -123,7 +123,7 @@ export function Sidebar({ onNavigate }: { onNavigate: () => void }) {
           { icon: 'pencil', label: 'Rename section', onSelect: () => ui.open({ kind: 'prompt', title: 'Rename section', label: 'Section name', initial: row.label, confirm: 'Rename', run: (title) => void rpc({ type: 'UPDATE_GROUP', groupId: row.group!.id, patch: { title } }).catch(() => undefined) }) },
           { icon: 'trash', label: 'Delete section', danger: true, onSelect: () => void rpc({ type: 'DELETE_GROUP', groupId: row.group!.id }).catch(() => undefined) },
         ] : [
-          { icon: 'ext', label: 'Reopen all', onSelect: () => { for (const r of rows) if (r.t === 'unsaved') act.switchTo(r.space.id, true); } },
+          { icon: 'ext', label: 'Reopen all', onSelect: () => { for (const sp of getState().spaces.values()) if (sp.isTemporary && sp.state === 0 && !open.has(sp.id)) act.switchTo(sp.id, true); } },
           { icon: 'trash', label: 'Clear unsaved', danger: true, onSelect: () => void rpc({ type: 'CLEAR_UNSAVED_CLOSED', expectedLibraryHlc: getState().runtime?.libraryHlc }).catch(() => undefined) },
         ];
         return (

@@ -27,8 +27,8 @@ Taken from the running extension with made-up demo data.
 
 Checked in this repository:
 
-- 132 unit tests (`pnpm test`) run the engine against an in-memory browser: first run, browser restart and extension reload recovery, window close and whole-browser quit, both switch modes, the tab-loss guard, undo, snapshots, import, backup and search.
-- 17 tests (`pnpm test:e2e`) drive the built extension in Chromium: adoption, 40-tab switches in both modes, a real browser restart, backup and restore into a new profile, the keyboard palette and the themes.
+- 170 unit tests (`pnpm test`) run the engine against an in-memory browser: first run, browser restart and extension reload recovery, window close and whole-browser quit, both switch modes, the tab-loss guard, undo, snapshots, import, backup and search.
+- 18 tests (`pnpm test:e2e`) drive the built extension in Chromium: adoption, 40-tab switches in both modes, a real browser restart, backup and restore into a new profile, the keyboard palette and the themes.
 - Measured in Chromium on an Apple Silicon Mac with 608 Spaces and 6,729 tabs: import 0.4 s, search open to first result 56 ms, warm search p95 7 ms, sidebar scroll 60 fps. A 40-tab to 40-tab switch takes about 0.9 s, including a 0.4 s settle.
 
 Not built or not yet checked: drag and drop (reordering tabs, dropping a tab to create a Space), Split View pairs, the side panel inside the real panel frame, and the browser-level shortcuts on a real keyboard.

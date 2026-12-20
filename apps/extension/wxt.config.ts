@@ -24,6 +24,7 @@ export default defineConfig({
       'open-manager': { description: 'Open Tabla' },
       'collapse-other-groups': { description: 'Collapse the other tab groups' },
     },
-    web_accessible_resources: [{ resources: ['_favicon/*'], matches: ['<all_urls>'], extension_ids: ['*'] }],
+    // No web_accessible_resources: Tabla's own pages read /_favicon/ through the `favicon` permission.
+    // Exposing it to web pages would let any site probe this (fixed) extension id for visited addresses.
   },
 });

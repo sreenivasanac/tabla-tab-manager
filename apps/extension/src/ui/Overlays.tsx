@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { DuplicateGroup, ImportSummary, SnapshotView, Space, UndoEntryView } from '@tabla/shared-schema';
-import { BUILT_IN_THEMES, displayTitle, domainOf } from '@tabla/shared-schema';
+import { BUILT_IN_THEMES, displayTitle, domainOf, strictUrlKey } from '@tabla/shared-schema';
 import { DEFAULT_SHORTCUTS, SHORTCUT_LABELS, bindingsWith, formatShortcut, type ShortcutAction } from '../config/shortcuts';
 import { DEFAULT_FILTERS, type SearchFilters, type SearchHit } from '../search';
 import { MOD, act, useUiCtx } from './context';
@@ -265,13 +265,15 @@ function History() {
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [hlc, setHlc] = useState(() => getState().runtime?.libraryHlc ?? '');
   const current = space ? tabsBySpace(s).get(space.id) ?? [] : [];
-  const openIds = useMemo(() => new Set(current.map((t) => t.id)), [current]);
   const openKeys = useMemo(() => new Set(current.map((t) => t.strictUrlKey)), [current]);
+  const keyById = useMemo(() => new Map(current.map((t) => [t.id, t.strictUrlKey])), [current]);
+  // "Not open now" means this page: a tab that still exists but has navigated elsewhere counts too.
+  const isGone = (t: { id: string; url: string }) => keyById.get(t.id) !== strictUrlKey(t.url);
   useEffect(() => { if (space) void rpc<SnapshotView[]>({ type: 'LIST_SNAPSHOTS', spaceId: space.id }).then(setSnaps).catch(() => setSnaps([])); }, [space?.id]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { void rpc<UndoEntryView[]>({ type: 'LIST_UNDO_JOURNAL' }, { quiet: true }).then(setJournal).catch(() => undefined); setHlc(getState().runtime?.libraryHlc ?? ''); }, [s.stateRev]);
   const snap = snaps?.[idx];
   // Tabs in the snapshot that are not open now are pre-ticked: restoring them is the usual wish.
-  const missing = useMemo(() => (snap?.tabs ?? []).filter((t) => !openIds.has(t.id)), [snap, openIds]);
+  const missing = useMemo(() => (snap?.tabs ?? []).filter(isGone), [snap, keyById]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { setPicked(new Set(missing.map((t) => t.id))); }, [snap?.id]); // eslint-disable-line react-hooks/exhaustive-deps
   const snapIds = new Set((snap?.tabs ?? []).map((t) => t.id));
   const added = current.filter((t) => !snapIds.has(t.id));
@@ -295,8 +297,8 @@ function History() {
           </div>
           <ul className="hl">
             {(snap?.tabs ?? []).map((t) => {
-              const gone = !openIds.has(t.id);
-              const alsoOpen = gone && openKeys.has(t.url);
+              const gone = isGone(t);
+              const alsoOpen = gone && openKeys.has(strictUrlKey(t.url));
               return (
                 <li key={t.id} className={`hr ${gone ? 'rem' : ''}`}>
                   {gone ? <Check on={picked.has(t.id)} label={`Restore ${t.title}`} onChange={(on) => { const n = new Set(picked); if (on) n.add(t.id); else n.delete(t.id); setPicked(n); }} /> : <span className="cb" style={{ visibility: 'hidden' }} />}
@@ -335,7 +337,9 @@ function Duplicates({ spaceId, onDone }: { spaceId?: string; onDone?: () => void
   const strict = (groups ?? []).filter((g) => g.match === 'strict');
   const shown = level === 'strict' ? strict : groups ?? [];
   const key = (g: DuplicateGroup) => `${g.spaceId}/${g.match}/${g.key}`;
-  const removals = [...new Set(shown.filter((g) => !off.has(key(g))).flatMap((g) => g.remove))];
+  // Only groups that are on screen can be closed: nothing is removed that could not be reviewed.
+  const PAGE = 300;
+  const removals = [...new Set(shown.slice(0, PAGE).filter((g) => !off.has(key(g))).flatMap((g) => g.remove))];
   const close = () => { ui.open(null); onDone?.(); };
   const apply = async () => { try { await rpc({ type: 'APPLY_DUPLICATE_CLEANUP', removals }); } finally { close(); } };
   return (
@@ -348,14 +352,14 @@ function Duplicates({ spaceId, onDone }: { spaceId?: string; onDone?: () => void
           <table className="tbl">
             <thead><tr><th style={{ width: 30 }} /><th>Tab</th><th className="hide-390">Address</th><th>Match</th><th>Copies</th></tr></thead>
             <tbody>
-              {shown.slice(0, 300).map((g) => (
+              {shown.slice(0, PAGE).map((g) => (
                 <tr key={key(g)}><td><Check on={!off.has(key(g))} label={`Close duplicates of ${g.tabs[0]!.title}`} onChange={(on) => { const n = new Set(off); if (on) n.delete(key(g)); else n.add(key(g)); setOff(n); }} /></td>
                   <td>{displayTitle(g.tabs[0]!.title, g.tabs[0]!.url)}</td><td className="hide-390" style={{ color: 'var(--text-muted)' }}>{g.key.replace(/^https?:\/\//, '')}</td><td>{g.match === 'strict' ? 'Exact' : 'Same page'}</td><td className="num">×{g.tabs.length}</td></tr>
               ))}
             </tbody>
           </table>
           {groups && shown.length === 0 && <div className="empty"><strong>No duplicates here</strong></div>}
-          {shown.length > 300 && <p className="hint" style={{ padding: 8 }}>Showing the first 300 of {shown.length.toLocaleString()} groups. All ticked groups are cleaned.</p>}
+          {shown.length > PAGE && <p className="hint" style={{ padding: 8 }}>Showing the first {PAGE} of {shown.length.toLocaleString()} groups. Only these are closed now; open this again for the rest.</p>}
         </div>
         <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}><span className="hint" style={{ flex: 1 }}>Can be undone for 7 days.</span><button className="btn" onClick={close}>Cancel</button><button className="btn primary" disabled={removals.length === 0} onClick={() => void apply()}>Close {plural(removals.length, 'tab')}</button></div>
       </div>

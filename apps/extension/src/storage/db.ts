@@ -29,6 +29,9 @@ export interface WalRow {
   windowId?: number;
   fromSpaceId?: string;
   toSpaceId?: string;
+  /** Tabs this operation itself opened or moved into the window: the only ones recovery may close. */
+  createdTabIds?: number[];
+  movedInTabIds?: number[];
   status: 'pending' | 'committed' | 'rolled-back' | 'partial';
   createdAt: number;
   note?: string;

@@ -63,7 +63,8 @@ export const NativeBridgeMessageV1 = z.discriminatedUnion('type', [
   z.object({ type: z.literal('chunk.ack'), transferId: z.string() }),
   z.object({ type: z.literal('chunk.error'), transferId: z.string(), code: z.string(), message: z.string() }),
   z.object({ type: z.literal('error'), id: z.string(), code: z.enum(['ERR_FRAME_TOO_LARGE', 'ERR_SCHEMA_VERSION', 'ERR_UNAVAILABLE', 'ERR_TIMEOUT']), message: z.string() }),
-  ...bridgeDomain.map((type) => z.object({ type: z.literal(type), id: z.string(), payload: z.record(z.string(), z.unknown()) })),
+  // A domain payload may carry its own schemaVersion; one from a newer major version is refused.
+  ...bridgeDomain.map((type) => z.object({ type: z.literal(type), id: z.string(), payload: z.looseObject({ schemaVersion: z.literal(SCHEMA_VERSION).optional() }) })),
 ]);
 export type NativeBridgeMessage = z.infer<typeof NativeBridgeMessageV1>;
 
@@ -92,19 +93,33 @@ export type ShareBundle = z.infer<typeof ShareBundleV1>;
 export const ShortcutBindingSchema = z.object({ code: z.string(), alt: z.boolean(), ctrl: z.boolean(), meta: z.boolean(), shift: z.boolean() });
 export type ShortcutBinding = z.infer<typeof ShortcutBindingSchema>;
 
+// Field schemas without defaults: a patch built from these never invents a value for a field the
+// caller did not send. Defaults are applied only when the complete settings object is read.
+const settingsFields = {
+  hostMode: z.enum(['homeTab', 'sidePanel']),
+  switchMode: z.enum(['vault', 'close']),
+  appearance: z.enum(['dark', 'light', 'system']),
+  vaultMaxLiveSpaces: z.number().int().min(0).max(50),
+  vaultMaxLiveTabs: z.number().int().min(0).max(2000),
+  showTabCounts: z.boolean(),
+  pinScope: z.enum(['window', 'space']),
+  lazyThreshold: z.number().int().min(1).max(500),
+  backupEnabled: z.boolean(),
+  shortcuts: z.record(z.string(), ShortcutBindingSchema),
+};
 const SettingsShape = z.object({
-  hostMode: z.enum(['homeTab', 'sidePanel']).default('homeTab'),
-  switchMode: z.enum(['vault', 'close']).default('vault'),
-  appearance: z.enum(['dark', 'light', 'system']).default(DEFAULT_APPEARANCE),
-  vaultMaxLiveSpaces: z.number().int().min(0).max(50).default(VAULT_MAX_LIVE_SPACES),
-  vaultMaxLiveTabs: z.number().int().min(0).max(2000).default(VAULT_MAX_LIVE_TABS),
-  showTabCounts: z.boolean().default(true),
-  openOnTop: z.boolean().default(true),
-  pinScope: z.enum(['window', 'space']).default('window'),
-  lazyThreshold: z.number().int().min(1).max(500).default(LAZY_MATERIALIZE_THRESHOLD),
-  backupEnabled: z.boolean().default(true),
-  shortcuts: z.record(z.string(), ShortcutBindingSchema).default({}),
+  hostMode: settingsFields.hostMode.default('homeTab'),
+  switchMode: settingsFields.switchMode.default('vault'),
+  appearance: settingsFields.appearance.default(DEFAULT_APPEARANCE),
+  vaultMaxLiveSpaces: settingsFields.vaultMaxLiveSpaces.default(VAULT_MAX_LIVE_SPACES),
+  vaultMaxLiveTabs: settingsFields.vaultMaxLiveTabs.default(VAULT_MAX_LIVE_TABS),
+  showTabCounts: settingsFields.showTabCounts.default(true),
+  pinScope: settingsFields.pinScope.default('window'),
+  lazyThreshold: settingsFields.lazyThreshold.default(LAZY_MATERIALIZE_THRESHOLD),
+  backupEnabled: settingsFields.backupEnabled.default(true),
+  shortcuts: settingsFields.shortcuts.default({}),
 });
+export const SettingsPatchSchema = z.object(settingsFields).partial();
 export const SettingsSchema = SettingsShape.loose();
 export type Settings = z.infer<typeof SettingsShape>;
 export const DEFAULT_SETTINGS: Settings = SettingsShape.parse({});
@@ -122,6 +137,8 @@ export interface BindingView {
   spaceId: string;
   /** Records of this Space that are saved but not loaded in the window yet. */
   deferredTabIds: string[];
+  /** A change in this window is waiting to be written. */
+  saving?: true;
   /** Flags for the tabs that are loaded, keyed by TabRecord id. */
   live: Record<string, LiveTabFlags>;
   /** Set when the window lost many tabs at once and Tabla refused to overwrite the Space. */
@@ -212,7 +229,7 @@ export const SwRpcRequestSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('RECORD_FRECENCY'), looseUrlKey: z.string() }),
   z.object({ type: z.literal('LIST_FRECENCY') }),
   z.object({ type: z.literal('LIST_SEARCH_SNAPSHOT_TABS') }),
-  z.object({ type: z.literal('UPDATE_SETTINGS'), patch: SettingsShape.partial().extend({ profileLabel: z.string().min(1).max(40).optional() }) }),
+  z.object({ type: z.literal('UPDATE_SETTINGS'), patch: SettingsPatchSchema.extend({ profileLabel: z.string().min(1).max(40).optional() }) }),
   z.object({ type: z.literal('UPDATE_THEME'), presetId: z.string().optional(), customTheme: z.unknown().optional() }),
   z.object({ type: z.literal('UI_READY'), windowId: win, persisted: z.boolean().optional(), usageBytes: z.number().optional() }),
 ]);

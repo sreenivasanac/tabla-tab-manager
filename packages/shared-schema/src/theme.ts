@@ -7,7 +7,7 @@ import { SCHEMA_VERSION, SPACE_COLORS, type SpaceColor } from './constants';
 
 export const ColorTokenSchema = z
   .string()
-  .regex(/^(#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?|oklch\(\s*[0-9.]+%?\s+[0-9.]+\s+[0-9.]+(deg)?(\s*\/\s*[0-9.]+%?)?\s*\))$/, 'must be #rrggbb, #rrggbbaa or oklch(l c h)');
+  .regex(/^(#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?|oklch\(\s*(\d+\.?\d*|\.\d+)%?\s+(\d+\.?\d*|\.\d+)\s+(\d+\.?\d*|\.\d+)(deg)?(\s*\/\s*(\d+\.?\d*|\.\d+)%?)?\s*\))$/, 'must be #rrggbb, #rrggbbaa or oklch(l c h)');
 
 const BASE_ROLES = ['sidebar', 'canvas', 'surface', 'surfaceRaised', 'text', 'textMuted', 'border', 'accent'] as const;
 export type ThemeRole = (typeof BASE_ROLES)[number];
@@ -21,6 +21,8 @@ const VariantSchema = z.object({
   accentInk: ColorTokenSchema.optional(),
   spaceColors: SpaceColorsSchema,
 });
+// Parsing keeps fields a newer build added, at every level of the theme.
+const VariantLoose = VariantSchema.loose();
 
 export const THEME_FONTS = ['Inter', 'IBM Plex Sans', 'System UI', 'JetBrains Mono'] as const;
 const ThemeShape = z.object({
@@ -33,7 +35,8 @@ const ThemeShape = z.object({
   colors: z.object(baseColors),
   variants: z.object({ dark: VariantSchema, light: VariantSchema }),
 });
-export const ThemeSchemaV1 = ThemeShape.loose();
+const ThemeLoose = ThemeShape.extend({ colors: z.looseObject(baseColors), variants: z.looseObject({ dark: VariantLoose, light: VariantLoose }) }).loose();
+export const ThemeSchemaV1 = ThemeLoose;
 export type ThemeV1 = z.infer<typeof ThemeShape>;
 export type ThemeMode = 'dark' | 'light';
 export type Appearance = ThemeMode | 'system';

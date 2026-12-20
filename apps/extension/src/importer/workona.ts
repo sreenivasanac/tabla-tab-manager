@@ -30,20 +30,23 @@ export function planWorkonaImport(rawJson: string, options: ImportOptions, now: 
     type Link = { title?: string | null; url?: string | null };
     const links: Link[] = [...((ws.tabs ?? []) as Link[])];
     const resources = (ws.resources ?? []).flatMap((r) => (r.resources ?? []) as Link[]);
-    if (options.importLegacyResourcesAsTabs) { links.push(...resources); summary.resourcesImported += resources.length; } else summary.resourcesSkipped += resources.length;
-    const kept: typeof links = [];
+    // Tabs that come from a legacy saved resource keep that origin on the record, so they stay
+    // excluded from Kosha after any later move, backup or restore.
+    const fromResource = new Set<Link>();
+    if (options.importLegacyResourcesAsTabs) { for (const r of resources) { links.push(r); fromResource.add(r); } summary.resourcesImported += resources.length; } else summary.resourcesSkipped += resources.length;
+    const kept: Array<Link & { resource?: boolean }> = [];
     for (const l of links) {
       const url = (l.url ?? '').trim();
       if (WORKONA_APP_URL.test(url)) { summary.droppedWorkonaUrls += 1; continue; }
       if (!isRestorableUrl(url)) { summary.rejectedUrls += 1; continue; } // javascript:, data:, chrome://quit and friends
       if (url.startsWith('file:')) summary.warnings.file += 1;
       if (url.startsWith('chrome:')) summary.warnings.chrome += 1;
-      kept.push({ title: l.title, url });
+      kept.push({ title: l.title, url, resource: fromResource.has(l) });
     }
     if (archived && kept.length === 0 && !options.includeEmptyArchived) { summary.skippedEmptyArchived += 1; return; }
     const space = spaceFields(now, { title: (typeof ws.title === 'string' ? ws.title : '').trim() || 'Untitled', groupId, color: archived ? 'neutral' : colorOf(typeof ws.color === 'string' ? ws.color : null), order, state: archived ? 1 : 0 });
     spaces.push(space);
-    kept.forEach((l, i) => tabs.push(tabFields(now, space.id, { url: l.url!, title: l.title ?? '', order: i })));
+    kept.forEach((l, i) => tabs.push(tabFields(now, space.id, { url: l.url!, title: l.title ?? '', order: i, ...(l.resource ? { importedFrom: 'workona-resource' as const } : {}) })));
     if (archived) { summary.archivedSpaces += 1; summary.archivedTabs += kept.length; } else { summary.spaces += 1; summary.tabs += kept.length; }
   };
 

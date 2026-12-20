@@ -4,7 +4,7 @@ import * as fc from 'fast-check';
 import {
   BUILT_IN_THEMES, EncryptedPayloadV1, KoshaCaptureEnvelopeV1, NativeBridgeMessageV1, SchemaVersionError, ShareBundleV1, SpaceSchema,
   SwRpcRequestSchema, SyncEnvelopeV1, TabRecordSchema, ThemeSchemaV1, WorkonaExportSchema, compareHlc, createHlcClock, domainOf, formatHlc,
-  isRestorableUrl, looseUrlKey, mergeEntity, parseHlc, parseTheme, smartSessionTitle, stampNew, stampPatch, strictUrlKey, themeCssVars, displayTitle,
+  isRestorableUrl, looseUrlKey, mergeEntity, parseHlc, parseTheme, redactShareKey, smartSessionTitle, stampNew, stampPatch, strictUrlKey, themeCssVars, displayTitle,
   type HlcEntity,
 } from '../src';
 import { generateScaleFixture, SCALE } from '../../../tests/fixtures/generate-scale-fixture';
@@ -241,5 +241,44 @@ describe('Workona export schema', () => {
   it('accepts odd shapes without failing', () => {
     expect(WorkonaExportSchema.safeParse({ Workspaces: [{ title: null, workspaces: [{ tabs: [{ url: null }], notes: 7 }] }] }).success).toBe(true);
     expect(WorkonaExportSchema.safeParse({ Workspaces: 'nope' }).success).toBe(false);
+  });
+});
+
+describe('review round 1 regressions', () => {
+  it('a clock knows its high-water mark from the seed and from received stamps, before any tick', () => {
+    const clock = createHlcClock('abcd1234', () => 1766000000000, '1766000005000:0001:deadbeef');
+    expect(clock.last()).toBe('1766000005000:0001:deadbeef');
+    clock.receive('1999999999999:0000:aaaaaaaa');
+    expect(clock.last()).toBe('1999999999999:0000:aaaaaaaa');
+    clock.receive('1766000000000:0000:aaaaaaaa'); // older: the mark does not go back
+    expect(clock.last()).toBe('1999999999999:0000:aaaaaaaa');
+    expect(compareHlc(clock.tick(), '1999999999999:0000:aaaaaaaa')).toBe(1);
+  });
+
+  it('a settings patch carries only the fields that were sent', () => {
+    const req = SwRpcRequestSchema.parse({ type: 'UPDATE_SETTINGS', patch: { appearance: 'light' } });
+    expect((req as { patch: object }).patch).toEqual({ appearance: 'light' });
+  });
+
+  it('rejects malformed oklch numbers and keeps nested additive theme fields', () => {
+    const golden = fixture('golden-theme.json');
+    for (const bad of ['oklch(. .. 1.2.3)', 'oklch(0.5 0.1)', 'oklch(1..2 0.1 20)']) expect(ThemeSchemaV1.safeParse({ ...golden, colors: { ...golden.colors, accent: bad } }).success, bad).toBe(false);
+    expect(ThemeSchemaV1.safeParse({ ...golden, colors: { ...golden.colors, accent: 'oklch(72% .15 250deg / 0.9)' } }).success).toBe(true);
+    const extended = structuredClone(golden);
+    extended.variants.dark.futureRole = '#112233';
+    extended.colors.futureBase = '#445566';
+    expect(ThemeSchemaV1.parse(extended)).toEqual(extended);
+  });
+
+  it('refuses a bridge payload from a newer schema', () => {
+    expect(NativeBridgeMessageV1.safeParse({ type: 'library.delta', id: 'x', payload: { schemaVersion: 99 } }).success).toBe(false);
+    expect(NativeBridgeMessageV1.safeParse({ type: 'library.delta', id: 'x', payload: { schemaVersion: 1, ops: [] } }).success).toBe(true);
+  });
+
+  it('cuts the key off a Tabla share link and leaves every other address alone', () => {
+    expect(redactShareKey('https://tabla.pragnyalabs.com/s/tok#k=SECRET')).toBe('https://tabla.pragnyalabs.com/s/tok');
+    expect(redactShareKey('https://tabla.pragnyalabs.com/docs#install')).toBe('https://tabla.pragnyalabs.com/docs#install');
+    expect(redactShareKey('https://example.com/s/tok#k=x')).toBe('https://example.com/s/tok#k=x');
+    expect(redactShareKey('not a url #k=1')).toBe('not a url #k=1');
   });
 });

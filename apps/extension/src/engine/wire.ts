@@ -1,5 +1,7 @@
 import type { Engine } from './engine';
 
+const UI_COMMANDS = new Set(['universal-search', 'quick-switcher', 'new-space', 'quick-save-move', 'open-manager']);
+
 /**
  * Connects browser events to the engine. Listeners are registered synchronously, at the top of the
  * service worker, so an event that wakes the worker is never missed.
@@ -26,7 +28,8 @@ export function wire(engine: Engine): void {
   c.commands.onCommand.addListener((command, tab) => {
     // Side Panel mode: open() must run inside the keypress, before any await. In Home Tab mode
     // the panel is disabled, so this call fails quietly and the Home Tab is focused instead.
-    if (tab?.windowId !== undefined) void c.sidePanel.open({ windowId: tab.windowId }).catch(() => undefined);
+    // Only commands that show Tabla's interface open the panel; close-space and collapse-other-groups do not.
+    if (tab?.windowId !== undefined && UI_COMMANDS.has(command)) void c.sidePanel.open({ windowId: tab.windowId }).catch(() => undefined);
     return engine.onCommand(command, tab);
   });
   c.action.onClicked.addListener((tab) => engine.onActionClicked(tab));
