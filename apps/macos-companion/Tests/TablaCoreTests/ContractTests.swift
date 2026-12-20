@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Testing
 @testable import TablaCore
@@ -33,6 +34,65 @@ import Testing
         #expect(throws: BridgeDecodingError.self) { try BridgeMessage.parse(Data(#"{"type":"library.wipe","id":"1","payload":{}}"#.utf8)) }
         #expect(throws: BridgeDecodingError.self) { try BridgeMessage.parse(Data(#"{"protocolVersion":2,"type":"hello","deviceId":"d","profileLabel":"p","capabilities":{}}"#.utf8)) }
         #expect(throws: BridgeDecodingError.self) { try BridgeMessage.parse(Data(#"{"type":"error","id":"1","code":"ERR_MADE_UP","message":"x"}"#.utf8)) }
+    }
+
+    @Test func syncEnvelopeRoundTripsAndRefusesWhatTheSchemaRefuses() throws {
+        let golden = try fixture("golden-sync.json")
+        let envelope = try JSON.decode(SyncEnvelope.self, from: fixtureData("golden-sync.json"))
+        #expect(try roundTrip(envelope) == golden)
+        let items = try envelope.items
+        #expect(items.map(\.encrypted) == [false, true])
+        // A field a newer build added to a payload, and the cursor a push names, survive.
+        #expect(items[0].payload["futureField"]?["kept"] == true)
+        #expect(envelope.body["baseServerCursor"]?.stringValue == "41")
+        var body = try #require(golden["body"]?.objectValue)
+        body["schemaVersion"] = 2
+        #expect(throws: EntityDecodingError.self) { try JSON.decode(SyncEnvelope.self, from: JSON.encode(JSONValue.object(["kind": "push", "body": .object(body)]))) }
+        #expect(throws: EntityDecodingError.self) { try JSON.decode(SyncEnvelope.self, from: JSON.encode(JSONValue.object(["kind": "wipe", "body": golden["body"]!]))) }
+        // An item marked encrypted must carry a supported envelope.
+        body["schemaVersion"] = 1
+        body["items"] = [["entityType": "space", "entityId": "x", "hlc": "1766000000000:0000:dev00001", "state": 0, "encrypted": true, "payload": ["v": 99]]]
+        #expect(throws: (any Error).self) { try JSON.decode(SyncEnvelope.self, from: JSON.encode(JSONValue.object(["kind": "push", "body": .object(body)]))) }
+    }
+
+    @Test func encryptedPayloadRoundTripsAndDecryptsToTheVectorPlaintext() throws {
+        let golden = try fixture("golden-encrypted.json")
+        let payload = try JSON.decode(EncryptedPayload.self, from: fixtureData("golden-encrypted.json"))
+        try payload.validate()
+        #expect(try roundTrip(payload) == golden)
+        let vector = try fixture("golden-encrypted.vector.json")
+        func open(_ p: EncryptedPayload, key: Data) throws -> String {
+            let sealed = try Data(base64Encoded: p.ctB64).unwrap()
+            let box = try AES.GCM.SealedBox(nonce: AES.GCM.Nonce(data: Data(base64Encoded: p.ivB64).unwrap()), ciphertext: sealed.dropLast(16), tag: sealed.suffix(16))
+            return String(decoding: try AES.GCM.open(box, using: SymmetricKey(data: key), authenticating: Data(p.aad.utf8)), as: UTF8.self)
+        }
+        let syncKey = try Data(base64Encoded: #require(vector["sync"]?["keyB64"]?.stringValue)).unwrap()
+        #expect(try open(payload, key: syncKey) == vector["sync"]?["plaintext"]?.stringValue)
+        // Routing metadata is authenticated: the same bytes under another entity's name do not open.
+        var moved = payload
+        moved.aad = payload.aad.replacingOccurrences(of: "SPACE00000000001", with: "SPACE00000000002")
+        #expect(throws: (any Error).self) { try open(moved, key: syncKey) }
+        // A share uses the same envelope with a random key (kdf none) that only the link carries.
+        let share = try JSON.decode(EncryptedPayload.self, from: JSON.encode(#require(vector["share"]?["payload"])))
+        try share.validate()
+        #expect(share.kdf == "none" && share.saltB64.isEmpty)
+        var b64 = try #require(vector["share"]?["keyB64Url"]?.stringValue).replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+        while b64.count % 4 != 0 { b64 += "=" }
+        let opened = try open(share, key: Data(base64Encoded: b64).unwrap())
+        #expect(try JSON.value(from: Data(opened.utf8)) == fixture("golden-share.json"))
+        var unknown = payload
+        unknown.kdf = "scrypt"
+        #expect(throws: EntityDecodingError.self) { try unknown.validate() }
+    }
+
+    @Test func shareBundleRoundTripsKeepingFieldsANewerBuildAdded() throws {
+        let golden = try fixture("golden-share.json")
+        #expect(try roundTrip(JSON.decode(ShareBundle.self, from: fixtureData("golden-share.json"))) == golden)
+        var bundle = try #require(golden.objectValue)
+        bundle["futureRoot"] = 1
+        #expect(try roundTrip(JSON.decode(ShareBundle.self, from: JSON.encode(JSONValue.object(bundle)))) == .object(bundle))
+        bundle["schemaVersion"] = 2
+        #expect(throws: EntityDecodingError.self) { try JSON.decode(ShareBundle.self, from: JSON.encode(JSONValue.object(bundle))) }
     }
 
     @Test func koshaEnvelopeRoundTripsAndRefusesAShareKey() throws {
@@ -191,4 +251,9 @@ import Testing
         #expect(Tabla.socketPath(environment: ["TABLA_HOME": "/tmp/tabla-home"]) == "/tmp/tabla-home/bridge.sock")
         #expect(Tabla.socketPath(environment: [:]).hasSuffix("Application Support/Tabla/bridge.sock"))
     }
+}
+
+private struct MissingValue: Error {}
+private extension Optional {
+    func unwrap() throws -> Wrapped { guard let self else { throw MissingValue() }; return self }
 }
