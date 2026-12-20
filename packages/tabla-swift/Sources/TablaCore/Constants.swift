@@ -86,3 +86,28 @@ public enum EntityStore: String, CaseIterable, Sendable, Codable {
         self = match
     }
 }
+
+extension Tabla {
+    public static let syncDefaultServerUrl = "https://tabla.pragnyalabs.com"
+    public static let syncPullLimit = 500
+    public static let syncPushMaxBytes = 1048576
+    public static let syncInvalidStrikes = 3
+    public static let syncRetryBaseMs = 2000
+    public static let syncRetryMaxMs = 60000
+    public static let syncSlowProbeAfter = 5
+    public static let syncSlowProbeMs = 300000
+    public static let e2ePbkdf2Iterations = 600000
+    public static let e2ePassphraseMin = 12
+    public static let shareMaxPayloadBytes = 5242880
+    public static let shareDefaultTtlDays = 30
+    public static let shareMaxTtlDays = 365
+    public static let sharePasscodeMin = 6
+    public static let shareAadPrefix = "tabla-share:v1:"
+    public static let maxUrlLength = 8192
+    public static let maxTitleLength = 2048
+    public static let undoToastMs = 8000
+    public static let shareImportMaxTabs = 5000
+    public static let syncMaxRounds = 5
+    public static let drainedIntakeRetention = 500
+    public static let appGroupId = "group.com.pragnyalabs.tabla"
+}

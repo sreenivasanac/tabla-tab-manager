@@ -2,7 +2,7 @@ import Foundation
 
 public enum URLKeys {
   public static func canOpenOnPhone(_ raw: String) -> Bool {
-    guard raw.utf16.count <= 8192, let u = URL(string: raw),
+    guard raw.utf16.count <= Tabla.maxUrlLength, let u = URL(string: raw),
       ["http", "https"].contains(u.scheme?.lowercased()), let host = u.host, !host.isEmpty
     else { return false }
     return true
@@ -73,5 +73,39 @@ public enum ID {
       (0..<26).map { i in
         alphabet[i < 10 ? Int((time >> ((9 - i) * 5)) & 31) : Int.random(in: 0..<32)]
       })
+  }
+}
+
+extension URLKeys {
+  public static func isRestorableUrl(_ raw: String, extensionOrigin: String? = nil) -> Bool {
+    guard raw.utf16.count <= Tabla.maxUrlLength else { return false }
+    let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    if value == "about:blank" || value.hasPrefix("chrome://new-tab-page") { return true }
+    guard let url = URL(string: value) else { return false }
+    switch url.scheme?.lowercased() {
+    case "file": return true
+    case "chrome":
+      return [
+        "newtab", "extensions", "history", "settings", "bookmarks", "downloads", "flags", "version",
+        "about", "password-manager", "whats-new", "apps", "management", "policy", "accessibility",
+        "print",
+      ].contains(url.host?.lowercased() ?? "")
+    case "chrome-extension": return extensionOrigin.map { value.hasPrefix($0 + "/") } ?? false
+    default: return canOpenOnPhone(value)
+    }
+  }
+  public static func domainOf(_ raw: String) -> String {
+    guard let u = URL(string: raw), let scheme = u.scheme else { return raw }
+    if scheme == "chrome" || scheme == "file" { return scheme }
+    return u.host?.replacing(/^www\./, with: "") ?? scheme
+  }
+  public static func displayTitle(_ title: String, _ raw: String) -> String {
+    let text = title.trimmingCharacters(in: .whitespacesAndNewlines)
+    if text.isEmpty || text == raw
+      || text.lowercased().firstMatch(of: /^[a-z][a-z0-9+.-]*:\/\//) != nil
+    {
+      return domainOf(raw)
+    }
+    return text
   }
 }

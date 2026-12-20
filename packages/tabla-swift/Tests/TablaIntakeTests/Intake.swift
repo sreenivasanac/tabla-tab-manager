@@ -43,3 +43,21 @@ let fixtures = URL(filePath: #filePath).deletingLastPathComponent().appending(
     !String(decoding: try JSON.encode(ShareKey.clean(value, hosts: ["custom.test"])), as: UTF8.self)
       .contains("sentinel"))
 }
+
+@Test func extensionDependencies() throws {
+  let spec = try String(
+    contentsOf: fixtures.appending(path: "../../apps/ios/project.yml"), encoding: .utf8)
+  let target = try #require(
+    spec.components(separatedBy: "  TablaShareExtension:\n").last?.components(
+      separatedBy: "  TablaUITests:\n"
+    ).first)
+  #expect(target.contains("products: [TablaCore, TablaIntake]"))
+  #expect(!target.contains("TablaSync"))
+}
+
+@Test func desktopAddresses() {
+  #expect(URLKeys.isRestorableUrl("chrome://extensions/"))
+  #expect(!URLKeys.isRestorableUrl("chrome://quit"))
+  #expect(
+    URLKeys.displayTitle("https://example.org", "https://www.example.org/path") == "example.org")
+}

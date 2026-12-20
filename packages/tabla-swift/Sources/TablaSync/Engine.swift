@@ -1,0 +1,209 @@
+import Foundation
+import TablaCore
+
+extension SyncItem {
+  var fingerprint: String { get throws { JSON.sha256Hex(try JSON.canonical(self)) } }
+}
+extension Store {
+  public var blocked: Int { disk.blocked?.count ?? 0 }
+  public func retryBlocked() throws {
+    var next = disk
+    next.blocked = nil
+    next.strikes = nil
+    try commit(next)
+  }
+  public func unlock(_ secret: String) async throws -> Data {
+    guard let sample = disk.sample, let salt = sample.payload["saltB64"]?.stringValue else {
+      throw Issue.locked
+    }
+    let version = epoch
+    let key = try await Cipher.derive(secret, salt: salt)
+    guard version == epoch, disk.sample == sample, (try? sample.opened(key)) != nil else {
+      throw Issue.locked
+    }
+    var next = disk
+    next.locked = false
+    try commit(next)
+    return key
+  }
+  // Persist the encrypted probe even after unlocking, so loss of the Keychain entry is recoverable.
+  func merge(_ items: [SyncItem], key: Data?, cursor: String? = nil, generation: String? = nil)
+    throws
+  {
+    var next = disk
+    var plain = [SyncItem]()
+    for wire in items {
+      var item = wire
+      if wire.encrypted {
+        guard let key, let opened = try? wire.opened(key) else {
+          var lock = disk
+          if lock.sample == nil {
+            lock.sent = [:]
+            lock.folderSent = [:]
+            lock.blocked = nil
+            lock.strikes = nil
+          }
+          lock.sample = wire
+          lock.locked = true
+          try commit(lock)
+          epoch += 1
+          throw Issue.locked
+        }
+        if next.sample == nil {
+          next.sent = [:]
+          next.blocked = nil
+          next.strikes = nil
+          next.folderSent = [:]
+        }
+        next.sample = wire
+        next.locked = false
+        item = opened
+      }
+      guard item.entityFields() != nil else { throw Issue.invalid }
+      item.payload = ShareKey.clean(item.payload)
+      plain.append(item)
+    }
+    next.library.apply(plain)
+    if let cursor {
+      next.cursor = cursor
+      next.storeID = generation
+      for (wire, item) in zip(items, plain) where wire.encrypted == (next.sample != nil) {
+        next.sent[item.route] = try item.fingerprint
+      }
+    }
+    try commit(next)
+  }
+  func outbound(_ items: [SyncItem], key: Data?) throws -> [SyncItem] {
+    guard let probe = disk.sample else { return items }
+    guard !locked, let key, let salt = probe.payload["saltB64"]?.stringValue, !salt.isEmpty,
+      (try? probe.opened(key)) != nil
+    else {
+      var lock = disk
+      lock.locked = true
+      try commit(lock)
+      throw Issue.locked
+    }
+    return try items.map { try $0.sealed(key, salt: salt) }
+  }
+  func pull(_ server: Server, key: Data?, version: Int) async throws {
+    while true {
+      let page = try await server.call(
+        "/api/v1/sync/pull?cursor=" + disk.cursor + "&limit=" + String(Tabla.syncPullLimit))
+      guard version == epoch else { throw CancellationError() }
+      guard page["schemaVersion"] == 1, let cursor = page["serverCursor"]?.stringValue,
+        let seq = UInt64(cursor), let more = page["hasMore"]?.boolValue, let rows = page["items"]
+      else { throw Issue.invalid }
+      let generation = page["storeId"]?.stringValue
+      if (disk.storeID != nil && generation != disk.storeID) || seq < (UInt64(disk.cursor) ?? 0) {
+        var next = disk
+        next.cursor = "0"
+        next.storeID = nil
+        next.sent = [:]
+        next.blocked = nil
+        next.strikes = nil
+        try commit(next)
+        continue
+      }
+      guard !more || cursor != disk.cursor else { throw Issue.invalid }
+      try merge(
+        JSON.decode([SyncItem].self, from: JSON.encode(rows)), key: key, cursor: cursor,
+        generation: generation)
+      if !more { return }
+    }
+  }
+  // A receipt names the sent version. A concurrent edit has a different fingerprint and remains dirty.
+  func acknowledge(_ reply: JSONValue, batch: [SyncItem]) throws -> Bool {
+    guard let seq = reply["serverCursor"]?.stringValue, UInt64(seq) != nil,
+      let rejects = reply["rejected"]?.arrayValue, let conflicts = reply["conflicts"]?.arrayValue,
+      reply["accepted"]?.intValue == batch.count - rejects.count - conflicts.count
+    else { throw Issue.invalid }
+    var pending = Dictionary(uniqueKeysWithValues: batch.map { ($0.route, $0) })
+    var next = disk
+    var blockedItems = disk.blocked ?? [:]
+    var strikes = disk.strikes ?? [:]
+    for (index, row) in (rejects + conflicts).enumerated() {
+      guard let type = row["entityType"]?.stringValue, let id = row["entityId"]?.stringValue,
+        let match = pending.removeValue(forKey: type + "/" + id)
+      else { throw Issue.invalid }
+      if index >= rejects.count {
+        guard let other = row["serverItem"],
+          (try JSON.decode(SyncItem.self, from: JSON.encode(other))).entityType == type
+        else { throw Issue.invalid }
+        guard other["entityId"]?.stringValue == id, other["entityType"]?.stringValue == type else {
+          throw Issue.invalid
+        }
+      } else {
+        guard row["hlc"]?.stringValue == match.hlc, let code = row["code"]?.stringValue,
+          ["conflict", "invalid", "too_large", "schema"].contains(code),
+          row["message"]?.stringValue != nil
+        else { throw Issue.invalid }
+        let version = try match.fingerprint
+        if code == "invalid" { strikes[version, default: 0] += 1 }
+        if code == "too_large" || code == "schema"
+          || strikes[version, default: 0] >= Tabla.syncInvalidStrikes
+        {
+          blockedItems[match.route] = version
+        }
+      }
+    }
+    next.blocked = blockedItems
+    next.strikes = strikes
+    for item in pending.values { next.sent[item.route] = try item.fingerprint }
+    try commit(next)
+    if !rejects.isEmpty { throw Issue.rejected }
+    return !conflicts.isEmpty
+  }
+  public func sync(_ server: Server, key: Data?) async throws {
+    guard !running, server.origin == origin else { throw CancellationError() }
+    running = true
+    defer { running = false }
+    let version = epoch
+    try await pull(server, key: key, version: version)
+    for _ in 0..<Tabla.syncMaxRounds {
+      let order = ["group", "space", "tabGroup", "tab"]
+      let dirty = try library.syncItems().filter { item in
+        let version = try item.fingerprint
+        return disk.sent[item.route] != version && disk.blocked?[item.route] != version
+      }.sorted {
+        (order.firstIndex(of: $0.entityType) ?? 4) < (order.firstIndex(of: $1.entityType) ?? 4)
+      }
+      if dirty.isEmpty {
+        if blocked > 0 { throw Issue.rejected }
+        return
+      }
+      var start = 0
+      var limit = Tabla.syncPullLimit
+      while start < dirty.count {
+        guard version == epoch else { throw CancellationError() }
+        let batch = Array(dirty[start...].prefix(limit))
+        let wire = try outbound(batch, key: key)
+        let request: JSONValue = [
+          "schemaVersion": 1, "deviceId": .string(library.deviceId), "batchId": .string(ID.next()),
+          "baseServerCursor": .string(disk.cursor),
+          "items": try JSON.value(from: JSON.encode(wire)),
+        ]
+        let body = try JSON.encode(request)
+        do {
+          guard body.count <= Tabla.syncPushMaxBytes else { throw Issue.http(413) }
+          let response = try await server.call("/api/v1/sync/push", body)
+          guard epoch == version else { throw CancellationError() }
+          if try acknowledge(response, batch: batch) { break }
+          start += batch.count
+        } catch Issue.http(413) {
+          guard epoch == version else { throw CancellationError() }
+          guard batch.count > 1 else {
+            var next = disk
+            var blockedItems = disk.blocked ?? [:]
+            blockedItems[batch[0].route] = try batch[0].fingerprint
+            next.blocked = blockedItems
+            try commit(next)
+            throw Issue.oversize
+          }
+          limit = batch.count / 2
+        }
+      }
+      try await pull(server, key: key, version: version)
+    }
+    throw Issue.rejected
+  }
+}
