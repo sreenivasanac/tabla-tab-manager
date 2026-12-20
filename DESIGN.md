@@ -5,7 +5,7 @@ The approved direction is "Familiar (Workona, modernised)": Workona's layout and
 ## Rules
 
 - Normal sentence case everywhere. No `text-transform` in any stylesheet; a browser test fails if one appears.
-- Colour comes only from `ThemeSchemaV1` tokens. A theme supplies eight colours per mode (sidebar, canvas, surface, raised surface, text, muted text, border, accent) and the eight Space colours; hover, selected and chip shades are derived with `color-mix`.
+- Colour comes only from `ThemeSchemaV1` tokens. Each mode supplies eight base colours (sidebar, canvas, surface, raised surface, text, muted text, border, accent), plus optional `accentInk` (WCAG auto-contrast fallback) and optional `spaceColors` overrides (defaulting to the shared eight Space colours); hover, selected and chip shades are derived with `color-mix`.
 - Theme values are applied with `style.setProperty`, never by building CSS text, and each value must match a strict hex or `oklch()` pattern.
 - A change that departs from Workona's layout, menus or interactions needs the owner's approval with screenshots.
 
@@ -31,4 +31,4 @@ Search pill in the header as in Workona (chosen over a sidebar field); no Tabs /
 - The Undo toast sits at the bottom left of the main pane, not over the sidebar footer.
 - "Close all tabs" in the Tabs menu shows no shortcut: `Alt+W` closes the Space (its tabs stay saved), which is a different action.
 - Section headers show their menu button on hover or focus.
-- The drag handle on tab rows is not drawn because reordering by drag is not built yet.
+- Drag-and-drop tab reordering (`⋮⋮` handle wired to `REORDER_TABS`) and dragging tabs onto a Space or `+` in the sidebar are built.

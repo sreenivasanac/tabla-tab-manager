@@ -15,7 +15,7 @@ Taken from the running extension with made-up demo data.
 ## What it does
 
 - One Space per window. A pinned Home Tab at the far left of each window shows the Space's tabs; the browser side panel is available as an alternative.
-- Switching keeps your tabs alive. The tabs you leave move to a minimized "Vault" window and return with scroll position, forms and audio intact. Closing that window loses nothing, because each tab is saved before it moves. A close-and-reopen mode is available in Settings.
+- Switching keeps your tabs alive. The tabs you leave move to a minimized "Vault" window and return with scroll position, forms and audio intact. Recorded tabs and URLs are saved before they move, so closing that window still lets you reopen them from storage (unsaved in-page form drafts are lost if the Vault window itself is closed or evicted). A close-and-reopen mode is available in Settings.
 - Unnamed windows are tracked too. A new window appears under Open as an unsaved session; if you close it without naming it, it waits under Unsaved.
 - Search and commands in one overlay: `Alt+S` searches tabs and Spaces, `Ctrl/Cmd+K` opens the same overlay as a command palette (type `>`).
 - History: up to 500 snapshots per Space, restore individual tabs, and undo any change for 7 days.
@@ -27,11 +27,11 @@ Taken from the running extension with made-up demo data.
 
 Checked in this repository:
 
-- 206 unit tests (`pnpm test`) run the engine against an in-memory browser: first run, browser restart and extension reload recovery, window close and whole-browser quit, both switch modes, the tab-loss guard, undo, snapshots, import, backup and search.
+- 229 unit tests (`pnpm test`: 42 schema + 187 extension) run the engine against an in-memory browser: first run, browser restart and extension reload recovery, window close and whole-browser quit, both switch modes, the tab-loss guard, undo, snapshots, import, backup and search.
 - 19 tests (`pnpm test:e2e`) drive the built extension in Chromium: adoption, 40-tab switches in both modes, a real browser restart, backup and restore into a new profile, the keyboard palette and the themes.
-- Measured in Chromium on an Apple Silicon Mac with 608 Spaces and 6,729 tabs: import 0.4 s, search open to first result 56 ms, warm search p95 7 ms, sidebar scroll 60 fps. A 40-tab to 40-tab switch takes about 0.9 s, including a 0.4 s settle.
+- Measured in Chromium on an Apple Silicon Mac with 608 Spaces and 6,729 tabs: import 0.28–0.39 s, search open to first result 56–96 ms, warm search p95 3.2–7.3 ms, sidebar scroll 60–61 fps. A 40-tab to 40-tab switch takes about 0.9 s, including a 0.4 s settle.
 
-Not built or not yet checked: drag and drop (reordering tabs, dropping a tab to create a Space), Split View pairs, the side panel inside the real panel frame, and the browser-level shortcuts on a real keyboard.
+Not yet verified in live hardware: the side panel inside Chrome's real panel frame, Split View restoration on Chrome 155+ (covered on fake browser only), and browser-level shortcuts on a real Comet keyboard.
 
 ## Quick start
 
@@ -60,7 +60,6 @@ Tabla writes a backup of your Spaces to your Downloads folder every hour:
 ```
 Downloads/Tabla/<profile label>-<8-character id>/
   latest.json        the newest backup
-  prev-good.json     the one before it
   2026-12-19.json    one per day, 14 days kept
 ```
 
@@ -89,7 +88,7 @@ docs/                     architecture, research and design notes
 
 ## Data
 
-Everything stays in the browser profile (IndexedDB) and in the backup files above. The extension makes no network requests and has no account. Searching browser history is optional and asks for permission the first time you turn it on.
+Everything stays in the browser profile (IndexedDB) and in the backup files above. The extension makes no network requests and has no account.
 
 ## Credits and licence
 

@@ -109,7 +109,7 @@ Run `b1ed1b747c83aaa77820b41ba4023a25`, interactive (`autopilot: false`), builde
 **Choices the builder made (reversible; listed for review)**
 
 - UI styling uses the approved mockups' own CSS and inline icons instead of Tailwind, shadcn/Base UI, sonner and lucide-react: the design was already drawn in plain CSS tokens, and this added no dependency.
-- The tab-loss guard steps in when one save would drop at least 5 loaded tabs and either 30% of them or more than 20.
+- The tab-loss guard steps in when one save would drop either 30% of loaded tabs or more than 20 loaded tabs (the earlier 5-tab minimum was removed in review round 2).
 - Window-scoped pinned tabs stay in the window on a switch and remain saved only in the Space they were pinned in.
 - "Exact address" duplicates ignore in-page `#fragments` (the strict URL key drops them), so the synthetic fixture reports 2 exact duplicates, not the 1 written in research note 04 B4.
 - A browser start that arrives without `onStartup` (every known window id is gone) is treated as a restart.
