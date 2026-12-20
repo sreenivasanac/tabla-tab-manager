@@ -15,8 +15,11 @@ let browserFrameLimit = 1_048_576
 final class CompanionLink: @unchecked Sendable {
     private let lock = NSLock()
     private var fd: Int32 = -1
+    /// Counts connections. A descriptor's number is reused as soon as it is closed, so the number
+    /// alone cannot say which connection a late clean-up means.
+    private var generation = 0
 
-    var current: Int32 { lock.withLock { fd } }
+    var current: (fd: Int32, generation: Int) { lock.withLock { (fd, generation) } }
 
     /// Connects if not connected. Returns true when a link exists afterwards.
     func ensure() -> Bool {
@@ -24,14 +27,15 @@ final class CompanionLink: @unchecked Sendable {
         defer { lock.unlock() }
         if fd >= 0 { return true }
         fd = UnixSocket.connect(path: socketPath)
+        if fd >= 0 { generation += 1 }
         return fd >= 0
     }
 
-    /// Closes the link if `stale` is still the one in use (another thread may already have replaced it).
-    func drop(_ stale: Int32) {
+    /// Closes the link if connection `stale` is still the one in use (another thread may already have replaced it).
+    func drop(_ stale: Int) {
         lock.lock()
         defer { lock.unlock() }
-        guard fd == stale, fd >= 0 else { return }
+        guard generation == stale, fd >= 0 else { return }
         close(fd)
         fd = -1
     }
@@ -53,12 +57,12 @@ func toBrowser(raw data: Data) {
 
 /// Tells the extension the link state, once per change.
 func announce(_ status: String) {
-    let changed = statusLock.withLock { () -> Bool in
-        if lastStatus == status { return false }
+    // Sent under the same lock that records it, so two threads can never deliver their statuses in the other order.
+    statusLock.withLock {
+        if lastStatus == status { return }
         lastStatus = status
-        return true
+        toBrowser(.bridgeStatus(companion: status))
     }
-    if changed { toBrowser(.bridgeStatus(companion: status)) }
 }
 
 // Mac app -> browser.
@@ -70,7 +74,7 @@ Thread.detachNewThread {
             continue
         }
         announce("connected")
-        let fd = link.current
+        let (fd, connection) = link.current
         reading: while true {
             switch FrameIO.read(fd) {
             case .frame(let data):
@@ -86,7 +90,7 @@ Thread.detachNewThread {
                 break reading
             }
         }
-        link.drop(fd)
+        link.drop(connection)
         announce("absent")
         Thread.sleep(forTimeInterval: 1)
     }
@@ -101,9 +105,9 @@ while true {
         toBrowser(.error(id: "", code: .frameTooLarge, message: "A frame of \(bytes) bytes is over the limit. Large messages travel in chunks."))
     case .frame(let data):
         guard link.ensure() else { announce("absent"); continue }
-        let fd = link.current
+        let (fd, connection) = link.current
         if !FrameIO.write(fd, data) {
-            link.drop(fd)
+            link.drop(connection)
             announce("absent")
         }
     }

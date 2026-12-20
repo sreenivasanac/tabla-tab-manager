@@ -254,6 +254,40 @@ private func move(_ n: Int) -> JSONValue { ["op": "move_tabs", "tabIds": .array(
         #expect(await rig.ai.asked == before)
     }
 
+    /// CodeRabbit review: the undo carried the revision read after the browser described it. A change
+    /// arriving in between made the undo (and its approval) valid for a library nobody had described.
+    @Test func anUndoIsBoundToTheRevisionHeldBeforeItWasDescribed() async throws {
+        let (rig, peer) = try await connected()
+        defer { peer.close(); rig.cleanUp() }
+        // While the browser is describing the undo, an edit arrives from it and moves the revision.
+        let edit = try JSON.value(from: JSON.encode(try SyncItem(store: .tabs, fields: Synthetic.tab("T9", space: "S1", title: "Opened meanwhile", n: 500).objectValue!)))
+        for what: JSONValue in [["label": "Renamed", "tabs": 1, "destructive": false], ["label": "Moved 6 tabs", "tabs": 6, "destructive": false]] {
+            let before = try #require(await rig.core.snapshot().profiles.first?.libraryHlc)
+            let moved = Synthetic.hlc(Int.random(in: 600...900_000))
+            peer.autoReplies["mcp.request"] = { payload in
+                if payload["action"] == "describe_undo" {
+                    peer.send(.domain(type: "library.delta", id: "edit-\(moved)", payload: ["items": [edit], "libraryHlc": .string(moved)]))
+                    Thread.sleep(forTimeInterval: 0.2)
+                    return .domain(type: "mcp.response", id: "", payload: ["ok": true, "data": what])
+                }
+                return .domain(type: "mcp.response", id: "", payload: ["ok": true, "data": ["batchId": "batch-undo"]])
+            }
+            let result = await rig.core.callTool("tabla_undo_batch", arguments: ["batchId": "batch-apply"])
+            #expect(await rig.core.snapshot().profiles.first?.libraryHlc == moved)
+            _ = peer.next(where: isMcpRequest) // describe_undo
+            if let proposalId = result["proposalId"]?.stringValue {
+                // Needs approval: the proposal is for the revision that was described, so it is already stale.
+                #expect(await rig.core.awaitingProposals().first { $0.id == proposalId }?.expectedLibraryHlc == before)
+                await rig.core.resolveProposal(proposalId, .approve)
+                #expect(await rig.core.callTool("tabla_undo_batch", arguments: ["proposalId": .string(proposalId)])["status"] == "stale_hlc")
+            } else {
+                // Small enough to run at once: it goes to the browser with the earlier revision, which the browser refuses.
+                guard case .domain(_, _, let sent) = try #require(peer.next(where: isMcpRequest)) else { return }
+                #expect(sent["expectedLibraryHlc"] == .string(before))
+            }
+        }
+    }
+
     @Test func undoThemeAndBadInputAreHandled() async throws {
         let (rig, peer) = try await connected()
         defer { peer.close(); rig.cleanUp() }

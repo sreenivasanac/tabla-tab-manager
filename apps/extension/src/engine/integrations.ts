@@ -50,6 +50,8 @@ export class Integrations {
   private resyncTimer: unknown;
   /** Snapshots being built or sent right now (deltas wait for them). */
   private snapshotting = 0;
+  /** A delta was not taken and no whole-library send has made up for it yet: the Mac app's copy is behind. */
+  private behind = false;
   private statusAt = 0;
   /** Reorganize previews open in Tabla pages: background classification waits while any is. */
   private previewsOpen = 0;
@@ -140,6 +142,7 @@ export class Integrations {
       const reply = await this.bridge.request('library.syncSnapshot', { libraryHlc, backup });
       const chunked = this.bridge.lastChunked?.type === 'library.syncSnapshot' ? this.bridge.lastChunked : undefined;
       this.lastSnapshot = { sent: chunked?.sha256 ?? reply.sha256, acknowledged: reply.sha256, bytes: chunked?.bytes ?? 0 };
+      this.behind = false;
     } finally {
       this.snapshotting -= 1;
       this.scheduleFlush();
@@ -179,6 +182,7 @@ export class Integrations {
       if (!(err instanceof BridgeError)) this.e.p.log('library delta failed', err);
       // Not taken. If the link dropped, the next connection sends everything; if it is still up
       // (the Mac app refused or was slow), the whole library is sent again here until one arrives.
+      this.behind = true;
       this.scheduleResync();
       return false;
     }
@@ -545,7 +549,10 @@ export class Integrations {
         // The Mac app backs up its own copy of the library: that copy must hold the latest edits first.
         if (this.outboxTimer) { this.e.p.clock.clearTimeout(this.outboxTimer); this.outboxTimer = undefined; }
         await this.snapshots;
-        if (!(await this.flushOutbox())) throw new RpcError('UNAVAILABLE', 'The Mac app has not received your latest changes yet. Try again in a moment.');
+        let current = await this.flushOutbox();
+        // An earlier delta the Mac app did not take is made up for by a whole-library send, tried here and now.
+        if (current && this.behind) current = await this.sendSnapshot().then(() => true, () => false);
+        if (!current) throw new RpcError('UNAVAILABLE', 'The Mac app has not received your latest changes yet. Try again in a moment.');
         const written = await this.run(() => this.bridge.request('backup.write', {}));
         await this.run(() => this.refreshStatus());
         return written;

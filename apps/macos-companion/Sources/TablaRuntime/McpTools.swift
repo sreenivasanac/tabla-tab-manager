@@ -140,15 +140,17 @@ extension CompanionCore {
             // An answer that cannot be read is treated as the kind that needs approval.
             let tabs = what["tabs"]?.intValue
             let destructive = what["destructive"]?.boolValue ?? true
-            // The revision the description was given for: the library as it is now, after the browser answered.
-            let request: JSONValue = ["action": "undo", "batchId": .string(batchId), "expectedLibraryHlc": .string(profiles[deviceId]?.library.libraryHlc ?? library.libraryHlc)]
+            // The revision held before the description was asked for. If the library moved while the
+            // browser was answering, the description may be of either state: the undo, and any approval
+            // of it, is then refused as stale and asked for again, rather than run on a guess.
+            let request: JSONValue = ["action": "undo", "batchId": .string(batchId), "expectedLibraryHlc": .string(library.libraryHlc)]
             guard tabs.map({ $0 > Tabla.mcpConfirmThresholdTabs }) ?? true || destructive else {
                 var out = try await forward(request, deviceId: deviceId)
                 out["status"] = "undone"
                 return out
             }
             let label = what["label"]?.stringValue ?? "a change"
-            return propose(tool: tool, deviceId: deviceId, diff: ["undo": .string(batchId)], summary: ["Undo “\(label)” (\(tabs.map { "\($0) tab\($0 == 1 ? "" : "s")" } ?? "tabs not counted")\(destructive ? ", removes or archives something" : ""))"], request: request)
+            return propose(tool: tool, deviceId: deviceId, diff: ["undo": .string(batchId)], expectedLibraryHlc: library.libraryHlc, summary: ["Undo “\(label)” (\(tabs.map { "\($0) tab\($0 == 1 ? "" : "s")" } ?? "tabs not counted")\(destructive ? ", removes or archives something" : ""))"], request: request)
 
         case "tabla_get_theme":
             try requireConnected(deviceId)
@@ -194,10 +196,10 @@ extension CompanionCore {
     }
 
     /// Records a proposal, shows it in the Mac app, and answers at once: the caller comes back with the id.
-    private func propose(tool: String, deviceId: String, diff: JSONValue, summary: [String], request: JSONValue) -> [String: JSONValue] {
+    private func propose(tool: String, deviceId: String, diff: JSONValue, expectedLibraryHlc: String? = nil, summary: [String], request: JSONValue) -> [String: JSONValue] {
         let library = profiles[deviceId]!.library
         let diffHash = JSON.sha256Hex((try? JSON.canonical(diff)) ?? Data())
-        let proposal = gate.propose(deviceId: deviceId, profileLabel: library.profileLabel, tool: tool, diffHash: diffHash, expectedLibraryHlc: library.libraryHlc, summary: summary, request: request, now: options.now())
+        let proposal = gate.propose(deviceId: deviceId, profileLabel: library.profileLabel, tool: tool, diffHash: diffHash, expectedLibraryHlc: expectedLibraryHlc ?? library.libraryHlc, summary: summary, request: request, now: options.now())
         proposalHandler?(proposal)
         changeHandler?()
         return [

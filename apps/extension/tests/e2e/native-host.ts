@@ -84,7 +84,9 @@ export function useRealCompanion(t: Tabla, bin: string): RealCompanion {
       child = spawn(join(bin, 'TablaCompanion'), ['--serve'], { env, stdio: ['ignore', 'pipe', 'ignore'] });
       await new Promise<void>((resolve, reject) => {
         const timer = setTimeout(() => reject(new Error('TablaCompanion --serve did not start')), 20_000);
-        child!.stdout!.on('data', (d: Buffer) => { if (d.toString().includes('serving')) { clearTimeout(timer); resolve(); } });
+        // The word can arrive split across two chunks: what has been printed so far is kept and searched whole.
+        let printed = '';
+        child!.stdout!.on('data', (d: Buffer) => { printed += d.toString(); if (printed.includes('serving')) { clearTimeout(timer); resolve(); } });
         child!.once('exit', (code) => { clearTimeout(timer); reject(new Error(`TablaCompanion exited with ${code}`)); });
       });
     },

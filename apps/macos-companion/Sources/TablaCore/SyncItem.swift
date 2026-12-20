@@ -28,7 +28,7 @@ public struct SyncItem: Codable, Sendable, Equatable {
         let drop = Set(Tabla.localOnlyFields[store] ?? [])
         var payload = fields.filter { !drop.contains($0.key) && !["id", "hlc", "state"].contains($0.key) }
         if let clocks = payload["fieldHlcs"]?.objectValue { payload["fieldHlcs"] = .object(clocks.filter { !drop.contains($0.key) }) }
-        for key in ["url", "title", "strictUrlKey", "looseUrlKey", "favIconUrl"] {
+        for key in ShareKey.textFields {
             if let text = payload[key]?.stringValue { payload[key] = .string(ShareKey.redact(text)) }
         }
         self.init(entityType: store.syncType, entityId: id, hlc: hlc, state: state, payload: .object(payload))
@@ -46,6 +46,9 @@ public struct SyncItem: Codable, Sendable, Equatable {
 
 /// A Tabla share link carries its decryption key after `#`. Mirrors `redactShareKey` in `url.ts`.
 public enum ShareKey {
+    /// Every field of an entity that holds text a person or a page wrote, where a share link could sit.
+    public static let textFields = ["url", "title", "description", "strictUrlKey", "looseUrlKey", "favIconUrl"]
+
     public static func redact(_ raw: String, hosts: [String] = Tabla.shareLinkHosts) -> String {
         guard raw.contains("#") else { return raw }
         var out = raw

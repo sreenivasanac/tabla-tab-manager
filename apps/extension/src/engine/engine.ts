@@ -713,7 +713,7 @@ export class Engine extends EngineCore {
    * After the library changed under an open Space: close browser tabs whose saved tab is gone or
    * moved away, and open saved tabs that have no browser tab (a few at once; more stay not-loaded).
    */
-  async syncLive(spaceId: string, openAll = false, reconcileContent = false): Promise<void> {
+  async syncLive(spaceId: string, openAll = false, reconcileContent = false, onlyLetGo = false): Promise<void> {
     const windowId = this.windowOfSpace(spaceId);
     const records = await this.lib.tabsOf(spaceId);
     const alive = new Set(records.map((r) => r.id));
@@ -764,6 +764,8 @@ export class Engine extends EngineCore {
         await this.lib.commit(async (w) => { for (const cid of failed) { const rec = await w.get('tabs', ridOf.get(cid)!); if (rec && rec.spaceId === spaceId) { w.patch('tabs', rec, { state: 0 }); b.tabMap[cid] = rec.id; alive.add(rec.id); } } });
         stuck = failed.length;
       }
+      // `onlyLetGo`: the first of two passes over several Spaces (see syncMany). Nothing is opened yet.
+      if (onlyLetGo && !stuck) { await this.persistRuntime(); return; }
       const mapped = new Set(Object.values(b.tabMap));
       const skip = new Set([...b.deferredTabIds, ...(b.heldRemovals ?? [])]);
       const missing = records.filter((r) => !mapped.has(r.id) && !skip.has(r.id));
@@ -776,8 +778,28 @@ export class Engine extends EngineCore {
     if (stuck) { await this.emit(); throw new RpcError('PARTIAL', `${stuck} tab${stuck === 1 ? '' : 's'} could not be closed and ${stuck === 1 ? 'is' : 'are'} still saved. Try again.`); }
   }
 
+  /**
+   * Several Spaces changed in one commit. First every window lets go of the tabs that left it (a
+   * tab moved to another open Space is moved there, live); only then does each open what it still
+   * lacks. In one pass, a window visited early would open a fresh copy of a tab whose live page was
+   * about to be moved in from a window visited later, and the Space would show it twice.
+   */
   private async syncMany(spaceIds: Iterable<string>): Promise<void> {
-    for (const id of new Set(spaceIds)) await this.syncLive(id);
+    const ids = [...new Set(spaceIds)];
+    if (ids.length < 2) { for (const id of ids) await this.syncLive(id); return; }
+    let both = async () => {
+      for (const id of ids) await this.syncLive(id, false, false, true);
+      for (const id of ids) await this.syncLive(id);
+    };
+    // Every window involved stays fenced across both passes: a save between them would find the
+    // tabs still to be opened missing from their window and take them for closed.
+    for (const id of ids) {
+      const windowId = this.windowOfSpace(id);
+      if (windowId === undefined) continue;
+      const inner = both;
+      both = () => this.fenced(windowId, inner);
+    }
+    await both();
   }
 
   /** `origin` is `user` only when a person closed these tabs in Tabla; the shrink guard's own removal is the engine's. */

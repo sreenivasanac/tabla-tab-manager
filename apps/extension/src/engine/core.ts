@@ -1422,8 +1422,16 @@ export class EngineCore {
     const url = this.tabUrl(t);
     if (url === rec.url || isNewTabUrl(url)) return true;
     if (url.length > MAX_URL_LENGTH) return false;
-    await this.lib.commit(async (w) => { const cur = await w.get('tabs', rec.id); if (cur) w.patch('tabs', cur, { url, strictUrlKey: strictUrlKey(url), looseUrlKey: looseUrlKey(url), title: redactShareKey(t.title ?? cur.title).slice(0, 2048) }); });
-    return true;
+    let saved = false;
+    await this.lib.commit(async (w) => {
+      const cur = await w.get('tabs', rec.id);
+      // While this waited for its turn, another device may have set the tab's address (the page is
+      // then let go of) or removed the tab: the page's old address must not be written over that.
+      if (!cur || cur.state !== 0 || cur.url !== rec.url || (e as VaultEntry).detached) return;
+      w.patch('tabs', cur, { url, strictUrlKey: strictUrlKey(url), looseUrlKey: looseUrlKey(url), title: redactShareKey(t.title ?? cur.title).slice(0, 2048) });
+      saved = true;
+    });
+    return saved;
   }
 
   /** The Home Tab guard looks at the live tabs, so it works the same after a worker restart. */

@@ -57,6 +57,8 @@ export class KoshaMirror {
   private draining: Promise<void> | undefined;
   private timer: unknown;
   private seq = 0;
+  /** Counts changes of server or token (see reset). A send begun under an earlier count is abandoned. */
+  private configuration = 0;
   /** The send whose request is out right now. */
   private sending: QueuedSend | undefined;
   /** Spaces whose next successful upsert should be announced (an AI or manual first sync). */
@@ -229,7 +231,9 @@ export class KoshaMirror {
       // The library is the truth: a tab the person brought back (undo) is in its Space again and is left alone.
       const gone: Left[] = [];
       for (const item of due.items) if (!liveIn(await this.lib.get('tabs', item.tabId), due.spaceId)) gone.push(item);
-      if (gone.length && this.automatic() && mirrored(await this.lib.get('spaces', due.spaceId))) this.enqueue('space_archive_items', due.spaceId, { items: gone });
+      // Queued even while automatic syncing is paused: it then waits (see maySend) and goes out when
+      // syncing is switched on again. Dropped here, Kosha would keep a tab the person closed.
+      if (gone.length && this.configured() && mirrored(await this.lib.get('spaces', due.spaceId))) this.enqueue('space_archive_items', due.spaceId, { items: gone });
     }
     let sent = 0;
     while (this.ready()) {
@@ -296,18 +300,23 @@ export class KoshaMirror {
     return checked.success ? checked.data : null;
   }
 
-  private async post(envelope: unknown): Promise<{ status: number } | 'network'> {
+  private async post(envelope: unknown, to = { url: this.host.settings().koshaUrl, token: this.host.token() }): Promise<{ status: number } | 'network'> {
     try {
-      const res = await this.p.fetch(`${this.host.settings().koshaUrl.replace(/\/+$/, '')}/api/captures`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${this.host.token()}` }, body: JSON.stringify(envelope) });
+      const res = await this.p.fetch(`${to.url.replace(/\/+$/, '')}/api/captures`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${to.token}` }, body: JSON.stringify(envelope) });
       return { status: res.status };
     } catch { return 'network'; }
   }
 
   private async send(q: QueuedSend): Promise<'ok' | 'dropped' | 'retry'> {
+    // The server and token this send is for. If they are changed while it is being put together or
+    // is on its way, it was meant for the old server: it is never posted to the new one, and its
+    // answer says nothing about the new one.
+    const [configuration, to] = [this.configuration, { url: this.host.settings().koshaUrl, token: this.host.token() }];
     const envelope = await this.envelope(q);
-    if (!envelope) return 'dropped';
+    if (!envelope || configuration !== this.configuration) return 'dropped';
     const entry = { spaceId: q.spaceId, spaceTitle: envelope.payload.spaceTitle, kind: q.kind, count: envelope.payload.items.length };
-    const res = await this.post(envelope);
+    const res = await this.post(envelope, to);
+    if (configuration !== this.configuration) return 'dropped';
     if (res === 'network') { this.lastState = 'network'; this.lastMessage = 'Could not reach the Kosha server'; this.note({ ...entry, status: 'retry', error: 'Could not reach the Kosha server' }); return 'retry'; }
     if (res.status >= 200 && res.status < 300) {
       this.lastState = 'connected'; this.lastMessage = undefined;
@@ -330,7 +339,10 @@ export class KoshaMirror {
     if (!this.permission) return { state: 'permissionRemoved', message: 'Permission removed' };
     const now = new Date(this.p.clock.now()).toISOString();
     const probe = { source: 'tabla', kind: 'space_upsert', meta: { captured_at: now, client: BRAND.clientId, schema_version: SCHEMA_VERSION }, payload: { spaceId: 'tabla-connection-test', spaceTitle: 'Tabla connection test', spaceColor: 'neutral', spaceKindSource: 'user', items: [] } };
+    const configuration = this.configuration;
     const res = await this.post(probe);
+    // The address or token changed while the test was on its way: this answer is about the old server.
+    if (configuration !== this.configuration) return { state: 'unset' };
     const entry = { spaceId: '', spaceTitle: 'Connection test', kind: 'probe' as const, count: 0 };
     let out: KoshaTestResult;
     if (res === 'network') out = { state: 'network', message: 'Could not reach the Kosha server' };
@@ -353,6 +365,7 @@ export class KoshaMirror {
   /** The address or token changed: what was learned about the old server no longer holds. */
   async reset(): Promise<void> {
     // Whatever was queued was meant for the old server: none of it follows to a new one.
+    this.configuration += 1;
     this.queue = [];
     this.pending = [];
     this.announce.clear();

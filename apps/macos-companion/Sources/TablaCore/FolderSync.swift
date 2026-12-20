@@ -60,6 +60,15 @@ public struct FolderSyncStore: Sendable {
             lines.append(try JSON.encode(Op(deviceId: deviceId, hlc: item.hlc, item: item)))
             lines.append(0x0A)
         }
+        // An earlier append can have stopped part-way through a record (the disk filled up). Starting a
+        // new line first leaves that fragment as a line of its own, which readers skip; joined to it,
+        // the record written now would be skipped with it and never reach the other devices.
+        if let handle = try? FileHandle(forReadingFrom: ownOpsFile) {
+            defer { try? handle.close() }
+            if let size = try? handle.seekToEnd(), size > 0, (try? handle.seek(toOffset: size - 1)) != nil, let last = try? handle.read(upToCount: 1), last != Data([0x0A]) {
+                lines.insert(0x0A, at: 0)
+            }
+        }
         let fd = open(ownOpsFile.path, O_WRONLY | O_APPEND | O_CREAT, 0o644)
         guard fd >= 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
         defer { close(fd) }

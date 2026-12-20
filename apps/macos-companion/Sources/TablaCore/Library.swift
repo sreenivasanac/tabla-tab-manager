@@ -68,7 +68,7 @@ public struct Library: Sendable, Equatable {
                 var out = fields.filter { !drop.contains($0.key) }
                 if let clocks = out["fieldHlcs"]?.objectValue { out["fieldHlcs"] = .object(clocks.filter { !drop.contains($0.key) }) }
                 // A share link's key is cut here as well, whatever the record held: a backup file never carries one.
-                for key in ["url", "title", "strictUrlKey", "looseUrlKey", "favIconUrl"] {
+                for key in ShareKey.textFields {
                     if let text = out[key]?.stringValue { out[key] = .string(ShareKey.redact(text)) }
                 }
                 return .object(out)

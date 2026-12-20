@@ -545,6 +545,8 @@ public actor CompanionCore {
             bytes += size
         }
         for batch in batches where !batch.isEmpty {
+            // The folder may have been changed or turned off while the last batch was being answered: nothing more of the old one is sent.
+            guard config.folderSync[deviceId] == setting else { return }
             guard await deliverRemote(batch, to: deviceId) else { return } // offsets stay: the rest is read again on the next pass
         }
         // While the browser was answering, the person may have picked another folder or turned sync
