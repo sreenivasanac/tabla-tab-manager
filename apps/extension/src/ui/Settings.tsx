@@ -199,23 +199,29 @@ function Backups() {
 /**
  * A numeric setting. While focused it keeps what the user types (an update from another window
  * never replaces it); otherwise it shows the stored value. On blur the text is clamped to
- * [min, max], shown as saved, and committed if it differs.
+ * [min, max], shown as saved, and committed if it differs. Until the stored value catches up
+ * (or the save fails) the committed value is shown, so refocusing never picks up the old one.
  */
-function NumberSetting({ label, value, min, max, onCommit }: { label: string; value: number; min: number; max: number; onCommit: (v: number) => void }) {
+function NumberSetting({ label, value, min, max, onCommit }: { label: string; value: number; min: number; max: number; onCommit: (v: number) => Promise<unknown> }) {
   const [draft, setDraft] = useState<string | null>(null);
+  const [pending, setPending] = useState<number | null>(null);
+  useEffect(() => { setPending(null); }, [value]);
+  const shown = pending ?? value;
   return (
     <div className="inp" style={{ width: 90 }}>
       <input
         type="number" aria-label={label} min={min} max={max}
-        value={draft ?? String(value)}
-        onFocus={() => setDraft(String(value))}
+        value={draft ?? String(shown)}
+        onFocus={() => setDraft(String(shown))}
         onChange={(e) => setDraft(e.target.value)}
         onBlur={() => {
           const raw = (draft ?? '').trim();
           const n = raw === '' ? NaN : Number(raw);
-          const v = Math.min(max, Math.max(min, Math.round(Number.isFinite(n) ? n : value)));
+          const v = Math.min(max, Math.max(min, Math.round(Number.isFinite(n) ? n : shown)));
           setDraft(null);
-          if (v !== value) onCommit(v);
+          if (v === shown) return;
+          setPending(v);
+          onCommit(v).catch(() => setPending(null));
         }}
       />
     </div>
@@ -231,7 +237,7 @@ export function Settings({ initialTab }: { initialTab?: string }) {
   const vaultSpaces = Object.keys(rt.vault.spaces).length;
   const vaultTabs = Object.values(rt.vault.spaces).reduce((n, v) => n + v.tabCount, 0);
   const num = (key: 'vaultMaxLiveSpaces' | 'vaultMaxLiveTabs' | 'lazyThreshold', min: number, max: number) => (
-    <NumberSetting label={key} value={st[key]} min={min} max={max} onCommit={(v) => act.settings({ [key]: v })} />
+    <NumberSetting label={key} value={st[key]} min={min} max={max} onCommit={(v) => rpc({ type: 'UPDATE_SETTINGS', patch: { [key]: v } } as never)} />
   );
   return (
     <Modal label="Settings" onClose={() => ui.open(null)}>
