@@ -236,6 +236,46 @@ describe('CodeRabbit review, Phase 3', () => {
     expect(JSON.stringify(await w.engine.lib.getMeta('shares'))).not.toContain('SECRET999');
   });
 
+  it('a lock triggered while Drive awaits metadata creation aborts the content upload', async () => {
+    const drive = new FakeDrive();
+    const w = await device(new FakeSyncServer(), { connect: false });
+    await createSpace(w, 'Must stay private');
+    drive.attach(w);
+    const realHandle = drive.handle.bind(drive);
+    let lockedDuringPost = false;
+    drive.handle = (url, init) => {
+      const res = realHandle(url, init);
+      if ((init?.method ?? 'GET') === 'POST' && new URL(url).pathname === '/drive/v3/files' && !lockedDuringPost) {
+        lockedDuringPost = true;
+        // Another backend locks sync before Drive performs the PATCH content upload.
+        (w.engine.sync as any).e2e.locked = true;
+        w.engine.sync.sessionEpoch += 1;
+      }
+      return res;
+    };
+    await connectDrive(w, drive);
+    expect(lockedDuringPost).toBe(true);
+    expect(drive.calls.filter((c) => c.startsWith('PATCH '))).toEqual([]);
+  });
+
+  it('a stale decryptAll finishing after sessionEpoch changes does not record peer evidence', async () => {
+    const server = new FakeSyncServer();
+    const a = await device(server);
+    await createSpace(a, 'Peer item');
+    await turnOn(a);
+    const encryptedItem = [...server.rows.values()].find((r) => r.item.encrypted)!.item;
+    const b = await device(server);
+    await rpc(b.engine, { type: 'SYNC_UNLOCK_E2E', secret: PASS });
+    await b.fx.settle(); await b.fx.advance(100); await b.fx.settle();
+    await rpc(b.engine, { type: 'SYNC_SET_E2E', enabled: false });
+    await b.fx.advance(100); await b.fx.settle();
+    const epoch = b.engine.sync.sessionEpoch;
+    const pending = (b.engine.sync as any).decryptAll([encryptedItem], 'server', epoch);
+    b.engine.sync.sessionEpoch += 1;
+    await expect(pending).rejects.toThrow();
+    expect((b.engine.sync as any).peerEncrypted.server.size).toBe(0);
+  });
+
   it('a Drive disconnect is not cancelled by an unrelated server change bumping sessionEpoch', async () => {
     const drive = new FakeDrive();
     const w = await device(new FakeSyncServer(), { connect: false });

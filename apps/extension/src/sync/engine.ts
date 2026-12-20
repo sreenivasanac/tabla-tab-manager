@@ -90,6 +90,8 @@ export class SyncEngine {
   sessionEpoch = 0;
   /** Bumped only by Drive connect/disconnect requests, so an unrelated server change never cancels a Drive disconnect. */
   private driveConfigEpoch = 0;
+  /** The session epoch of the Drive cycle currently running, so lock/epoch changes block Drive writes mid-flight. */
+  private driveWriteEpoch: number | undefined;
   /** Tests lower this; production derives keys with the full count. */
   pbkdf2Iterations = E2E_PBKDF2_ITERATIONS;
   driveApiBase = GDRIVE_API_BASE;
@@ -165,9 +167,9 @@ export class SyncEngine {
     if (key === 'server') return this.server();
     this.drive ??= new GoogleDriveAppDataAdapter({
       fetch: (u, i) => this.e.p.fetch(u, i), apiBase: this.driveApiBase, token: (renew) => this.driveToken(renew), deviceId: this.e.lib.deviceId, label: () => this.e.profileLabel, now: () => this.e.now(), clientId: this.config.gdriveClientId,
-      // Asked for by a rewrite or a fold of this device's ops. Never answered while sending is paused.
-      snapshotItems: async () => { if (this.pausedByPeer()) throw new StaleSession(); return { items: await this.encodeAll(), libraryHlc: this.e.lib.libraryHlc() }; },
-      beforeWrite: () => { if (this.pausedByPeer()) throw new StaleSession(); },
+      // Asked for by a rewrite or a fold of this device's ops. Never answered while paused, locked, or superseded.
+      snapshotItems: async () => { if (this.driveWriteBlocked()) throw new StaleSession(); return { items: await this.encodeAll(), libraryHlc: this.e.lib.libraryHlc() }; },
+      beforeWrite: () => { if (this.driveWriteBlocked()) throw new StaleSession(); },
     });
     return this.drive;
   }
@@ -287,6 +289,7 @@ export class SyncEngine {
     // Locked: encrypted data this device cannot read is waiting. Nothing is pulled, pushed or advanced.
     if (this.isLocked()) { rt.testing = false; this.e.scheduleEmit(); return; }
     const epoch = this.sessionEpoch;
+    if (key === 'gdrive') this.driveWriteEpoch = epoch;
     rt.running = true;
     this.e.scheduleEmit();
     try {
@@ -308,6 +311,7 @@ export class SyncEngine {
       // locked) says nothing about the destination that is configured now.
       if (!(err instanceof StaleSession) && epoch === this.sessionEpoch) this.failed(key, err);
     } finally {
+      if (key === 'gdrive') this.driveWriteEpoch = undefined;
       rt.running = false;
       rt.testing = false;
       this.e.scheduleEmit();
@@ -373,15 +377,13 @@ export class SyncEngine {
   private async decryptAll(items: SyncItem[], from: BackendKey, epoch: number): Promise<{ items: SyncItem[]; owedBack: Set<string> } | null> {
     const out: SyncItem[] = [];
     const owedBack = new Set<string>();
-    // Kept per destination: what one destination holds says nothing about another.
-    const peers = this.peerEncrypted[from];
-    let peersChanged = false;
+    // Kept per destination and committed only after the epoch check passes, so a stale pull never dirties a new destination.
+    const peerUpdates: Array<[string, boolean]> = [];
     for (const item of items) {
       // Noted only for an item this device can read: one it cannot read locks sync instead (below).
       const note = () => {
         if (this.e2e.enabled || this.migration) return;
-        const k = `${item.entityType}/${item.entityId}`;
-        if (item.encrypted ? !peers.has(k) && !!peers.add(k) : peers.delete(k)) peersChanged = true;
+        peerUpdates.push([`${item.entityType}/${item.entityId}`, item.encrypted]);
       };
       if (item.encrypted !== this.e2e.enabled && (this.e2e.enabled || this.migration)) owedBack.add(`${item.entityType}/${item.entityId}`);
       if (!item.encrypted) { note(); out.push(item); continue; }
@@ -396,12 +398,21 @@ export class SyncEngine {
         return null;
       }
     }
-    if (peersChanged) { this.check(epoch); await this.savePeers(); }
+    if (peerUpdates.length) {
+      this.check(epoch);
+      const peers = this.peerEncrypted[from];
+      let peersChanged = false;
+      for (const [k, encrypted] of peerUpdates) {
+        if (encrypted ? !peers.has(k) && !!peers.add(k) : peers.delete(k)) peersChanged = true;
+      }
+      if (peersChanged) await this.savePeers();
+    }
     return { items: out, owedBack };
   }
 
   /** True while this device, with encryption off, holds back its sends because another device still encrypts. */
   private pausedByPeer(): boolean { return !this.e2e.enabled && !this.migration && BACKEND_KEYS.some((k) => this.enabled(k) && this.peerEncrypted[k].size > 0); }
+  private driveWriteBlocked(): boolean { return this.pausedByPeer() || this.isLocked() || (this.driveWriteEpoch !== undefined && this.driveWriteEpoch !== this.sessionEpoch); }
   private peersAsStored(): Record<BackendKey, string[]> { return { server: [...this.peerEncrypted.server], gdrive: [...this.peerEncrypted.gdrive] }; }
   private savePeers(): Promise<void> { return this.e.lib.setMeta('e2ePeerEncrypted', this.peersAsStored()); }
 
@@ -541,7 +552,7 @@ export class SyncEngine {
     let moved = false;
     for (const batch of batches) {
       this.check(epoch);
-      if (this.pausedByPeer()) return false;
+      if (this.pausedByPeer() || this.isLocked()) return false;
       let res: SyncPushResponse;
       try { res = await backend.push(envelope(batch.items)); } catch (err) {
         if (!(err instanceof SyncHttpError) || err.status !== 413) throw err;

@@ -85,23 +85,27 @@ function ServerBody({ s, savedSeq, now, on }: { s: ServerSyncView; savedSeq?: nu
   const [token, setToken] = useState('');
   const prevSavedSeq = useRef(savedSeq);
   const prevTokenSaved = useRef(s.tokenSaved);
-  const submittedToken = useRef('');
+  const submittedToken = useRef<string | null>(null);
+  const wasTesting = useRef(false);
   // The address shown follows what is saved until the person types a different one; a token draft
   // clears only if it still matches what was submitted (or was saved elsewhere), never on a background sync.
   useEffect(() => { setUrl(s.url); }, [s.url]);
   useEffect(() => {
     const savedHere = savedSeq !== prevSavedSeq.current;
-    const savedElsewhere = !prevTokenSaved.current && s.tokenSaved;
+    const savedElsewhere = !prevTokenSaved.current && s.tokenSaved && s.state !== 'testing' && submittedToken.current === null;
     prevSavedSeq.current = savedSeq;
     prevTokenSaved.current = s.tokenSaved;
     if (savedHere) {
       const submitted = submittedToken.current;
-      submittedToken.current = '';
+      submittedToken.current = null;
       setToken((cur) => (cur === submitted ? '' : cur));
     } else if (savedElsewhere) {
       setToken('');
+    } else if (wasTesting.current && s.state !== 'testing') {
+      submittedToken.current = null;
     }
-  }, [savedSeq, s.tokenSaved]);
+    wasTesting.current = s.state === 'testing';
+  }, [savedSeq, s.tokenSaved, s.state]);
   const notes: Partial<Record<ServerState, ReactNode>> = {
     offline: <>Could not reach {host(s.url)}. Changes stay on this device and sync when it is back.</>,
     unauthorized: <>{host(s.url)} rejected the token. Paste a new token and save again. Nothing on this device was changed.</>,
