@@ -276,7 +276,10 @@ public actor CompanionCore {
         case "library.delta":
             let items = try (payload["items"]?.arrayValue ?? []).map { try JSON.decode(SyncItem.self, from: JSON.encode($0)) }
             let changed = profiles[deviceId]!.library.apply(items)
-            if let hlc = payload["libraryHlc"]?.stringValue, !hlc.isEmpty { profiles[deviceId]!.library.libraryHlc = hlc }
+            if let hlc = payload["libraryHlc"]?.stringValue, !hlc.isEmpty,
+               HLC.compare(hlc, profiles[deviceId]!.library.libraryHlc.isEmpty ? nil : profiles[deviceId]!.library.libraryHlc) > 0 {
+                profiles[deviceId]!.library.libraryHlc = hlc
+            }
             publishToFolder(deviceId, changed: changed, snapshot: false)
             libraryChanged(deviceId)
             backupIfDue(deviceId)

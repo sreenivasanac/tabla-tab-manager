@@ -129,7 +129,7 @@ export class BridgeClient {
     try { this.port.postMessage(message); return true; } catch { return false; }
   }
 
-  /** Sends one message, in chunks when its JSON is large. Deltas stay in order across async chunk prep. */
+  /** Sends one message, in chunks when its JSON is large. Deltas and snapshots stay in order across async chunk prep. */
   private send(message: NativeBridgeMessage): Promise<boolean> {
     const gen = this.generation;
     const run = async (): Promise<boolean> => {
@@ -146,7 +146,7 @@ export class BridgeClient {
       this.lastChunked = { type: message.type, bytes: bytes.length, sha256: (frames[0] as { sha256: string }).sha256 };
       return frames.every((f) => this.post(f));
     };
-    if (message.type !== 'library.delta') return run();
+    if (message.type !== 'library.delta' && message.type !== 'library.syncSnapshot') return run();
     const next = this.deltaChain.then(run, run);
     this.deltaChain = next.catch(() => undefined);
     return next;

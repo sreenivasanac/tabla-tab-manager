@@ -296,6 +296,30 @@ describe('BridgeClient', () => {
     r.client.stop();
   });
 
+  it('orders library.syncSnapshot after a queued chunked library.delta', async () => {
+    const r = rig();
+    r.client.start();
+    const port = r.ports[0]!;
+    port.deliver(r.companionHello);
+    await r.client.idle();
+    const delta = r.client.request('library.delta', { libraryHlc: 'd1', items: [{ pad: 'z'.repeat(300_000) }] }).catch(() => undefined);
+    const snap = r.client.request('library.syncSnapshot', {
+      libraryHlc: 's2',
+      backup: { schemaVersion: 1, app: 'tabla', exportedAt: 1, deviceId8: 'dev00001', profileLabel: 'Default', spaceGroups: [], spaces: [], tabGroups: [], tabs: [] },
+    }).catch(() => undefined);
+    for (let i = 0; i < 100 && !port.sent.some((m) => (m as { type: string; payload?: { libraryHlc?: string } }).type === 'library.syncSnapshot' && (m as { payload?: { libraryHlc?: string } }).payload?.libraryHlc === 's2'); i++) {
+      await new Promise((res) => setTimeout(res, 5));
+    }
+    const firstBegin = port.sent.findIndex((m) => (m as { type: string }).type === 'chunk.begin');
+    const commitIdx = port.sent.findIndex((m) => (m as { type: string }).type === 'chunk.commit');
+    const snapIdx = port.sent.findIndex((m) => (m as { type: string; payload?: { libraryHlc?: string } }).type === 'library.syncSnapshot' && (m as { payload?: { libraryHlc?: string } }).payload?.libraryHlc === 's2');
+    expect(firstBegin).toBeGreaterThanOrEqual(0);
+    expect(commitIdx).toBeGreaterThan(firstBegin);
+    expect(snapIdx).toBeGreaterThan(commitIdx);
+    r.client.stop();
+    await Promise.all([delta, snap]);
+  });
+
   it('ignores frames that do not match the schema instead of acting on them', async () => {
     const r = rig();
     r.client.start();

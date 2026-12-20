@@ -86,8 +86,37 @@ import Testing
         Thread.detachNewThread { a.readLoop { msg, _ in if case .domain("status.get", "fromB", _) = msg { gotA.signal() } } }
         Thread.detachNewThread { b.readLoop { msg, _ in if case .domain("status.get", "fromA", _) = msg { gotB.signal() } } }
         let big = String(repeating: "z", count: 1_400_000)
-        #expect(a.send(.domain(type: "status.get", id: "fromA", payload: ["pad": .string(big)])))
-        #expect(b.send(.domain(type: "status.get", id: "fromB", payload: ["pad": .string(big)])))
+        // Release both sends simultaneously so the test catches serialized or lock-held writers.
+        let ready = DispatchSemaphore(value: 0)
+        let go = DispatchSemaphore(value: 0)
+        let finished = DispatchSemaphore(value: 0)
+        final class SendResults: @unchecked Sendable {
+            private let lock = NSLock()
+            var sentA = false
+            var sentB = false
+            func setA(_ value: Bool) { lock.withLock { sentA = value } }
+            func setB(_ value: Bool) { lock.withLock { sentB = value } }
+        }
+        let results = SendResults()
+        Thread.detachNewThread {
+            ready.signal()
+            go.wait()
+            results.setA(a.send(.domain(type: "status.get", id: "fromA", payload: ["pad": .string(big)])))
+            finished.signal()
+        }
+        Thread.detachNewThread {
+            ready.signal()
+            go.wait()
+            results.setB(b.send(.domain(type: "status.get", id: "fromB", payload: ["pad": .string(big)])))
+            finished.signal()
+        }
+        ready.wait()
+        ready.wait()
+        go.signal()
+        go.signal()
+        #expect(finished.wait(timeout: .now() + 5) == .success)
+        #expect(finished.wait(timeout: .now() + 5) == .success)
+        #expect(results.sentA && results.sentB)
         #expect(gotA.wait(timeout: .now() + 5) == .success)
         #expect(gotB.wait(timeout: .now() + 5) == .success)
     }
