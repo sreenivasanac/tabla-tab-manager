@@ -104,8 +104,28 @@ private func connected(batchBytes: Int? = nil) async throws -> (rig: Rig, peer: 
             try item("DROP2", "Rejected", n: 11),
         ])
         await rig.core.pullFromFolder(deviceA)
-        // Initial T0 + KEEP1 = 2 tabs; DROP2 must not have merged.
-        #expect(await rig.core.snapshot().profiles.first?.tabs == 2)
+        // Initial T0 + KEEP1 must remain; DROP2 must not have merged.
+        let tabIds = Set((await rig.core.libraryBackup(deviceA)?["tabs"]?.arrayValue ?? []).compactMap { $0["id"]?.stringValue })
+        #expect(tabIds == ["T0", "KEEP1"])
+    }
+
+    /// A reply omitting `acceptedKeys` must not acknowledge delivery or advance folder offsets.
+    @Test func missingAcceptedKeysDoesNotAcknowledgeOrAdvanceOffsets() async throws {
+        let (rig, peer) = try await connected()
+        defer { peer.close(); rig.cleanUp() }
+        let folder = rig.home.appendingPathComponent("sync")
+        try await rig.core.configureFolderSync(deviceA, mode: "path", path: folder.path)
+        try await Task.sleep(for: .milliseconds(200))
+        peer.autoReplies["library.remoteDelta"] = { _ in .reply(id: "", ["applied": 1]) }
+        try FolderSyncStore(root: folder, deviceId: deviceB).append([try item("M1", "Wait for retry", n: 10)])
+        await rig.core.pullFromFolder(deviceA)
+        let afterMissing = Set((await rig.core.libraryBackup(deviceA)?["tabs"]?.arrayValue ?? []).compactMap { $0["id"]?.stringValue })
+        #expect(afterMissing == ["T0"])
+        // Once the browser replies with acceptedKeys, the unacknowledged item is delivered on retry.
+        peer.autoReplies["library.remoteDelta"] = { _ in .reply(id: "", ["applied": 1, "acceptedKeys": .array([.string("tab/M1")])]) }
+        await rig.core.pullFromFolder(deviceA)
+        let afterRetry = Set((await rig.core.libraryBackup(deviceA)?["tabs"]?.arrayValue ?? []).compactMap { $0["id"]?.stringValue })
+        #expect(afterRetry == ["T0", "M1"])
     }
 
     /// If persisting config fails, the change must throw and leave the previous setting active.

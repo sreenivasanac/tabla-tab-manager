@@ -509,7 +509,12 @@ public actor CompanionCore {
     /// Sends one batch of another device's changes to the browser and merges only the items the browser accepted.
     private func deliverRemote(_ items: [SyncItem], to deviceId: String) async -> Bool {
         guard let payload = try? JSON.value(from: JSON.encode(items)), let reply = try? await request(deviceId, type: "library.remoteDelta", payload: ["items": payload]) else { return false }
-        let acceptedKeys = Set(reply["acceptedKeys"]?.arrayValue?.compactMap(\.stringValue) ?? [])
+        guard let acceptedArray = reply["acceptedKeys"]?.arrayValue else { return false }
+        var acceptedKeys = Set<String>()
+        for value in acceptedArray {
+            guard let key = value.stringValue else { return false }
+            acceptedKeys.insert(key)
+        }
         let accepted = items.filter { acceptedKeys.contains("\($0.entityType)/\($0.entityId)") }
         // The library may have moved while the extension answered: merge into what it is now.
         if !accepted.isEmpty { profiles[deviceId]?.library.apply(accepted) }
@@ -569,23 +574,26 @@ public actor CompanionCore {
 
     /// Turns folder sync on (a chosen folder, or iCloud Drive) or off for one browser profile.
     public func configureFolderSync(_ deviceId: String, mode: String, path: String?) async throws {
-        var next = config
+        let setting: FolderSyncSetting?
         switch mode {
         case "off":
-            next.folderSync[deviceId] = nil
+            setting = nil
         case "icloud":
             guard let drive = options.icloudDrive else { throw BridgeFailure(code: .unavailable, message: "iCloud Drive is not set up on this Mac") }
-            next.folderSync[deviceId] = FolderSyncSetting(mode: "icloud", path: drive.appendingPathComponent("Tabla", isDirectory: true).path)
+            setting = FolderSyncSetting(mode: "icloud", path: drive.appendingPathComponent("Tabla", isDirectory: true).path)
         case "choose":
             guard let folderPicker else { throw BridgeFailure(code: .unavailable, message: "Open the Tabla Mac app to choose a folder") }
             guard let url = await folderPicker() else { return } // the person cancelled: nothing changes
-            next.folderSync[deviceId] = FolderSyncSetting(mode: "folder", path: url.path)
+            setting = FolderSyncSetting(mode: "folder", path: url.path)
         case "path":
             guard let path, path.hasPrefix("/") else { throw BridgeFailure(code: .badRequest, message: "A folder path must be absolute") }
-            next.folderSync[deviceId] = FolderSyncSetting(mode: "folder", path: path)
+            setting = FolderSyncSetting(mode: "folder", path: path)
         default:
             throw BridgeFailure(code: .badRequest, message: "Folder sync mode is off, icloud, choose or path")
         }
+        // Rebuild from the latest config after any picker await so other profiles' changes survive.
+        var next = config
+        next.folderSync[deviceId] = setting
         // Persist before mutating in-memory config so a failed write never acknowledges an unsaved setting (e.g. "off").
         try store.saveConfig(next)
         config = next

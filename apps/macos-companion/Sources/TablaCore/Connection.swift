@@ -18,12 +18,17 @@ public final class Connection: @unchecked Sendable, Hashable {
     /// The descriptor has been closed: its number may already be another socket's.
     private var released = false
     private var outbox: [Data] = []
+    private var outboxBytes = 0
+    private let maxOutboxBytes: Int
     private var writerStarted = false
     private var writerDone = false
     /// Chunked transfers the peer has not acknowledged yet, kept so a rejected one can be sent again.
     private var unacked: [String: (frames: [BridgeMessage], attempts: Int)] = [:]
 
-    public init(fd: Int32) { self.fd = fd }
+    public init(fd: Int32, maxOutboxBytes: Int = Tabla.bridgeMaxTransferBytes * 2) {
+        self.fd = fd
+        self.maxOutboxBytes = maxOutboxBytes
+    }
 
     public static func == (a: Connection, b: Connection) -> Bool { a.id == b.id }
     public func hash(into hasher: inout Hasher) { hasher.combine(id) }
@@ -32,15 +37,30 @@ public final class Connection: @unchecked Sendable, Hashable {
 
     private func enqueue(_ payloads: [Data]) -> Bool {
         guard !payloads.isEmpty else { return true }
+        let addedBytes = payloads.reduce(0) { $0 + $1.count }
+        var overflowed = false
         writeCond.lock()
-        defer { writeCond.unlock() }
-        guard !isClosed else { return false }
-        outbox.append(contentsOf: payloads)
-        if !writerStarted {
-            writerStarted = true
-            Thread.detachNewThread { [self] in self.writerLoop() }
+        if isClosed {
+            writeCond.unlock()
+            return false
         }
-        writeCond.signal()
+        if addedBytes > maxOutboxBytes || outboxBytes > maxOutboxBytes - addedBytes {
+            overflowed = true
+        } else {
+            outbox.append(contentsOf: payloads)
+            outboxBytes += addedBytes
+            if !writerStarted {
+                writerStarted = true
+                Thread.detachNewThread { [self] in self.writerLoop() }
+            }
+            writeCond.signal()
+        }
+        writeCond.unlock()
+        // Close outside writeCond so lock ordering stays state -> release -> writeCond.
+        if overflowed {
+            close()
+            return false
+        }
         return true
     }
 
@@ -55,12 +75,14 @@ public final class Connection: @unchecked Sendable, Hashable {
                 return
             }
             let payload = outbox.removeFirst()
+            outboxBytes = max(0, outboxBytes - payload.count)
             let shuttingDown = isClosed
             writeCond.unlock()
             if shuttingDown || !FrameIO.write(fd, payload) {
                 close()
                 writeCond.lock()
                 outbox.removeAll()
+                outboxBytes = 0
                 writerDone = true
                 writeCond.broadcast()
                 writeCond.unlock()
@@ -117,11 +139,13 @@ public final class Connection: @unchecked Sendable, Hashable {
     public func close() {
         state.lock()
         let shouldShutdown = !closed && !released
-        if shouldShutdown { closed = true }
+        if shouldShutdown {
+            closed = true
+            // Keep state locked through shutdown() so readLoop cannot release/reuse fd before it finishes.
+            shutdown(fd, SHUT_RDWR)
+        }
         state.unlock()
         if shouldShutdown {
-            // shutdown() wakes the reader thread out of read(), and the writer out of a blocked write.
-            shutdown(fd, SHUT_RDWR)
             writeCond.lock()
             writeCond.broadcast()
             writeCond.unlock()
@@ -173,6 +197,7 @@ public final class Connection: @unchecked Sendable, Hashable {
         close()
         writeCond.lock()
         outbox.removeAll()
+        outboxBytes = 0
         writeCond.broadcast()
         while writerStarted && !writerDone { writeCond.wait() }
         writeCond.unlock()

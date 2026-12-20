@@ -58,6 +58,7 @@ export class BridgeClient {
   private unacked = new Map<string, { frames: NativeBridgeMessage[]; attempts: number }>();
   private inbound: Promise<void> = Promise.resolve();
   private deltaChain: Promise<unknown> = Promise.resolve();
+  private generation = 0;
   private stopped = false;
 
   constructor(private readonly host: BridgeHost) {}
@@ -114,6 +115,7 @@ export class BridgeClient {
   private down(state: BridgeState): void {
     const was = this.state;
     this.state = state;
+    this.generation += 1;
     this.capabilities = NO_BRIDGE_CAPABILITIES;
     this.assembler.reset();
     this.unacked.clear();
@@ -129,7 +131,9 @@ export class BridgeClient {
 
   /** Sends one message, in chunks when its JSON is large. Deltas stay in order across async chunk prep. */
   private send(message: NativeBridgeMessage): Promise<boolean> {
+    const gen = this.generation;
     const run = async (): Promise<boolean> => {
+      if (gen !== this.generation) return false;
       // The one place a request or an answer becomes bytes. A share link's key is cut from every text
       // in it here, whatever built the message: no key ever crosses to the Mac app.
       const text = JSON.stringify(message, (_key, value: unknown) => (typeof value === 'string' ? redactShareKey(value) : value));
@@ -137,6 +141,7 @@ export class BridgeClient {
       if (!needsChunking(bytes.length)) return this.post(JSON.parse(text) as NativeBridgeMessage);
       const transferId = `x${++this.seq}-${this.host.clock.now()}`;
       const frames = await chunkFrames(bytes, message.type, transferId);
+      if (gen !== this.generation) return false;
       this.unacked.set(transferId, { frames, attempts: 0 });
       this.lastChunked = { type: message.type, bytes: bytes.length, sha256: (frames[0] as { sha256: string }).sha256 };
       return frames.every((f) => this.post(f));

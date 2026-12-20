@@ -91,4 +91,24 @@ import Testing
         #expect(gotA.wait(timeout: .now() + 5) == .success)
         #expect(gotB.wait(timeout: .now() + 5) == .success)
     }
+
+    /// Overflowing the bounded outbound queue closes the connection instead of buffering without limit.
+    @Test func overflowingOutboundQueueClosesConnection() throws {
+        var fds: [Int32] = [0, 0]
+        #expect(socketpair(AF_UNIX, SOCK_STREAM, 0, &fds) == 0)
+        defer { Darwin.close(fds[1]) }
+        var on: Int32 = 1
+        setsockopt(fds[0], SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
+        let connection = Connection(fd: fds[0], maxOutboxBytes: 400_000)
+        let readerDone = DispatchSemaphore(value: 0)
+        Thread.detachNewThread { connection.readLoop { _, _ in }; readerDone.signal() }
+        let msg = BridgeMessage.domain(type: "status.get", id: "x", payload: ["filler": .string(String(repeating: "x", count: 150_000))])
+        var rejected = false
+        for _ in 0..<20 {
+            if !connection.send(msg) { rejected = true; break }
+        }
+        #expect(rejected, "bounded outbound queue must reject and close once limit is exceeded")
+        #expect(connection.isClosed)
+        #expect(readerDone.wait(timeout: .now() + 3) == .success)
+    }
 }

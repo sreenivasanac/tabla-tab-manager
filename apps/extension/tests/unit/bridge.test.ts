@@ -272,9 +272,28 @@ describe('BridgeClient', () => {
     expect(firstBegin).toBeGreaterThanOrEqual(0);
     expect(secondSmall).toBeGreaterThan(firstBegin);
     const commitIdx = port.sent.findIndex((m) => (m as { type: string }).type === 'chunk.commit');
+    expect(commitIdx).toBeGreaterThan(firstBegin);
     expect(secondSmall).toBeGreaterThan(commitIdx);
     r.client.stop();
     await Promise.all([first, second]);
+  });
+
+  it('drops queued deltas from a prior connection after disconnect and reconnect', async () => {
+    const r = rig();
+    r.client.start();
+    const firstPort = r.ports[0]!;
+    firstPort.deliver(r.companionHello);
+    await r.client.idle();
+    const first = r.client.request('library.delta', { libraryHlc: 'old1', items: [{ pad: 'z'.repeat(300_000) }] }).catch(() => undefined);
+    const second = r.client.request('library.delta', { libraryHlc: 'old2', items: [] }).catch(() => undefined);
+    firstPort.drop();
+    await r.tick(1_000);
+    const secondPort = r.ports[1]!;
+    expect(secondPort).toBeDefined();
+    await Promise.all([first, second]);
+    await new Promise((res) => setTimeout(res, 25));
+    expect(secondPort.sent.filter((m) => (m as { type: string }).type === 'library.delta' || (m as { type: string }).type === 'chunk.begin')).toEqual([]);
+    r.client.stop();
   });
 
   it('ignores frames that do not match the schema instead of acting on them', async () => {
