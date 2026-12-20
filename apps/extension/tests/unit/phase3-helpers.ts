@@ -199,4 +199,3 @@ export async function connectDrive(w: World, drive: FakeDrive): Promise<void> {
   await rpc(w.engine, { type: 'SYNC_CONFIGURE_GDRIVE', action: 'connect', clientId: DRIVE_CLIENT });
   await w.fx.settle();
 }
-

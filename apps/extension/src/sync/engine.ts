@@ -162,7 +162,8 @@ export class SyncEngine {
     if (key === 'server') return this.server();
     this.drive ??= new GoogleDriveAppDataAdapter({
       fetch: (u, i) => this.e.p.fetch(u, i), apiBase: this.driveApiBase, token: (renew) => this.driveToken(renew), deviceId: this.e.lib.deviceId, label: () => this.e.profileLabel, now: () => this.e.now(), clientId: this.config.gdriveClientId,
-      snapshotItems: async () => ({ items: await this.encodeAll(), libraryHlc: this.e.lib.libraryHlc() }),
+      // Asked for by a rewrite or a fold of this device's ops. Never answered while sending is paused.
+      snapshotItems: async () => { if (this.pausedByPeer()) throw new StaleSession(); return { items: await this.encodeAll(), libraryHlc: this.e.lib.libraryHlc() }; },
     });
     return this.drive;
   }
@@ -634,7 +635,10 @@ export class SyncEngine {
    * before encryption was switched on would stay there under the encrypted ones.
    */
   private async rewriteDrive(epoch: number): Promise<void> {
-    if (!this.drive) return;
+    // The pause covers every write, this one included: a rewrite is a snapshot of the whole
+    // library in the form this device sends, which while paused is the readable one. It waits
+    // (the form stays "not known") until the pause ends.
+    if (!this.drive || this.pausedByPeer()) return;
     const form = this.e2e.enabled;
     await this.drive.rewriteOwn();
     this.check(epoch);

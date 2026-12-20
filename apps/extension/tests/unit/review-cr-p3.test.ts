@@ -54,6 +54,37 @@ describe('CodeRabbit review, Phase 3', () => {
     expect(server.stored(id)).toBeUndefined();
   });
 
+  it('while sending is paused nothing readable is written to Drive either: not on connect, and not until the pause ends', async () => {
+    const [server, drive] = [new FakeSyncServer(), new FakeDrive()];
+    const a = await device(server);
+    await createSpace(a, 'First');
+    await turnOn(a);
+    const b = await device(server);
+    await rpc(b.engine, { type: 'SYNC_UNLOCK_E2E', secret: PASS });
+    await b.fx.settle(); await b.fx.advance(100); await b.fx.settle();
+    await rpc(a.engine, { type: 'SYNC_SET_E2E', enabled: false });
+    await a.fx.advance(100); await a.fx.settle();
+    await syncNow(a); await syncNow(b); await syncNow(a);
+    await createSpace(b, 'Private title written on B');
+    await syncNow(b); await syncNow(a);
+    expect((await syncView(a)).e2e.error).toMatch(/paused/);
+    // A connects Drive while paused: the rewrite of its Drive files would be a readable snapshot of everything.
+    await connectDrive(a, drive);
+    await rpc(a.engine, { type: 'SYNC_NOW', backend: 'gdrive' });
+    await a.fx.settle();
+    const text = () => [...drive.files.values()].map((f) => f.content).join('\n');
+    expect((await syncView(a)).e2e.error).toMatch(/paused/);
+    expect(text()).not.toContain('Private title written on B');
+    expect(text()).not.toContain('First');
+    // The pause ends by turning encryption back on here: Drive then gets everything, encrypted.
+    await turnOn(a);
+    await rpc(a.engine, { type: 'SYNC_NOW', backend: 'gdrive' });
+    await a.fx.settle();
+    expect(drive.files.size).toBeGreaterThan(0);
+    expect(text()).not.toContain('Private title written on B');
+    expect(text()).toContain('"encrypted":true');
+  });
+
   it('a Drive sign-in that finishes after Drive was disconnected leaves no token behind', async () => {
     const drive = new FakeDrive();
     const w = await device(new FakeSyncServer(), { connect: false });
