@@ -17,9 +17,9 @@ export const DEFAULT_THEME_ID = 'workona-slate';
 
 // Snapshots (`versions` store)
 export const MAX_SNAPSHOTS_PER_SPACE = 500;
-export const MAX_SNAPSHOTS_GLOBAL = 500;
+/** Library-level snapshots (first run, import, restore) hold whole-library payloads, so few are kept. */
+export const MAX_SNAPSHOTS_GLOBAL = 100;
 export const GLOBAL_SNAPSHOT_SPACE_ID = 'global';
-export const SNAPSHOT_CHECKPOINT_INTERVAL = 25;
 export const SNAPSHOT_COALESCE_MIN = 5;
 export const SNAPSHOT_COALESCE_DELTA_TABS = 3;
 export const SEARCH_INDEX_MAX_SNAPSHOTS_PER_SPACE = 20;
@@ -40,6 +40,8 @@ export const SAVE_DEBOUNCE_MS = 1500;
 export const SWITCH_QUEUE_WATCHDOG_MS = 30_000;
 export const SHUTDOWN_FREEZE_MS = 30_000;
 export const SHUTDOWN_EARLY_CHECK_MS = 1500;
+/** A closed window's binding is remembered this long, so a slow quit still re-binds it at the next start. */
+export const SOFT_CLOSE_MS = 60_000;
 export const UI_INTENT_MAX_AGE_MS = 10_000;
 
 export const REBIND_MIN_OVERLAP = 3;
@@ -71,11 +73,26 @@ export const MAX_TITLE_LENGTH = 2048;
 export const SPACE_COLORS = ['red', 'purple', 'orange', 'green', 'magenta', 'teal', 'blue', 'neutral'] as const;
 export type SpaceColor = (typeof SPACE_COLORS)[number];
 
+/**
+ * Fields that describe this browser profile only (what is open, what was active, sync bookkeeping,
+ * AI notes). They carry no field clock, never move an entity's clock, and are left out of sync
+ * items and backup files, so they cause no sync churn and cannot collide after a restore.
+ */
+export const LOCAL_ONLY_FIELDS = {
+  spaceGroups: ['pushedHlcByBackend'],
+  spaces: ['pushedHlcByBackend', 'activeTabId', 'lastOpenedAt', 'spaceKindConfidence', 'spaceKindRationale'],
+  tabs: ['pushedHlcByBackend', 'lastActiveAt'],
+  tabGroups: ['pushedHlcByBackend'],
+} as const;
+/** Every local-only field name; the names are unique across the four entity stores. */
+export const LOCAL_ONLY_FIELD_NAMES: ReadonlySet<string> = new Set(Object.values(LOCAL_ONLY_FIELDS).flat());
+
 export const ALARM = {
   backup: 'tabla:backup',
   startupDeadline: 'tabla:startup-deadline',
   shutdownDeadline: 'tabla:shutdown-deadline',
   parkedGrace: 'tabla:parked-grace',
+  softClose: 'tabla:soft-close',
   prune: 'tabla:prune',
 } as const;
 

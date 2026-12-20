@@ -2,7 +2,7 @@ import { useMemo, useRef, useState } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import type { Space, SpaceGroup, TabRecord } from '@tabla/shared-schema';
 import { BUILT_IN_THEMES, displayTitle } from '@tabla/shared-schema';
-import { act, spaceMenuItems, useUiCtx } from './context';
+import { act, currentTabDrag, spaceMenuItems, useUiCtx } from './context';
 import { Favicon, Icon, InlineEdit, anchorOf, relativeTime, useFloating, plural, type Anchor, type MenuItem } from './kit';
 import { currentSpace, getState, openSpaceIds, rpc, tabsBySpace, useUi, type UiState } from './store';
 import { activeTheme } from './theme';
@@ -43,7 +43,7 @@ function buildRows(s: UiState, open: Set<string>, filter: KindFilter, unsavedOpe
     if (!g.collapsed) for (const space of inGroup) rows.push({ t: 'space', space, open: open.has(space.id) });
   }
   if (rows.length === before) {
-    rows.push({ t: 'empty', text: archive ? 'Nothing is archived.' : filter === 'knowledge' ? "No Knowledge spaces yet. Set a space's type from its header." : filter === 'work' ? "No Work spaces yet. Set a space's type from its header." : 'No spaces yet.' });
+    rows.push({ t: 'empty', text: archive ? 'Nothing is archived.' : filter === 'knowledge' ? "No Knowledge spaces yet. Set a space's type from its header." : filter === 'work' ? 'No Work spaces yet.' : 'No spaces yet.' });
   }
   return rows;
 }
@@ -96,6 +96,15 @@ export function Sidebar({ onNavigate }: { onNavigate: () => void }) {
   const go = (space: Space, e: React.MouseEvent | React.KeyboardEvent) => { setPeek(null); onNavigate(); act.switchTo(space.id, e.metaKey || e.ctrlKey); };
   const rename = (space: Space) => <InlineEdit label={`Name for ${space.title}`} initial={space.isTemporary ? '' : space.title} placeholder="Name this space" onCommit={(title) => { ui.setRenaming(null); act.update(space.id, { title }); }} onCancel={() => ui.setRenaming(null)} />;
   const spaceMenu = (space: Space, el: Element) => ui.menu(anchorOf(el), spaceMenuItems(space, ui, { isCurrent: space.id === current?.id, isOpen: open.has(space.id) }), `Menu for ${space.title}`, { width: 290 });
+  // Tabs dragged from the Tabs card can be dropped on a Space (move them there) or on "+" (a new Space from them).
+  const [dropOn, setDropOn] = useState<string | null>(null);
+  const dropTarget = (key: string, accepts: (fromSpaceId: string) => boolean, onTabs: (tabIds: string[], fromSpaceId: string) => void) => ({
+    onDragOver: (e: React.DragEvent) => { const d = currentTabDrag(e); if (!d || !accepts(d.spaceId)) return; e.preventDefault(); e.dataTransfer.dropEffect = 'move'; if (dropOn !== key) setDropOn(key); },
+    onDragLeave: (e: React.DragEvent) => { if (!(e.currentTarget as Element).contains(e.relatedTarget as Node | null)) setDropOn((cur) => (cur === key ? null : cur)); },
+    onDrop: (e: React.DragEvent) => { const d = currentTabDrag(e); setDropOn(null); if (!d || !accepts(d.spaceId)) return; e.preventDefault(); ui.setSelected(new Set()); onTabs(d.tabIds, d.spaceId); },
+  });
+  const spaceDrop = (space: Space) => dropTarget(space.id, (from) => from !== space.id, (tabIds, from) => act.moveTabs(tabIds, from, space.id));
+  const newSpaceDrop = dropTarget('new', () => true, (tabIds, from) => ui.open({ kind: 'prompt', title: `New space from ${plural(tabIds.length, 'tab')}`, label: 'Space name', confirm: 'Create and move', run: (title) => act.createSpace(title, { fromTabIds: tabIds, fromSpaceId: from }) }));
   const rowKeys = (space: Space) => ({ tabIndex: 0, role: 'button' as const, onKeyDown: (e: React.KeyboardEvent) => { if (e.target === e.currentTarget && e.key === 'Enter' && !e.nativeEvent.isComposing) go(space, e); } });
 
   const renderRow = (row: Row) => {
@@ -108,7 +117,7 @@ export function Sidebar({ onNavigate }: { onNavigate: () => void }) {
               { icon: 'x', label: 'Close all spaces', onSelect: () => void rpc({ type: 'CLOSE_ALL_SPACES', exceptWindowId: s.windowId }).catch(() => undefined) },
               { icon: 'x', label: 'Close all unsaved spaces', onSelect: () => void rpc({ type: 'CLOSE_ALL_UNSAVED_SPACES', exceptWindowId: s.windowId }).catch(() => undefined) },
             ], 'Open spaces')}><Icon name="more" sm /></button>
-            <button className="ib plus" aria-label="New space" title={`New space  ${ui.hint('new-space')}`} onClick={() => ui.open({ kind: 'prompt', title: 'New space', label: 'Space name', placeholder: 'For example: Trip planning', confirm: 'Create and open', run: (title) => act.createSpace(title, { openHere: true }) })}><Icon name="plus" sm /></button>
+            <button className={`ib plus ${dropOn === 'new' ? 'drop' : ''}`} {...newSpaceDrop} aria-label="New space" title={`New space  ${ui.hint('new-space')}`} onClick={() => ui.open({ kind: 'prompt', title: 'New space', label: 'Space name', placeholder: 'For example: Trip planning', confirm: 'Create and open', run: (title) => act.createSpace(title, { openHere: true }) })}><Icon name="plus" sm /></button>
           </div>
         ) : (
           <div className="sec-h">
@@ -123,8 +132,8 @@ export function Sidebar({ onNavigate }: { onNavigate: () => void }) {
           { icon: 'pencil', label: 'Rename section', onSelect: () => ui.open({ kind: 'prompt', title: 'Rename section', label: 'Section name', initial: row.label, confirm: 'Rename', run: (title) => void rpc({ type: 'UPDATE_GROUP', groupId: row.group!.id, patch: { title } }).catch(() => undefined) }) },
           { icon: 'trash', label: 'Delete section', danger: true, onSelect: () => void rpc({ type: 'DELETE_GROUP', groupId: row.group!.id }).catch(() => undefined) },
         ] : [
-          { icon: 'ext', label: 'Reopen all', onSelect: () => { for (const sp of getState().spaces.values()) if (sp.isTemporary && sp.state === 0 && !open.has(sp.id)) act.switchTo(sp.id, true); } },
-          { icon: 'trash', label: 'Clear unsaved', danger: true, onSelect: () => void rpc({ type: 'CLEAR_UNSAVED_CLOSED', expectedLibraryHlc: getState().runtime?.libraryHlc }).catch(() => undefined) },
+          // Exactly the entries listed now, at the library revision they were listed at: one that changes in between is refused, not cleared.
+          { icon: 'trash', label: 'Clear unsaved', danger: true, onSelect: () => { const st = getState(); void rpc({ type: 'CLEAR_UNSAVED_CLOSED', spaceIds: [...st.spaces.values()].filter((sp) => sp.isTemporary && sp.state === 0 && !open.has(sp.id)).map((sp) => sp.id), expectedLibraryHlc: st.runtime?.libraryHlc ?? '' }).catch(() => undefined); } },
         ];
         return (
           <div className="sec-h sub">
@@ -141,7 +150,7 @@ export function Sidebar({ onNavigate }: { onNavigate: () => void }) {
         const bound = Object.values(s.runtime?.bindings ?? {}).some((b) => b.spaceId === space.id);
         const active = space.id === current?.id;
         return (
-          <div className={`row c-${space.isTemporary ? 'neutral' : space.color} ${active ? 'active' : ''} ${space.isTemporary ? 'live' : ''}`} {...rowKeys(space)} aria-current={active ? 'page' : undefined}
+          <div className={`row c-${space.isTemporary ? 'neutral' : space.color} ${active ? 'active' : ''} ${space.isTemporary ? 'live' : ''} ${dropOn === space.id ? 'drop' : ''}`} {...rowKeys(space)} {...(space.isTemporary ? {} : spaceDrop(space))} aria-current={active ? 'page' : undefined}
             onClick={(e) => go(space, e)} onDoubleClick={() => ui.setRenaming(space.id)} onMouseEnter={(e) => hoverIn(space, e.currentTarget)} onMouseLeave={hoverOut}>
             <span className="nm" title={space.isTemporary ? 'Unsaved window. Double-click to name it.' : space.title}>{space.title}</span>
             <span className="cue">
@@ -179,7 +188,7 @@ export function Sidebar({ onNavigate }: { onNavigate: () => void }) {
         const { space } = row;
         if (ui.renaming === space.id && !row.open) return <div className={`row renaming c-${space.color}`}>{rename(space)}</div>;
         return (
-          <div className={`row c-${space.color} ${row.open ? 'dim' : ''}`} {...rowKeys(space)} onClick={(e) => go(space, e)} onDoubleClick={() => ui.setRenaming(space.id)} onMouseEnter={(e) => hoverIn(space, e.currentTarget)} onMouseLeave={hoverOut}>
+          <div className={`row c-${space.color} ${row.open ? 'dim' : ''} ${dropOn === space.id ? 'drop' : ''}`} {...rowKeys(space)} {...spaceDrop(space)} onClick={(e) => go(space, e)} onDoubleClick={() => ui.setRenaming(space.id)} onMouseEnter={(e) => hoverIn(space, e.currentTarget)} onMouseLeave={hoverOut}>
             <span className="nm" title={space.title}>{space.title}</span>
             {space.spaceKind === 'knowledge' ? <span className="cue auto" title="Knowledge space"><Icon name="library" sm /></span> : null}
             {counts && <span className="ct num">{bySpace.get(space.id)?.length ?? 0}</span>}

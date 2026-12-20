@@ -20,45 +20,58 @@ describe('snapshots', () => {
   it('coalesces routine saves to one per 5 minutes unless 3 or more tabs changed or the event is explicit', async () => {
     const snaps = new Snapshots(await openTablaDb(freshDb()));
     let t = 1_766_000_000_000;
-    expect(await snaps.record('s', snapTabs(5), 'autosave', t)).toBeTruthy(); // first is always kept
-    expect(await snaps.record('s', snapTabs(6), 'autosave', (t += MIN))).toBeNull(); // 1 tab, 1 min later
-    expect(await snaps.record('s', snapTabs(7), 'autosave', (t += MIN))).toBeNull(); // 2 tabs changed since the last kept one
-    expect(await snaps.record('s', snapTabs(8), 'autosave', (t += MIN))).toBeTruthy(); // 3 tabs changed
-    expect(await snaps.record('s', snapTabs(9), 'switch', (t += MIN), true)).toBeTruthy(); // explicit
-    expect(await snaps.record('s', snapTabs(9), 'switch', (t += MIN), true)).toBeNull(); // nothing changed
-    expect(await snaps.record('s', snapTabs(10), 'autosave', (t += 6 * MIN))).toBeTruthy(); // 5 minutes passed
+    expect(await snaps.record('s', { tabs: snapTabs(5) }, 'autosave', t)).toBeTruthy(); // first is always kept
+    expect(await snaps.record('s', { tabs: snapTabs(6) }, 'autosave', (t += MIN))).toBeNull(); // 1 tab, 1 min later
+    expect(await snaps.record('s', { tabs: snapTabs(7) }, 'autosave', (t += MIN))).toBeNull(); // 2 tabs changed since the last kept one
+    expect(await snaps.record('s', { tabs: snapTabs(8) }, 'autosave', (t += MIN))).toBeTruthy(); // 3 tabs changed
+    expect(await snaps.record('s', { tabs: snapTabs(9) }, 'switch', (t += MIN), true)).toBeTruthy(); // explicit
+    expect(await snaps.record('s', { tabs: snapTabs(9) }, 'switch', (t += MIN), true)).toBeNull(); // nothing changed
+    expect(await snaps.record('s', { tabs: snapTabs(10) }, 'autosave', (t += 6 * MIN))).toBeTruthy(); // 5 minutes passed
     expect((await snaps.list('s')).map((x) => x.tabs.length)).toEqual([10, 9, 8, 5]);
   });
 
-  it('rebuilds every snapshot exactly from a checkpoint plus deltas, including removals and reorders', async () => {
+  it('every snapshot is a complete record of its own: tabs, tab groups and the active tab, across adds, removals and reorders', async () => {
     const db = await openTablaDb(freshDb());
     const snaps = new Snapshots(db);
     const states: SnapshotTab[][] = [];
     let cur = snapTabs(4);
+    const group = { id: 'G1', title: 'Docs', color: 'blue' as const, collapsed: false };
     for (let i = 0; i < 60; i++) {
       if (i % 3 === 0) cur = [...cur, ...snapTabs(1, 100 + i)];
       else if (i % 3 === 1) cur = cur.slice(1);
       else cur = [...cur].reverse();
       states.push(cur);
-      await snaps.record('s', cur, 'manual', 1_766_000_000_000 + i, true);
+      await snaps.record('s', { tabs: cur, tabGroups: [group], activeTabId: cur[0]!.id }, 'manual', 1_766_000_000_000 + i, true);
     }
     const listed = (await snaps.list('s')).reverse();
     expect(listed.map((x) => x.tabs)).toEqual(states);
+    expect(listed.map((x) => x.activeTabId)).toEqual(states.map((st) => st[0]!.id));
+    // No checkpoints, no deltas: each stored row holds its whole tab list and nothing refers to another row.
     const rows = await db.getAll('versions');
-    expect(rows.filter((r) => r.kind === 'checkpoint')).toHaveLength(3); // every 25th
-    expect(rows.filter((r) => r.kind === 'delta').every((r) => !r.tabs)).toBe(true);
+    expect(rows).toHaveLength(60);
+    for (const [i, r] of rows.sort((x, y) => x.seq - y.seq).entries()) {
+      expect(Object.keys(r).sort()).toEqual(['activeTabId', 'createdAt', 'id', 'reason', 'seq', 'spaceId', 'tabGroups', 'tabs']);
+      expect(r.tabs).toEqual(states[i]);
+      expect(r.tabGroups).toEqual([group]);
+    }
+    // Deleting any other row leaves a snapshot readable as it was.
+    const keep = listed[30]!;
+    for (const r of rows) if (r.id !== keep.id) await db.delete('versions', r.id);
+    expect(await snaps.get('s', keep.id)).toEqual(keep);
   });
 
-  it('keeps 500 per Space and 500 global, independently, and the oldest kept one still rebuilds', async () => {
+  it('keeps 500 per Space and 100 for the library, independently, and the oldest kept one is intact', async () => {
     const snaps = new Snapshots(await openTablaDb(freshDb()));
-    for (let i = 0; i < MAX_SNAPSHOTS_PER_SPACE + 37; i++) await snaps.record('s', snapTabs(3, i), 'manual', 1_766_000_000_000 + i, true);
-    for (let i = 0; i < 5; i++) await snaps.record('other', snapTabs(2, i), 'manual', 1_766_000_000_000 + i, true);
+    for (let i = 0; i < MAX_SNAPSHOTS_PER_SPACE + 37; i++) await snaps.record('s', { tabs: snapTabs(3, i) }, 'manual', 1_766_000_000_000 + i, true);
+    for (let i = 0; i < 5; i++) await snaps.record('other', { tabs: snapTabs(2, i) }, 'manual', 1_766_000_000_000 + i, true);
     for (let i = 0; i < MAX_SNAPSHOTS_GLOBAL + 3; i++) await snaps.recordGlobal('import', { i }, 1_766_000_000_000 + i);
+    expect(MAX_SNAPSHOTS_PER_SPACE).toBe(500);
+    expect(MAX_SNAPSHOTS_GLOBAL).toBe(100);
     expect(await snaps.count('s')).toBe(MAX_SNAPSHOTS_PER_SPACE);
     expect(await snaps.count('other')).toBe(5);
     expect((await snaps.globalRows()).length).toBe(MAX_SNAPSHOTS_GLOBAL);
     const list = await snaps.list('s');
-    expect(list.at(-1)!.tabs).toEqual(snapTabs(3, 37)); // the oldest survivor, rebuilt after its checkpoint was pruned
+    expect(list.at(-1)!.tabs).toEqual(snapTabs(3, 37)); // the oldest survivor needs nothing that was pruned
     expect(list[0]!.tabs).toEqual(snapTabs(3, MAX_SNAPSHOTS_PER_SPACE + 36));
   });
 });
@@ -71,7 +84,7 @@ describe('undo journal', () => {
     await rpc(w.engine, { type: 'CLOSE_TABS', spaceId: a.spaceId, tabIds: [victim.id] });
     await w.fx.settle();
     const [{ batchId }] = await rpc(w.engine, { type: 'LIST_UNDO_JOURNAL' });
-    for (let i = 0; i < 501; i++) await w.engine.snaps.record(a.spaceId, snapTabs(3, i), 'manual', w.fx.clock.t + i, true);
+    for (let i = 0; i < 501; i++) await w.engine.snaps.record(a.spaceId, { tabs: snapTabs(3, i) }, 'manual', w.fx.clock.t + i, true);
     expect(await w.engine.snaps.count(a.spaceId)).toBe(MAX_SNAPSHOTS_PER_SPACE);
     await rpc(w.engine, { type: 'UNDO_BATCH', batchId });
     await w.fx.advance(2000);
@@ -209,7 +222,7 @@ describe('Workona import', () => {
     expect(strict.length).toBeGreaterThan(100);
     const removals = strict.flatMap((g: any) => g.remove);
     const before = (await full.w.engine.lib.all('tabs')).filter((t) => t.state === 0).length;
-    await rpc(full.w.engine, { type: 'APPLY_DUPLICATE_CLEANUP', removals });
+    await rpc(full.w.engine, { type: 'APPLY_DUPLICATE_CLEANUP', removals, expectedLibraryHlc: full.w.engine.lib.libraryHlc() });
     expect((await full.w.engine.lib.all('tabs')).filter((t) => t.state === 0).length).toBe(before - removals.length);
     expect((await rpc(full.w.engine, { type: 'LIST_DUPLICATES' })).filter((g: any) => g.match === 'strict')).toHaveLength(0);
     const journal = await rpc(full.w.engine, { type: 'LIST_UNDO_JOURNAL' });
@@ -247,7 +260,7 @@ describe('external backup', () => {
     expect(uninstallUrl('x'.repeat(2000), '7f3a00aa').length).toBeLessThanOrEqual(1023);
   });
 
-  it('writes prev-good, latest and one dated file, hides the download bubble only while writing, and sets the uninstall URL', async () => {
+  it('writes latest.json and one dated file, never touches the download UI, and sets the uninstall URL', async () => {
     const w = await installed();
     await namedSpace(w, 'A', urls('a', 3));
     const folder = `Tabla/Chromium-${w.engine.lib.deviceId8}`;
@@ -259,42 +272,58 @@ describe('external backup', () => {
     await rpc(w.engine, { type: 'CREATE_SPACE', title: 'Later' });
     await w.fx.advance(60 * 60_000); // the hourly alarm
     const names = w.fx.downloadsLog.map((d) => d.filename.split('/').pop());
-    expect(names).toEqual(['latest.json', expect.stringMatching(/^\d{4}-\d\d-\d\d\.json$/), 'prev-good.json', 'latest.json']);
-    const [latest1, , prevGood, latest2] = w.fx.downloadsLog;
-    expect(prevGood!.body).toBe(latest1!.body); // prev-good is the previous completed payload
-    expect(JSON.parse(latest2!.body!).spaces.map((s: any) => s.title).sort()).toEqual(['A', 'Later']);
-    const ui = w.fx.calls.filter((c) => c.method === 'downloads.setUiOptions').map((c) => (c.args[0] as { enabled: boolean }).enabled);
-    expect(ui).toEqual([false, true, false, true]);
+    expect(names).toEqual(['latest.json', expect.stringMatching(/^\d{4}-\d\d-\d\d\.json$/), 'latest.json']); // no prev-good.json
+    expect(JSON.parse(w.fx.downloadsLog.at(-1)!.body!).spaces.map((s: any) => s.title).sort()).toEqual(['A', 'Later']);
+    // Chrome's download bubble is the browser's own: Tabla never switches it off (it would hide every other download too).
+    expect(w.fx.calls.filter((c) => c.method === 'downloads.setUiOptions')).toEqual([]);
     expect(w.fx.downloadsLog.every((d) => d.filename.startsWith(`${folder}/`))).toBe(true);
+    // No copy of the backup is kept inside the database.
+    expect(await w.engine.lib.getMeta('lastGoodBackupBlob')).toBeUndefined();
   });
 
-  it('an interrupted latest.json leaves prev-good valid, pauses the hourly run, and a manual run resumes it', async () => {
+  it('an interrupted latest.json pauses the hourly run, and a manual run resumes it', async () => {
     const w = await installed();
     await namedSpace(w, 'A', urls('a', 2));
     await rpc(w.engine, { type: 'EXPORT_BACKUP' });
-    const good = await w.engine.lib.getMeta<string>('lastGoodBackupBlob');
+    const lastGood = await w.engine.lib.getMeta<number>('lastExternalBackupAt');
     await rpc(w.engine, { type: 'CREATE_SPACE', title: 'New work' });
     w.fx.interruptDownloads = 'USER_CANCELED';
     await w.fx.advance(60 * 60_000);
     expect(w.engine.backupStatus.state).toBe('interrupted');
-    expect(await w.engine.lib.getMeta('lastGoodBackupBlob')).toBe(good); // not advanced by the failed write
+    expect(await w.engine.lib.getMeta('lastExternalBackupAt')).toBe(lastGood); // a failed write is not counted as a backup
     const count = w.fx.downloadsLog.length;
     await w.fx.advance(3 * 60 * 60_000);
     expect(w.fx.downloadsLog.length).toBe(count); // paused: no dialog spam
     w.fx.interruptDownloads = false;
     expect(await rpc(w.engine, { type: 'EXPORT_BACKUP' })).toMatchObject({ state: 'ok' });
-    expect(w.fx.downloadsLog.at(-2)).toMatchObject({ body: good }); // prev-good.json got the last good payload
-    expect(JSON.parse((await w.engine.lib.getMeta<string>('lastGoodBackupBlob'))!).spaces).toHaveLength(2);
+    expect(JSON.parse(w.fx.downloadsLog.at(-1)!.body!).spaces).toHaveLength(2);
   });
 
-  it('keeps 14 dated files and removes older ones', async () => {
+  it('keeps 14 dated files; an older one is removed from disk first and only then dropped from the download list', async () => {
     const w = await installed();
     await namedSpace(w, 'A', urls('a', 1));
-    for (let day = 0; day < BACKUP_DAILY_RETENTION + 3; day++) { await rpc(w.engine, { type: 'EXPORT_BACKUP' }); w.fx.clock.t += 86_400_000; }
-    const daily = (await w.engine.lib.getMeta<Array<{ date: string }>>('dailyBackups'))!;
-    expect(daily).toHaveLength(BACKUP_DAILY_RETENTION);
-    expect(new Set(daily.map((d) => d.date)).size).toBe(BACKUP_DAILY_RETENTION);
-    expect(w.fx.calls.filter((c) => c.method === 'downloads.removeFile')).toHaveLength(3);
+    const daily = async () => (await w.engine.lib.getMeta<Array<{ date: string; downloadId: number }>>('dailyBackups'))!;
+    for (let day = 0; day < BACKUP_DAILY_RETENTION; day++) { await rpc(w.engine, { type: 'EXPORT_BACKUP' }); w.fx.clock.t += 86_400_000; }
+    expect(await daily()).toHaveLength(BACKUP_DAILY_RETENTION);
+    const erased = () => w.fx.calls.filter((c) => c.method === 'downloads.erase').map((c) => (c.args[0] as { id: number }).id);
+    // While a dated file is kept, its download entry is kept too: removeFile only works through it.
+    for (const d of await daily()) expect(erased()).not.toContain(d.downloadId);
+    const [oldest, second] = await daily();
+    // Day 15: the oldest file cannot be removed (say it is open in another program). It stays on record.
+    w.fx.unremovable.add(oldest!.downloadId);
+    await rpc(w.engine, { type: 'EXPORT_BACKUP' });
+    w.fx.clock.t += 86_400_000;
+    expect((await daily()).map((d) => d.downloadId)).toContain(oldest!.downloadId);
+    expect(erased()).not.toContain(oldest!.downloadId);
+    // Day 16: it can be removed now, and so can the next one. Each is erased only after its file is gone.
+    w.fx.unremovable.clear();
+    await rpc(w.engine, { type: 'EXPORT_BACKUP' });
+    const order = w.fx.calls.filter((c) => c.method === 'downloads.removeFile' || c.method === 'downloads.erase').map((c) => `${c.method.split('.')[1]}:${typeof c.args[0] === 'number' ? c.args[0] : (c.args[0] as { id: number }).id}`);
+    for (const id of [oldest!.downloadId, second!.downloadId]) expect(order.lastIndexOf(`removeFile:${id}`)).toBeLessThan(order.indexOf(`erase:${id}`));
+    const kept = await daily();
+    expect(kept).toHaveLength(BACKUP_DAILY_RETENTION);
+    expect(kept.map((d) => d.downloadId)).not.toContain(oldest!.downloadId);
+    expect(new Set(kept.map((d) => d.date)).size).toBe(BACKUP_DAILY_RETENTION);
   });
 
   it('a renamed profile label writes to a new folder and remembers the old one', async () => {
@@ -401,7 +430,8 @@ describe('search', () => {
     const patched = await rpc(w.engine, { type: 'GET_STATE' });
     index.applyPatch({ spaces: patched.spaces.filter((s: any) => s.id === beta.id) }, () => patched.tabs);
     expect(index.search('dashboard', { ...DEFAULT_FILTERS, knowledge: true }, NOW).map((h) => h.spaceTitle)).toEqual(['Project Beta']);
-    expect(index.search('dashboard', { ...DEFAULT_FILTERS, work: true }, NOW)).toHaveLength(0);
+    // Unchanged Spaces default to Work, so Project Alpha stays under Work while Project Beta moved to Knowledge.
+    expect(index.search('dashboard', { ...DEFAULT_FILTERS, work: true }, NOW).map((h) => h.spaceTitle)).toEqual(['Project Alpha']);
   });
 
   it('indexes closed tabs from recent snapshots once per page, and never indexes tabs that are still open', async () => {
@@ -516,7 +546,7 @@ describe('shortcuts and intents', () => {
     await rpc(w.engine, { type: 'UPDATE_THEME', presetId: 'tokyo-night' });
     await rpc(w.engine, { type: 'UPDATE_SETTINGS', patch: { appearance: 'light', showTabCounts: false, shortcuts: { 'close-space': { code: 'KeyW', alt: true, ctrl: false, meta: false, shift: false } } } });
     const golden = JSON.parse(readFileSync(new URL('../../../../tests/fixtures/golden-theme.json', import.meta.url), 'utf8'));
-    expect(await w.engine.handleMessage({ type: 'UPDATE_THEME', customTheme: { ...golden, colors: { ...golden.colors, accent: 'red; background:url(x)' } } })).toMatchObject({ ok: false });
+    expect(await w.engine.handleMessage({ type: 'UPDATE_THEME', customTheme: { ...golden, variants: { ...golden.variants, dark: { ...golden.variants.dark, accent: 'red; background:url(x)' } } } })).toMatchObject({ ok: false });
     expect(await w.engine.handleMessage({ type: 'UPDATE_THEME', customTheme: { ...golden, schemaVersion: 99 } })).toMatchObject({ ok: false, code: 'SCHEMA_VERSION' });
     w.fx.killWorker();
     const engine = await startWorker(w.fx, w.db);

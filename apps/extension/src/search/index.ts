@@ -25,8 +25,15 @@ export function frecencyBoost(f: Frecency | undefined, now: number): number {
   return 1 + Math.min(1, Math.log2(1 + f.openCount) / 4) + recency;
 }
 
+/**
+ * The index is not built when the page loads. A pinned Home Tab exists in every window, and most
+ * of them never search; so the library is only remembered (`setSource`) and the index is built
+ * the first time search is opened in a page, from what the library holds at that moment.
+ */
 export class SearchIndex {
   private mini = this.fresh();
+  private built = false;
+  private source: (() => LibraryView) | undefined;
   private spaces = new Map<string, Space>();
   private frecency = new Map<string, Frecency>();
   /** Snapshot document id -> its Space, so the documents can follow that Space. */
@@ -54,8 +61,25 @@ export class SearchIndex {
     if (this.mini.has(id)) this.mini.discard(id);
   }
 
-  /** Full rebuild from GET_STATE. */
+  /** Where to read the library from when the index is first needed. */
+  setSource(source: () => LibraryView): void { this.source = source; }
+
+  /** True once this page has built its index (the first time search was opened here). */
+  get isBuilt(): boolean { return this.built; }
+
+  /** Builds the index if this page has not yet. Returns true when it did the build just now. */
+  ensureBuilt(): boolean {
+    if (this.built || !this.source) return false;
+    this.setLibrary(this.source());
+    return true;
+  }
+
+  /** The library was replaced wholesale: an index that exists is rebuilt, one that does not stays unbuilt. */
+  libraryReplaced(): void { if (this.built && this.source) this.setLibrary(this.source()); }
+
+  /** Full build from a library view. */
   setLibrary(view: LibraryView): void {
+    this.built = true;
     this.mini = this.fresh();
     this.snapshotIds = new Map();
     this.spaces = new Map(view.spaces.filter((s) => s.state !== 2).map((s) => [s.id, s]));
@@ -66,6 +90,7 @@ export class SearchIndex {
 
   /** Incremental update from a STATE_PATCH: only the changed entities are re-indexed. */
   applyPatch(changed: Partial<LibraryView>, allTabs: () => Iterable<TabRecord>): void {
+    if (!this.built) return; // nothing to keep current yet: the first search builds from the live library
     for (const s of changed.spaces ?? []) {
       const before = this.spaces.get(s.id);
       if (s.state === 2) {
@@ -87,6 +112,7 @@ export class SearchIndex {
 
   /** Closed tabs from recent snapshots (already deduplicated by the service worker). */
   setSnapshotTabs(list: Array<{ spaceId: string; url: string; title: string; at: number }>): void {
+    if (!this.built) return;
     for (const id of this.snapshotIds.keys()) this.drop(id);
     this.snapshotIds = new Map();
     list.forEach((x, i) => {
@@ -115,6 +141,7 @@ export class SearchIndex {
   }
 
   search(query: string, filters: SearchFilters, now: number, limit = 30): SearchHit[] {
+    this.ensureBuilt();
     const q = query.trim();
     if (!q) return this.mru(filters, now, limit);
     const results = this.mini.search(q, {

@@ -1,9 +1,9 @@
 import { z } from 'zod';
 import { SCHEMA_VERSION, SPACE_COLORS, type SpaceColor } from './constants';
 
-// ThemeSchemaV1: eight base colours (flat, T3 Code compatible) plus per-variant Dark/Light
-// overrides and the Space palette. Every colour is a strict hex or oklch() token; the UI applies
-// them only through style.setProperty, never by building CSS text.
+// ThemeSchemaV1: each of Dark and Light names the eight base colours itself, plus (optionally) the
+// ink used on top of the accent and its own Space palette. Every colour is a strict hex or oklch()
+// token; the UI applies them only through style.setProperty, never by building CSS text.
 
 export const ColorTokenSchema = z
   .string()
@@ -16,10 +16,11 @@ export const THEME_ROLES = BASE_ROLES;
 const baseColors = Object.fromEntries(BASE_ROLES.map((r) => [r, ColorTokenSchema])) as Record<ThemeRole, typeof ColorTokenSchema>;
 const SpaceColorsSchema = z.object(Object.fromEntries(SPACE_COLORS.map((c) => [c, ColorTokenSchema])) as Record<SpaceColor, typeof ColorTokenSchema>);
 const VariantSchema = z.object({
-  ...(Object.fromEntries(BASE_ROLES.map((r) => [r, ColorTokenSchema.optional()])) as Record<ThemeRole, z.ZodOptional<typeof ColorTokenSchema>>),
-  /** Text colour on top of `accent`. */
+  ...baseColors,
+  /** Text colour on top of `accent`. Left out, it is picked for contrast against the accent. */
   accentInk: ColorTokenSchema.optional(),
-  spaceColors: SpaceColorsSchema,
+  /** Left out, the variant uses Tabla's shared Dark or Light Space palette. */
+  spaceColors: SpaceColorsSchema.optional(),
 });
 // Parsing keeps fields a newer build added, at every level of the theme.
 const VariantLoose = VariantSchema.loose();
@@ -32,10 +33,9 @@ const ThemeShape = z.object({
   fontFamily: z.enum(THEME_FONTS),
   fontSizePx: z.number().int().min(12).max(18),
   density: z.enum(['compact', 'comfortable']),
-  colors: z.object(baseColors),
   variants: z.object({ dark: VariantSchema, light: VariantSchema }),
 });
-const ThemeLoose = ThemeShape.extend({ colors: z.looseObject(baseColors), variants: z.looseObject({ dark: VariantLoose, light: VariantLoose }) }).loose();
+const ThemeLoose = ThemeShape.extend({ variants: z.looseObject({ dark: VariantLoose, light: VariantLoose }) }).loose();
 export const ThemeSchemaV1 = ThemeLoose;
 export type ThemeV1 = z.infer<typeof ThemeShape>;
 export type ThemeMode = 'dark' | 'light';
@@ -48,22 +48,13 @@ export const FONT_STACKS: Record<(typeof THEME_FONTS)[number], string> = {
   'JetBrains Mono': '"JetBrains Mono", ui-monospace, monospace',
 };
 
+/** The shared Space palettes: a variant without `spaceColors` uses these. */
 const SPACE_DARK: Record<SpaceColor, string> = { red: '#E5534B', purple: '#9D7BEA', orange: '#E8913A', green: '#3FB86B', magenta: '#D95BA8', teal: '#2EB5A8', blue: '#5B8DEF', neutral: '#8B8F98' };
 const SPACE_LIGHT: Record<SpaceColor, string> = { red: '#C93A33', purple: '#7550D0', orange: '#C26A12', green: '#22894A', magenta: '#B33A84', teal: '#13867B', blue: '#2F65D2', neutral: '#727780' };
 
 type Palette = Record<ThemeRole, string> & { accentInk: string };
 function preset(id: string, name: string, fontFamily: ThemeV1['fontFamily'], dark: Palette, light: Palette): ThemeV1 {
-  const { accentInk: _ink, ...colors } = dark;
-  return {
-    schemaVersion: SCHEMA_VERSION,
-    id,
-    name,
-    fontFamily,
-    fontSizePx: 14,
-    density: 'comfortable',
-    colors,
-    variants: { dark: { ...dark, spaceColors: SPACE_DARK }, light: { ...light, spaceColors: SPACE_LIGHT } },
-  };
+  return { schemaVersion: SCHEMA_VERSION, id, name, fontFamily, fontSizePx: 14, density: 'comfortable', variants: { dark, light } };
 }
 
 // The six built-in themes, as approved in the design-v2 mockups.
@@ -97,21 +88,45 @@ const CSS_VAR: Record<ThemeRole | 'accentInk', string> = {
   text: '--text', textMuted: '--text-muted', border: '--border', accent: '--accent', accentInk: '--accent-ink',
 };
 
-/** Picks black or white ink for a hex accent when a theme does not name one. */
-function inkFor(color: string): string {
-  const m = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})/i.exec(color);
-  if (!m) return '#FFFFFF';
-  const [r, g, b] = [m[1]!, m[2]!, m[3]!].map((h) => parseInt(h, 16) / 255);
-  return 0.2126 * r! + 0.7152 * g! + 0.0722 * b! > 0.6 ? '#101114' : '#FFFFFF';
+const INK_DARK = '#101114';
+const INK_LIGHT = '#FFFFFF';
+
+/** WCAG relative luminance of a hex colour, or of an oklch() colour from its lightness. */
+function luminance(color: string): number {
+  const hex = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})/i.exec(color);
+  if (hex) {
+    const [r, g, b] = [hex[1]!, hex[2]!, hex[3]!].map((h) => {
+      const c = parseInt(h, 16) / 255;
+      return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!;
+  }
+  const ok = /^oklch\(\s*(\d+\.?\d*|\.\d+)(%?)/.exec(color);
+  if (!ok) return 0;
+  const l = Number(ok[1]) / (ok[2] ? 100 : 1);
+  return Math.min(1, Math.max(0, l)) ** 3; // OKLab lightness is the cube root of luminance for greys
+}
+const contrast = (a: number, b: number) => (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+
+/** The ink (near-black or white) with the higher WCAG contrast against `accent`. */
+export function accentInkFor(accent: string): string {
+  const l = luminance(accent);
+  return contrast(l, luminance(INK_DARK)) >= contrast(l, luminance(INK_LIGHT)) ? INK_DARK : INK_LIGHT;
+}
+
+/** The Space palette of a variant: its own, or the shared one for that mode. */
+export function themeSpaceColors(theme: ThemeV1, mode: ThemeMode): Record<SpaceColor, string> {
+  return theme.variants[mode].spaceColors ?? (mode === 'dark' ? SPACE_DARK : SPACE_LIGHT);
 }
 
 /** CSS custom properties for one theme in one mode: the only thing the UI needs to paint. */
 export function themeCssVars(theme: ThemeV1, mode: ThemeMode): Record<string, string> {
   const variant = theme.variants[mode];
   const vars: Record<string, string> = {};
-  for (const role of BASE_ROLES) vars[CSS_VAR[role]] = variant[role] ?? theme.colors[role];
-  vars[CSS_VAR.accentInk] = variant.accentInk ?? inkFor(vars[CSS_VAR.accent]!);
-  for (const c of SPACE_COLORS) vars[`--sp-${c}`] = variant.spaceColors[c];
+  for (const role of BASE_ROLES) vars[CSS_VAR[role]] = variant[role];
+  vars[CSS_VAR.accentInk] = variant.accentInk ?? accentInkFor(variant.accent);
+  const spaceColors = themeSpaceColors(theme, mode);
+  for (const c of SPACE_COLORS) vars[`--sp-${c}`] = spaceColors[c];
   vars['--font-ui'] = FONT_STACKS[theme.fontFamily];
   vars['--font-size'] = `${theme.fontSizePx}px`;
   const dark = mode === 'dark';
@@ -136,7 +151,40 @@ export function assertSchemaVersion(payload: unknown, what: string): void {
   if (typeof v === 'number' && v > SCHEMA_VERSION) throw new SchemaVersionError(v, what);
 }
 
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+
+/**
+ * Import alias for theme files in the T3 Code shape: one flat `colors` palette (for `appearance`,
+ * Dark unless it says Light) and `variants.<mode>` holding only what differs. The flat palette
+ * fills in whatever a variant leaves out, T3's `accentForeground` becomes `accentInk`, and roles
+ * Tabla has no use for are dropped. A theme without top-level `colors` is returned untouched.
+ */
+export function normalizeThemeImport(raw: unknown): unknown {
+  if (!isRecord(raw) || !isRecord(raw.colors)) return raw;
+  const flat = raw.colors;
+  const given = isRecord(raw.variants) ? raw.variants : {};
+  const variant = (mode: ThemeMode) => {
+    const own = isRecord(given[mode]) ? (given[mode] as Record<string, unknown>) : {};
+    const out: Record<string, unknown> = {};
+    for (const role of BASE_ROLES) out[role] = own[role] ?? flat[role];
+    const ink = own.accentInk ?? own.accentForeground ?? flat.accentInk ?? flat.accentForeground;
+    if (ink !== undefined) out.accentInk = ink;
+    if (own.spaceColors !== undefined) out.spaceColors = own.spaceColors;
+    return out;
+  };
+  const name = typeof raw.name === 'string' && raw.name.trim() ? raw.name.trim().slice(0, 64) : 'Imported theme';
+  return {
+    schemaVersion: raw.schemaVersion ?? SCHEMA_VERSION,
+    id: typeof raw.id === 'string' && raw.id ? raw.id : name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'imported',
+    name,
+    fontFamily: raw.fontFamily ?? 'Inter',
+    fontSizePx: raw.fontSizePx ?? 14,
+    density: raw.density ?? 'comfortable',
+    variants: { dark: variant('dark'), light: variant('light') },
+  };
+}
+
 export function parseTheme(raw: unknown): ThemeV1 {
   assertSchemaVersion(raw, 'This theme');
-  return ThemeSchemaV1.parse(raw) as ThemeV1;
+  return ThemeSchemaV1.parse(normalizeThemeImport(raw)) as ThemeV1;
 }

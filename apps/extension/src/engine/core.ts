@@ -1,18 +1,19 @@
 import { ulid } from 'ulid';
 import {
   ALARM, BRAND, DEFAULT_SETTINGS, DEFAULT_THEME_ID, HOME_TAB_REPIN_MAX, HOME_TAB_REPIN_WINDOW_MS, LOCK, NEW_WINDOW_CLASSIFY_FIRST_MS, NEW_WINDOW_CLASSIFY_MS,
-  REBIND_COVERAGE, REBIND_POST_BOOT_COVERAGE, SAVE_DEBOUNCE_MS, SCHEMA_VERSION, SHUTDOWN_EARLY_CHECK_MS, SHUTDOWN_FREEZE_MS, STARTUP_MAX_MS, STARTUP_QUIET_MS,
+  REBIND_COVERAGE, REBIND_POST_BOOT_COVERAGE, SAVE_DEBOUNCE_MS, SCHEMA_VERSION, SHUTDOWN_EARLY_CHECK_MS, SHUTDOWN_FREEZE_MS, SOFT_CLOSE_MS, STARTUP_MAX_MS, STARTUP_QUIET_MS,
   SWITCH_QUEUE_WATCHDOG_MS, MAX_URL_LENGTH, PARKED_GROUP_MARKER, SettingsSchema, isNewTabUrl, isRealWebsite, looseUrlKey, redactShareKey, smartSessionTitle, strictUrlKey,
-  type BackupStatus, type BindingView, type FirstRunOffer, type FullState, type RuntimeView, type Settings, type SnapshotTab, type Space, type StatePatch,
+  type BackupStatus, type BindingView, type FirstRunOffer, type FullState, type RuntimeView, type Settings, type SnapshotTab, type SnapshotTabGroup, type Space, type StatePatch,
   type TabGroupRecord, type TabRecord, type ThemeConfig, type UiIntent, type UndoToast, type VaultSpaceView,
 } from '@tabla/shared-schema';
 import type { Platform } from '../platform';
-import { openTablaDb } from '../storage/db';
+import { openTablaDb, type WalRow } from '../storage/db';
 import { Library, type Writer } from '../storage/library';
 import { Snapshots } from '../storage/snapshots';
 import { GONE_ERROR, SHUTDOWN_ERROR, assignWindows, isMassShrink, mergeOrder, planReconcile, sameMultiset, tabKey, type LiveTab } from './pure';
 
-type Tab = chrome.tabs.Tab;
+/** `splitViewId` is reported from Chrome 140; older browsers leave it out. */
+export type Tab = chrome.tabs.Tab & { splitViewId?: number };
 type Win = chrome.windows.Window;
 
 export interface Binding {
@@ -25,9 +26,15 @@ export interface Binding {
   /** Saved tabs the shrink guard refused to drop; kept until the person chooses. */
   heldRemovals?: string[];
   shrink?: { from: number; to: number };
+  /** The window's pinned Home Tab, as last seen. After a restart it is proof that an empty window is still this one. */
+  homeTabId?: number;
   updatedAt: number;
 }
 export interface VaultEntry { spaceId: string; tabId: string }
+/** Where a browser tab belongs right now: in its Space's own window, in the Vault, or parked in another window. */
+export interface TabOwner { spaceId: string; tabId: string; where: 'window' | 'vault' | 'parked' }
+/** A binding kept for a short while after its window closed (see SOFT_CLOSE_MS). */
+interface SoftClosed { spaceId: string; deferredTabIds: string[]; closedAt: number }
 interface StartupState { restoreStartedAt: number; lastTabEventAt: number }
 interface ShutdownState { startedAt: number; windows: number[] }
 
@@ -80,6 +87,16 @@ export class EngineCore {
   pendingClass = new Map<number, number>();
   /** Chrome tab group id -> stable TabGroupRecord id. Kept in storage.session so it survives worker restarts. */
   groupMap = new Map<number, string>();
+  /** Chrome Split View id -> the stable pair id saved on both of its tabs. Kept in storage.session too. */
+  splitMap = new Map<number, string>();
+  /**
+   * Spaces a switch is opening right now, by the id of its log entry. Taken under the commit lock
+   * before the switch touches the browser, so no other window (a second switch, or a reopened
+   * window being classified) can bring the same Space up at the same time.
+   */
+  reserved = new Map<string, string>();
+  /** Bindings of windows that closed within the last minute, by Space. */
+  private softClosed: SoftClosed[] = [];
   /** A hint for activating the Home Tab; the guard itself always looks at the live tabs. */
   homeTabIds = new Map<number, number>();
   /**
@@ -96,8 +113,12 @@ export class EngineCore {
   private explained = new Map<number, Set<number>>();
   /** Windows whose last save failed, with the number of tries. */
   private saveErrors = new Map<number, number>();
-  /** Most recently active content tabs across windows, newest first (session only, never synced). */
-  recent: Array<{ chromeTabId: number; windowId: number; title: string }> = [];
+  /**
+   * Most recently active content tabs across windows, newest first (session only, never synced).
+   * `spaceId` and `tabId` are the saved tab it was when last active, so it can still be found after
+   * its browser tab was closed by a Close-on-switch.
+   */
+  recent: Array<{ chromeTabId: number; windowId: number; title: string; spaceId?: string; tabId?: string }> = [];
   private homeRepins: number[] = [];
   private saveTimers = new Map<number, unknown>();
   private emitTimer: unknown;
@@ -110,6 +131,10 @@ export class EngineCore {
   pendingToast: UndoToast | undefined;
   startupSeen = false;
   private freshSession = false;
+  /** 'mac', 'win', 'linux', ... On a Mac the browser keeps running with no window open; elsewhere it exits. */
+  private os = 'mac';
+  /** Soft-closed bindings found at the start of a new browser session: windows that closed within a minute of the quit. */
+  private quitSoftClosed: SoftClosed[] = [];
   booted!: Promise<void>;
   ready!: Promise<void>;
   /** Fatal boot problem (for example data from a newer Tabla): every RPC answers with it. */
@@ -181,8 +206,10 @@ export class EngineCore {
     this.vaultLru = (await m<string[]>('vaultLruSpaceIds')) ?? [];
     for (const [k, v] of Object.entries((await m<Record<string, VaultEntry>>('parkedTabs')) ?? {})) this.parked.set(Number(k), v);
     this.unmanaged = new Set((await m<number[]>('unmanagedWindowIds')) ?? []);
+    this.softClosed = (await m<SoftClosed[]>('softClosedBindings')) ?? [];
+    await this.migrate();
 
-    const s = await this.c.storage.session.get(['bootId', 'startup', 'lastActive', 'pendingClass', 'groupMap', 'recent']);
+    const s = await this.c.storage.session.get(['bootId', 'startup', 'lastActive', 'pendingClass', 'groupMap', 'splitMap', 'recent']);
     this.recent = (s.recent as typeof this.recent) ?? [];
     this.lastActive = (s.lastActive as typeof this.lastActive) ?? {};
     if (s.bootId) {
@@ -195,12 +222,29 @@ export class EngineCore {
         this.p.clock.setTimeout(() => this.spawn(this.classifyWindow(windowId, true)), Math.max(0, NEW_WINDOW_CLASSIFY_MS - (this.now() - v)));
       }
       for (const [k, v] of Object.entries((s.groupMap as Record<string, string>) ?? {})) this.groupMap.set(Number(k), v);
+      for (const [k, v] of Object.entries((s.splitMap as Record<string, string>) ?? {})) this.splitMap.set(Number(k), v);
     } else {
       this.freshSession = true;
+      // Whatever is still soft-closed closed less than a minute before the browser went away: the
+      // restart path treats those windows as having been open. They are used once.
+      this.quitSoftClosed = this.softClosed;
+      this.softClosed = [];
       await this.c.storage.session.set({ bootId: ulid(this.now()) });
     }
+    this.os = (await soft(() => this.c.runtime.getPlatformInfo()))?.os ?? 'mac';
     await this.applyHostMode();
     if (this.firstRunOffer && !this.firstRunOffer.dismissed) await this.ensureFirstRunTab();
+  }
+
+  /**
+   * Brings data written by an earlier build of this version up to date. Spaces once had a third
+   * kind, "unclassified"; every Space is Work or Knowledge now, Work by default. Backups no longer
+   * keep a copy of the last file or a folder handle in the database.
+   */
+  private async migrate(): Promise<void> {
+    const stale = (await this.lib.all('spaces')).filter((sp) => (sp.spaceKind as string) === 'unclassified');
+    if (stale.length) await this.lib.commit((w) => { for (const sp of stale) w.patch('spaces', sp, { spaceKind: 'work', spaceKindSource: 'default' }); });
+    for (const key of ['lastGoodBackupBlob', 'customBackupDirHandle', 'customBackupDirLabel']) if ((await this.lib.getMeta(key)) !== undefined) await this.lib.db.delete('meta', key);
   }
 
   /** Mint the device id, the offer to adopt and a read-only snapshot of what was open, atomically. */
@@ -219,7 +263,7 @@ export class EngineCore {
     void meta.put(wins.map((w) => w.id!), 'unmanagedWindowIds');
     void meta.put(DEFAULT_SETTINGS, 'settings');
     void tx.objectStore('versions').put({
-      id: ulid(now), spaceId: 'global', seq: 1, at: now, reason: 'first-run', kind: 'checkpoint', tabs: [],
+      id: ulid(now), spaceId: 'global', seq: 1, createdAt: now, reason: 'first-run', activeTabId: null, tabGroups: [], tabs: [],
       payload: { windows: wins.map((w) => ({ windowId: w.id, tabs: (w.tabs ?? []).map((t) => ({ url: this.tabUrl(t), title: redactShareKey(t.title ?? ''), pinned: t.pinned })) })) },
     });
     await tx.done;
@@ -263,6 +307,16 @@ export class EngineCore {
   getWindow(id: number): Promise<Win | undefined> { return soft(() => this.c.windows.get(id, { populate: true })); }
   windowOfSpace(spaceId: string): number | undefined { for (const b of this.bindings.values()) if (b.spaceId === spaceId) return b.windowId; return undefined; }
 
+  /** The Space and saved tab a browser tab belongs to now, from the registries (not from the window it sits in). */
+  ownerOf(chromeTabId: number): TabOwner | undefined {
+    for (const b of this.bindings.values()) { const tabId = b.tabMap[chromeTabId]; if (tabId) return { spaceId: b.spaceId, tabId, where: 'window' }; }
+    const inVault = this.vaultTabs.get(chromeTabId);
+    if (inVault) return { ...inVault, where: 'vault' };
+    const kept = this.parked.get(chromeTabId);
+    if (kept) return { spaceId: kept.spaceId, tabId: kept.tabId, where: 'parked' };
+    return undefined;
+  }
+
   /** Serializes all work on one window; a stuck holder is reported after the watchdog time. */
   withWindow<T>(windowId: number, fn: () => Promise<T>): Promise<T> {
     return this.p.locks.request(LOCK.win(windowId), async () => {
@@ -278,6 +332,25 @@ export class EngineCore {
     return step(0);
   }
 
+  /**
+   * Reserves a Space for the switch whose log entry is `row`, and writes that entry, in one step
+   * under the commit lock and before the switch changes anything in the browser. False when the
+   * Space is already open or already reserved: the caller must not go on.
+   */
+  reserveSpace(spaceId: string, row: WalRow): Promise<boolean> {
+    return this.p.locks.request(LOCK.commit, async () => {
+      if (this.reserved.has(spaceId) || this.windowOfSpace(spaceId) !== undefined) return false;
+      this.reserved.set(spaceId, row.opId);
+      await this.lib.db.put('wal', row);
+      return true;
+    });
+  }
+
+  /** Gives the reservation back, if this operation still holds it. */
+  releaseSpace(spaceId: string, opId: string): void {
+    if (this.reserved.get(spaceId) === opId) this.reserved.delete(spaceId);
+  }
+
   persistRuntime(w?: Writer): Promise<void> | void {
     const entries: Array<[string, unknown]> = [
       ['windowBindings', Object.fromEntries([...this.bindings].map(([k, v]) => [k, v]))],
@@ -286,13 +359,14 @@ export class EngineCore {
       ['vaultLruSpaceIds', this.vaultLru],
       ['parkedTabs', Object.fromEntries(this.parked)],
       ['unmanagedWindowIds', [...this.unmanaged]],
+      ['softClosedBindings', this.softClosed],
     ];
     if (w) { for (const [k, v] of entries) w.setMeta(k, v); return; }
     return this.lib.commit((wr) => { for (const [k, v] of entries) wr.setMeta(k, v); }).then(() => undefined);
   }
 
   private persistSession(): Promise<void> {
-    return this.c.storage.session.set({ pendingClass: Object.fromEntries(this.pendingClass), lastActive: this.lastActive, groupMap: Object.fromEntries(this.groupMap), recent: this.recent });
+    return this.c.storage.session.set({ pendingClass: Object.fromEntries(this.pendingClass), lastActive: this.lastActive, groupMap: Object.fromEntries(this.groupMap), splitMap: Object.fromEntries(this.splitMap), recent: this.recent });
   }
 
   // ------------------------------------------------------------------------------------------
@@ -327,13 +401,32 @@ export class EngineCore {
       // Only windows that show at least one real page are worth offering.
       offer = { ...offer, windows: wins.map((w) => { const t = (w.tabs ?? []).filter((x) => !this.isFixture(x) && !isNewTabUrl(this.tabUrl(x))); return { windowId: w.id!, title: smartSessionTitle(t.map((x) => this.tabUrl(x))), tabCount: t.length, real: t.some((x) => isRealWebsite(this.tabUrl(x))) }; }).filter((x) => x.real).map(({ real: _real, ...x }) => x) };
     }
-    const prev = this.recent.find((r, i) => i > 0 && byId.has(r.chromeTabId));
     return {
-      ...(prev ? { previousTab: { ...prev, title: byId.get(prev.chromeTabId)?.title ?? prev.title, spaceId: this.bindings.get(prev.windowId)?.spaceId } } : {}),
+      ...(await this.previousTab(byId)),
       bindings, vault: { windowId: this.vaultWindowId, spaces: vault }, settings: this.settings, themeConfig: this.themeConfig,
       recoveryPending: this.recoveryPending, restoring: this.restoring, backup: this.backupStatus, firstRunOffer: offer,
       lastActiveContentTabByWindow: this.lastActive, profileLabel: this.profileLabel, deviceId8: this.lib.deviceId8, libraryHlc: this.lib.libraryHlc(), storage: this.storageInfo,
     };
+  }
+
+  /**
+   * The tab that was active before the current one. It is described by where it belongs now: a
+   * tab that moved to the Vault with its Space is still that Space's tab, not a tab of the window
+   * it was in. A tab that was closed by a Close-on-switch is still offered while its saved tab exists.
+   */
+  private async previousTab(byId: Map<number, Tab>): Promise<Pick<RuntimeView, 'previousTab'>> {
+    for (const r of this.recent.slice(1)) {
+      const live = byId.get(r.chromeTabId);
+      const owner = live ? this.ownerOf(r.chromeTabId) : r.spaceId && r.tabId ? { spaceId: r.spaceId, tabId: r.tabId } : undefined;
+      if (!live) {
+        const rec = owner ? await this.lib.get('tabs', owner.tabId) : undefined;
+        if (!rec || rec.state !== 0 || rec.spaceId !== owner!.spaceId) continue;
+      }
+      // The title comes from the browser, so it passes the same share-key filter as everything saved.
+      const title = redactShareKey(live?.title ?? r.title).slice(0, 300);
+      return { previousTab: { chromeTabId: r.chromeTabId, windowId: live?.windowId ?? r.windowId, title, ...(owner ? { spaceId: owner.spaceId, tabId: owner.tabId } : {}) } };
+    }
+    return {};
   }
 
   async fullState(windowId?: number): Promise<FullState> {
@@ -443,12 +536,20 @@ export class EngineCore {
     for (const e of this.vaultTabs.values()) { const r = await this.lib.get('tabs', e.tabId); if (r?.state === 0) vaultKeys.push(r.strictUrlKey); }
     for (const w of everything) if (this.isVaultWindow(w)) await this.dissolveVaultWindow(w, vaultKeys);
     const old = [...this.bindings.values()];
+    // Windows that closed in the last minute before the quit were most likely part of it (a slow
+    // quit closes them one by one). They are matched like windows that were still open, with the
+    // tabs they had not loaded kept as not loaded.
+    const wasOpen = new Set(old.map((b) => b.spaceId));
+    const softOld: Binding[] = this.quitSoftClosed.filter((x) => !wasOpen.has(x.spaceId)).map((x) => ({ windowId: -1, spaceId: x.spaceId, tabMap: {}, deferredTabIds: x.deferredTabIds, updatedAt: x.closedAt }));
+    this.quitSoftClosed = [];
     this.bindings.clear();
     this.vaultTabs.clear();
     this.vaultLru = [];
     this.vaultWindowId = null;
     this.parked.clear();
     this.groupMap.clear();
+    this.splitMap.clear();
+    this.reserved.clear();
     this.homeTabIds.clear();
     this.mirror.clear();
     // A switch that was cut short by the quit: every id it recorded is void now, and the re-bind
@@ -457,7 +558,7 @@ export class EngineCore {
     const wins = await this.normalWindows(true);
     const liveIds = new Set(wins.map((w) => w.id!));
     for (const id of [...this.unmanaged]) if (!liveIds.has(id)) this.unmanaged.delete(id);
-    const matched = await this.rebind(wins, old, REBIND_COVERAGE);
+    const matched = await this.rebind(wins, [...old, ...softOld], REBIND_COVERAGE);
     for (const b of old) if (!matched.has(b.spaceId)) await this.markSpaceClosed(b.spaceId);
     const offerOpen = !!this.firstRunOffer && !this.firstRunOffer.dismissed;
     for (const w of wins) {
@@ -537,7 +638,7 @@ export class EngineCore {
     const bound = new Set([...this.bindings.values()].map((b) => b.spaceId));
     const prevBy = new Map(previous.map((b) => [b.spaceId, b]));
     const recent = spaces.filter((s) => s.closedAt && !prevBy.has(s.id)).sort((a, b) => b.closedAt! - a.closedAt!).slice(0, 25);
-    const candidates = [...spaces.filter((s) => prevBy.has(s.id)), ...recent].filter((s) => !bound.has(s.id));
+    const candidates = [...spaces.filter((s) => prevBy.has(s.id)), ...recent].filter((s) => !bound.has(s.id) && !this.reserved.has(s.id));
     const spaceKeys = await Promise.all(candidates.map(async (s) => {
       const deferred = new Set(prevBy.get(s.id)?.deferredTabIds ?? []);
       const tabs = (await this.lib.tabsOf(s.id)).filter((t) => !deferred.has(t.id) && !isNewTabUrl(t.url));
@@ -550,8 +651,8 @@ export class EngineCore {
     const claimed = new Set<string>();
     for (const [windowId, spaceId] of assigned) {
       // Checked right before the bind, with no await in between: two windows being classified at
-      // the same time cannot both take the Space.
-      if (this.windowOfSpace(spaceId) !== undefined || this.bindings.has(windowId)) continue;
+      // the same time cannot both take the Space, and neither can take one a switch has reserved.
+      if (this.windowOfSpace(spaceId) !== undefined || this.reserved.has(spaceId) || this.bindings.has(windowId)) continue;
       claimed.add(spaceId);
       await this.bind(windowId, spaceId, {}, prevBy.get(spaceId)?.deferredTabIds ?? []);
     }
@@ -581,9 +682,14 @@ export class EngineCore {
       }
     }
     if ((this.bindings.size > 0 || this.vaultWindowId !== null) && live.size === 0 && !vaultLive) return this.beginStartupFreeze();
+    this.quitSoftClosed = []; // the browser did not restart: nothing to carry over
     for (const b of [...this.bindings.values()]) {
-      const win = live.has(b.windowId) ? await this.getWindow(b.windowId) : undefined;
-      if (!this.isManageable(win)) { await this.finalizeWindowClosed(b.windowId); continue; }
+      // The session is the same one (proved above by a tab that kept its id), so window ids are
+      // valid. A Space with no loaded tabs has no tab to prove itself by: it keeps its window as
+      // long as that window is there and shows no page of its own.
+      const win = await this.getWindow(b.windowId);
+      const emptyStill = Object.keys(b.tabMap).length === 0 && this.isManageable(win) && !(win.tabs ?? []).some((t) => !this.isFixture(t, b.spaceId) && isRealWebsite(this.tabUrl(t)));
+      if (!this.isManageable(win) || !(live.has(b.windowId) || emptyStill)) { await this.finalizeWindowClosed(b.windowId); continue; }
       await this.verifyTabMap(b, win.tabs ?? []);
     }
     await this.recoverWal();
@@ -599,13 +705,16 @@ export class EngineCore {
     await this.emit();
   }
 
+  /**
+   * True when a saved tab this binding recorded is still in its window showing its saved address.
+   * Only a surviving saved tab id proves the browser session is the one the binding was written
+   * in; a window id or empty binding (even with a reused Home Tab id) proves nothing after restart.
+   */
   private async bindingIsLive(b: Binding): Promise<boolean> {
+    const entries = Object.entries(b.tabMap);
+    if (entries.length === 0) return false;
     const win = await this.getWindow(b.windowId);
     if (!this.isManageable(win)) return false;
-    const entries = Object.entries(b.tabMap);
-    // A Space with no loaded tabs proves nothing by its window id alone. It is taken as alive only
-    // while its window is just as empty; a window full of pages under that id is someone else's.
-    if (entries.length === 0) return !(win.tabs ?? []).some((t) => !this.isFixture(t, b.spaceId) && isRealWebsite(this.tabUrl(t)));
     const byId = new Map((win.tabs ?? []).map((t) => [String(t.id), t]));
     for (const [cid, rid] of entries) {
       const t = byId.get(cid);
@@ -637,8 +746,13 @@ export class EngineCore {
     if (!win || !(win.tabs ?? []).some((t) => this.isVaultSentinel(t) && t.pinned)) { this.vaultWindowId = null; this.vaultTabs.clear(); this.vaultLru = []; return; }
     const live = new Map((win.tabs ?? []).map((t) => [t.id!, t]));
     for (const [cid, e] of [...this.vaultTabs]) {
-      const r = live.has(cid) ? await this.lib.get('tabs', e.tabId) : undefined;
-      if (!r || r.state !== 0 || this.windowOfSpace(e.spaceId) !== undefined) this.vaultTabs.delete(cid);
+      const t = live.get(cid);
+      const r = t ? await this.lib.get('tabs', e.tabId) : undefined;
+      // A Vault tab stays registered only while it is the tab on record, showing the page on
+      // record. One that changed address while Tabla was not running is let go of here: the sweep
+      // below moves it to a window of its own (an Unsaved session) and its Space keeps the saved page.
+      const same = !!t && !!r && (strictUrlKey(this.tabUrl(t)) === r.strictUrlKey || isNewTabUrl(this.tabUrl(t)));
+      if (!r || r.state !== 0 || !same || this.windowOfSpace(e.spaceId) !== undefined) this.vaultTabs.delete(cid);
     }
     await this.sweepVaultStrays();
     const inVault = new Set([...this.vaultTabs.values()].map((e) => e.spaceId));
@@ -701,11 +815,12 @@ export class EngineCore {
 
   /**
    * Ends the freeze when it is safe to say the browser is not quitting:
-   *  - one window closed and another is still open after a moment (an ordinary close);
-   *  - the person used Tabla (`fromUser`) while a window is open;
+   *  - exactly one window closed and another normal window is still open after a moment (an
+   *    ordinary close). The Vault never counts as "another window";
+   *  - the person used Tabla (`fromUser`) while a normal window is open;
    *  - the 30 s deadline passed.
    * Once a second window has closed it may be a quit that is taking its time, so the early check
-   * no longer ends it on its own.
+   * no longer ends it on its own: the full 30 s apply.
    */
   async checkShutdown(deadline = false, fromUser = false): Promise<void> {
     await this.shutdownChain;
@@ -713,17 +828,34 @@ export class EngineCore {
     if (!shut) { this.shutdownActive = false; return; }
     const alive = await this.normalWindows();
     if (!deadline && this.now() - shut.startedAt < SHUTDOWN_FREEZE_MS) {
-      if (alive.length === 0) return; // looks like a quit: keep everything bound
-      if (shut.windows.length > 1 && !fromUser) return;
+      if (shut.windows.length > 1 && !(fromUser && alive.length > 0)) return;
+      // The last normal window closed. Where the browser stays open without windows (macOS) this
+      // may still be a quit: keep everything bound. Elsewhere only the Vault is holding it open.
+      if (alive.length === 0 && !this.vaultHoldsBrowserOpen()) return;
     }
     await this.c.storage.session.remove('shutdown');
     await soft(() => this.c.alarms.clear(ALARM.shutdownDeadline));
     this.shutdownActive = false;
     const aliveIds = new Set(alive.map((w) => w.id!));
     for (const windowId of shut.windows) if (!aliveIds.has(windowId)) await this.finalizeWindowClosed(windowId);
+    await this.closeVaultWithLastWindow();
     // Saves were held during the freeze: catch the open windows up.
     for (const b of this.bindings.values()) this.scheduleSave(b.windowId);
     await this.emit();
+  }
+
+  /** On Windows and Linux the browser exits with its last window, so a leftover Vault keeps it running. */
+  private vaultHoldsBrowserOpen(): boolean { return this.os !== 'mac' && this.vaultWindowId !== null; }
+
+  /**
+   * The last normal window is gone and only the minimized Vault is left. On Windows and Linux that
+   * would keep the browser running out of sight, so the Vault is closed too. Its Spaces are whole
+   * in the database and are filed as closed by the Vault's own close handler.
+   */
+  private async closeVaultWithLastWindow(): Promise<void> {
+    if (!this.vaultHoldsBrowserOpen() || (await this.normalWindows()).length > 0) return;
+    const vaultId = this.vaultWindowId!;
+    await soft(() => this.c.windows.remove(vaultId));
   }
 
   /** The window is gone for good: unbind it and file its Space as closed (or Unsaved, or nothing). */
@@ -749,15 +881,35 @@ export class EngineCore {
     }
     // One last save from the mirror: whatever changed since the last debounced save is kept.
     if (b && lastSeen) await this.applyTabs(b, lastSeen, 'window-closed', true, {});
-    if (b) await this.markSpaceClosed(b.spaceId);
+    if (b) { await this.markSpaceClosed(b.spaceId); await this.softClose(b); }
     await this.persistRuntime();
     await this.c.storage.session.remove(key); // only once the final save is done
+  }
+
+  /**
+   * Remembers a closed window's binding for a minute. If the browser goes away within that minute
+   * the close was most likely the first step of a quit, and the next start treats the window as
+   * one that was open. An alarm drops the memory otherwise (a timer would die with the worker).
+   */
+  private async softClose(b: Binding): Promise<void> {
+    const now = this.now();
+    this.softClosed = [...this.softClosed.filter((x) => x.spaceId !== b.spaceId && now - x.closedAt < SOFT_CLOSE_MS), { spaceId: b.spaceId, deferredTabIds: b.deferredTabIds, closedAt: now }];
+    await soft(() => this.c.alarms.create(ALARM.softClose, { when: now + SOFT_CLOSE_MS }));
+  }
+
+  private async pruneSoftClosed(): Promise<void> {
+    const now = this.now();
+    const kept = this.softClosed.filter((x) => now - x.closedAt < SOFT_CLOSE_MS);
+    if (kept.length === this.softClosed.length) return;
+    this.softClosed = kept;
+    await this.persistRuntime();
+    if (kept.length) await soft(() => this.c.alarms.create(ALARM.softClose, { when: Math.min(...kept.map((x) => x.closedAt)) + SOFT_CLOSE_MS }));
   }
 
   /** Records what a window holds now, in memory and (slimmed down) in storage.session. */
   private async rememberWindow(windowId: number, tabs: Tab[]): Promise<void> {
     this.mirror.set(windowId, tabs);
-    const slim = tabs.filter((t) => !t.incognito).map((t) => ({ id: t.id, windowId, index: t.index, url: this.tabUrl(t), title: redactShareKey(t.title ?? '').slice(0, 300), pinned: t.pinned, active: t.active, groupId: t.groupId }));
+    const slim = tabs.filter((t) => !t.incognito).map((t) => ({ id: t.id, windowId, index: t.index, url: this.tabUrl(t), title: redactShareKey(t.title ?? '').slice(0, 300), pinned: t.pinned, active: t.active, groupId: t.groupId, splitViewId: t.splitViewId }));
     await this.c.storage.session.set({ [`mirror:${windowId}`]: slim });
   }
 
@@ -796,8 +948,10 @@ export class EngineCore {
   // ------------------------------------------------------------------------------------------
 
   async bind(windowId: number, spaceId: string, tabMap: Record<string, string> = {}, deferredTabIds: string[] = []): Promise<Binding> {
-    const b: Binding = { windowId, spaceId, tabMap, deferredTabIds, updatedAt: this.now() };
+    const homeTabId = this.homeTabIds.get(windowId);
+    const b: Binding = { windowId, spaceId, tabMap, deferredTabIds, ...(homeTabId !== undefined ? { homeTabId } : {}), updatedAt: this.now() };
     this.bindings.set(windowId, b);
+    this.softClosed = this.softClosed.filter((x) => x.spaceId !== spaceId);
     this.unmanaged.delete(windowId);
     this.pendingClass.delete(windowId);
     this.engineWindows.delete(windowId);
@@ -869,7 +1023,8 @@ export class EngineCore {
 
   toLive(t: Tab): LiveTab {
     const gid = t.groupId !== undefined && t.groupId >= 0 ? this.groupMap.get(t.groupId) : undefined;
-    return { chromeId: t.id!, url: this.tabUrl(t), title: t.title ?? '', pinned: !!t.pinned, favIconUrl: t.favIconUrl, ...(gid ? { tabGroupId: gid } : {}) };
+    const pair = t.splitViewId !== undefined && t.splitViewId >= 0 ? this.splitMap.get(t.splitViewId) : undefined;
+    return { chromeId: t.id!, url: this.tabUrl(t), title: t.title ?? '', pinned: !!t.pinned, favIconUrl: t.favIconUrl, ...(gid ? { tabGroupId: gid } : {}), ...(pair ? { splitViewPairId: pair } : {}) };
   }
 
   scheduleSave(windowId: number): void {
@@ -914,34 +1069,60 @@ export class EngineCore {
   }
 
   /**
+   * Learn the stable pair id for each Split View in the window. Chrome's own id lasts one session;
+   * the pair id is saved on both tabs. A pair that both saved tabs already agree on keeps its id.
+   */
+  private async syncSplits(b: Binding, tabs: Tab[], records: TabRecord[]): Promise<void> {
+    const views = new Map<number, Tab[]>();
+    for (const t of tabs) if (t.splitViewId !== undefined && t.splitViewId >= 0) views.set(t.splitViewId, [...(views.get(t.splitViewId) ?? []), t]);
+    if (views.size === 0) return;
+    const byId = new Map(records.map((r) => [r.id, r]));
+    let learned = false;
+    for (const [viewId, members] of views) {
+      if (this.splitMap.has(viewId)) continue;
+      const saved = members.map((t) => byId.get(b.tabMap[t.id!] ?? '')?.splitViewPairId);
+      const agreed = saved.length === 2 && saved[0] && saved[0] === saved[1] ? saved[0] : undefined;
+      this.splitMap.set(viewId, agreed ?? ulid(this.now()));
+      learned = true;
+    }
+    if (learned) await this.persistSession();
+  }
+
+  /**
    * Copies the window's tabs into its Space. Skipped while frozen or fenced, and abandoned if a
    * switch starts while it reads (the epoch check), so a half-switched window is never saved.
    */
-  async saveWindow(windowId: number, reason = 'autosave', explicit = false, opts: { ignoreFence?: boolean; missingAsDeferred?: boolean } = {}): Promise<void> {
+  async saveWindow(windowId: number, reason = 'autosave', explicit = false, opts: { ignoreFence?: boolean; missingAsDeferred?: boolean; guard?: () => void } = {}): Promise<{ hlc: string } | undefined> {
     const b = this.bindings.get(windowId);
-    if (!b || this.frozen() || (this.fences.has(windowId) && !opts.ignoreFence)) return;
+    if (!b || this.frozen() || (this.fences.has(windowId) && !opts.ignoreFence)) return undefined;
     const epoch = this.epochs.get(windowId) ?? 0;
     const win = await this.getWindow(windowId);
-    if (!win) return;
+    if (!win) return undefined;
     const space = await this.lib.get('spaces', b.spaceId);
-    if (!space || space.state === 2) { this.bindings.delete(windowId); this.unmanaged.add(windowId); await this.persistRuntime(); return; }
+    if (!space || space.state === 2) { this.bindings.delete(windowId); this.unmanaged.add(windowId); await this.persistRuntime(); return undefined; }
     await this.rememberWindow(windowId, win.tabs ?? []);
-    await this.applyTabs(b, win.tabs ?? [], reason, explicit, { epoch, missingAsDeferred: opts.missingAsDeferred });
+    return this.applyTabs(b, win.tabs ?? [], reason, explicit, { epoch, missingAsDeferred: opts.missingAsDeferred, guard: opts.guard });
   }
 
   /**
    * Writes a tab list into the binding's Space. The Space and its saved tabs are read inside the
-   * commit lock, so two writers never start from the same stale row.
+   * commit lock, so two writers never start from the same stale row. `guard` runs first, inside
+   * that lock, and may throw to refuse the write. Resolves to the library clock as this write left
+   * it (read before the lock is given up), or undefined when nothing was attempted.
    */
-  protected async applyTabs(b: Binding, all: Tab[], reason: string, explicit: boolean, opts: { epoch?: number; missingAsDeferred?: boolean }): Promise<void> {
+  protected async applyTabs(b: Binding, all: Tab[], reason: string, explicit: boolean, opts: { epoch?: number; missingAsDeferred?: boolean; guard?: () => void }): Promise<{ hlc: string } | undefined> {
     const tabs = all.filter((t) => !this.isFixture(t, b.spaceId) && !isNewTabUrl(this.tabUrl(t)));
     let wrote = false;
+    let hlc: string | undefined;
     await this.lib.commit(async (w) => {
+      opts.guard?.();
+      hlc = this.lib.libraryHlc();
       if (opts.epoch !== undefined && (this.epochs.get(b.windowId) ?? 0) !== opts.epoch) return; // a switch began
       const space = await w.get('spaces', b.spaceId);
       if (!space || space.state === 2) return;
       const records = await this.lib.tabsOf(b.spaceId);
       await this.syncGroups(b.spaceId, tabs, w);
+      await this.syncSplits(b, tabs, records);
       const live = tabs.map((t) => this.toLive(t));
       const plan = planReconcile(live, records, b.tabMap, new Set(b.deferredTabIds));
       // After a restart, pages that did not come back are kept as not loaded, never dropped.
@@ -968,10 +1149,11 @@ export class EngineCore {
         const fits = t.url.length <= MAX_URL_LENGTH;
         if (!fits && !recordId) continue;
         const title = redactShareKey(t.title).slice(0, 2048);
-        const fields = fits ? { url: t.url, strictUrlKey: strictUrlKey(t.url), looseUrlKey: looseUrlKey(t.url), title, pinned: t.pinned, tabGroupId: t.tabGroupId } : { pinned: t.pinned, tabGroupId: t.tabGroupId };
+        const place = { pinned: t.pinned, tabGroupId: t.tabGroupId, splitViewPairId: t.splitViewPairId };
+        const fields = fits ? { url: t.url, strictUrlKey: strictUrlKey(t.url), looseUrlKey: looseUrlKey(t.url), title, ...place } : place;
         const rec = recordId
           ? w.patch('tabs', byId.get(recordId)!, { ...fields, ...(t.favIconUrl && !t.favIconUrl.startsWith('data:') && t.favIconUrl.length < 2048 ? { favIconUrl: t.favIconUrl } : {}) })
-          : w.create('tabs', this.lib.tabFields(this.now(), b.spaceId, { url: t.url, title, pinned: t.pinned, tabGroupId: t.tabGroupId, order: 0, pinnedScope, favIconUrl: t.favIconUrl }));
+          : w.create('tabs', this.lib.tabFields(this.now(), b.spaceId, { url: t.url, title, pinned: t.pinned, tabGroupId: t.tabGroupId, splitViewPairId: t.splitViewPairId, order: 0, pinnedScope, favIconUrl: t.favIconUrl }));
         tabMap[t.chromeId] = rec.id;
         liveOrder.push(rec.id);
       }
@@ -994,13 +1176,20 @@ export class EngineCore {
       b.updatedAt = this.now();
       if (this.bindings.get(b.windowId) === b) this.persistRuntime(w);
       wrote = true;
+      hlc = this.lib.libraryHlc();
     });
     if (wrote) await this.snapshot(b.spaceId, b.shrink ? 'mass-shrink-guard' : reason, explicit || !!b.shrink);
+    return hlc === undefined ? undefined : { hlc };
   }
 
+  /** Records the Space as it is now: its tabs, the tab groups they use, and which tab was active. */
   async snapshot(spaceId: string, reason: string, explicit = false): Promise<void> {
-    const tabs: SnapshotTab[] = (await this.lib.tabsOf(spaceId)).map((t) => ({ id: t.id, url: t.url, title: t.title, pinned: t.pinned, ...(t.tabGroupId ? { tabGroupId: t.tabGroupId } : {}), ...(t.importedFrom ? { importedFrom: t.importedFrom } : {}) }));
-    await this.snaps.record(spaceId, tabs, reason, this.now(), explicit);
+    const records = await this.lib.tabsOf(spaceId);
+    const tabs: SnapshotTab[] = records.map((t) => ({ id: t.id, url: t.url, title: t.title, pinned: t.pinned, ...(t.tabGroupId ? { tabGroupId: t.tabGroupId } : {}), ...(t.splitViewPairId ? { splitViewPairId: t.splitViewPairId } : {}), ...(t.importedFrom ? { importedFrom: t.importedFrom } : {}) }));
+    const used = new Set(records.map((t) => t.tabGroupId).filter(Boolean));
+    const tabGroups: SnapshotTabGroup[] = (await this.lib.tabGroupsOf(spaceId)).filter((g) => used.has(g.id)).map((g) => ({ id: g.id, title: g.title, color: g.color, collapsed: g.collapsed }));
+    const activeTabId = (await this.lib.get('spaces', spaceId))?.activeTabId ?? null;
+    await this.snaps.record(spaceId, { tabs, tabGroups, activeTabId }, reason, this.now(), explicit);
   }
 
   // ------------------------------------------------------------------------------------------
@@ -1016,15 +1205,24 @@ export class EngineCore {
     const keep = homes[0];
     if (!keep) {
       const t = await soft(() => this.c.tabs.create({ windowId, url: this.homeUrl, pinned: true, index: 0, active: false }));
-      if (t?.id !== undefined) this.homeTabIds.set(windowId, t.id);
+      if (t?.id !== undefined) await this.noteHomeTab(windowId, t.id);
       return;
     }
-    this.homeTabIds.set(windowId, keep.id!);
+    await this.noteHomeTab(windowId, keep.id!);
     // Some Chromium forks share or resurrect pinned tabs: unpin extras before closing them.
     for (const extra of homes.slice(1)) { await soft(() => this.c.tabs.update(extra.id!, { pinned: false })); await soft(() => this.c.tabs.remove(extra.id!)); }
     if (!keep.pinned) await soft(() => this.c.tabs.update(keep.id!, { pinned: true }));
     if (keep.index !== 0) await soft(() => this.c.tabs.move(keep.id!, { index: 0 }));
     if (keep.discarded || (keep as Tab & { frozen?: boolean }).frozen || keep.status === 'unloaded') await soft(() => this.c.tabs.reload(keep.id!));
+  }
+
+  /** Remembers a window's Home Tab, on the binding too, where it survives a worker or extension restart. */
+  private async noteHomeTab(windowId: number, tabId: number): Promise<void> {
+    this.homeTabIds.set(windowId, tabId);
+    const b = this.bindings.get(windowId);
+    if (!b || b.homeTabId === tabId) return;
+    b.homeTabId = tabId;
+    await this.persistRuntime();
   }
 
   /** The person closed the Home Tab: put it back, but give up after two tries in ten seconds. */
@@ -1087,8 +1285,9 @@ export class EngineCore {
    * tab follows it, so closing or evicting it later never loses the page it last showed.
    * Returns true when the tab's current page is safely saved.
    */
-  async syncBackgroundTab(chromeTabId: number, known?: Tab): Promise<boolean> {
-    const e = this.vaultTabs.get(chromeTabId) ?? this.parked.get(chromeTabId);
+  async syncBackgroundTab(chromeTabId: number, known?: Tab, entry?: { tabId: string }): Promise<boolean> {
+    // `entry` names the saved tab for a tab that is in no registry yet (one about to be closed out of its window).
+    const e = entry ?? this.vaultTabs.get(chromeTabId) ?? this.parked.get(chromeTabId);
     if (!e) return false;
     const t = known ?? (await soft(() => this.c.tabs.get(chromeTabId)));
     const rec = await this.lib.get('tabs', e.tabId);
@@ -1177,7 +1376,8 @@ export class EngineCore {
       // Remember the last real page per window: shortcuts act on it, never on the Home Tab.
       const title = redactShareKey(tab.title ?? '').slice(0, 300);
       this.lastActive[info.windowId] = { chromeTabId: info.tabId, title };
-      this.recent = [{ chromeTabId: info.tabId, windowId: info.windowId, title }, ...this.recent.filter((r) => r.chromeTabId !== info.tabId)].slice(0, 8);
+      const owner = this.ownerOf(info.tabId);
+      this.recent = [{ chromeTabId: info.tabId, windowId: info.windowId, title, ...(owner ? { spaceId: owner.spaceId, tabId: owner.tabId } : {}) }, ...this.recent.filter((r) => r.chromeTabId !== info.tabId)].slice(0, 8);
       await this.persistSession();
     }
     this.scheduleEmit();
@@ -1186,7 +1386,10 @@ export class EngineCore {
   /** Prerender and instant navigation swap a tab for a new id: re-key every registry at once. */
   async onTabReplaced(addedTabId: number, removedTabId: number): Promise<void> {
     await this.ready;
-    for (const b of this.bindings.values()) if (b.tabMap[removedTabId] !== undefined) { b.tabMap[addedTabId] = b.tabMap[removedTabId]!; delete b.tabMap[removedTabId]; }
+    for (const b of this.bindings.values()) {
+      if (b.tabMap[removedTabId] !== undefined) { b.tabMap[addedTabId] = b.tabMap[removedTabId]!; delete b.tabMap[removedTabId]; }
+      if (b.homeTabId === removedTabId) b.homeTabId = addedTabId;
+    }
     const move = <V>(m: Map<number, V>) => { const v = m.get(removedTabId); if (v !== undefined) { m.delete(removedTabId); m.set(addedTabId, v); } };
     move(this.vaultTabs);
     move(this.parked);
@@ -1219,7 +1422,8 @@ export class EngineCore {
     }
     if (this.expectedWindowCloses.delete(windowId)) return;
     if (this.restoring) return this.noteStartupActivity();
-    if (!this.bindings.has(windowId) && !this.pendingClass.has(windowId) && !this.unmanaged.has(windowId)) return;
+    // A window Tabla was not tracking (an empty new-tab window) can be the last one too.
+    if (!this.bindings.has(windowId) && !this.pendingClass.has(windowId) && !this.unmanaged.has(windowId)) return this.closeVaultWithLastWindow();
     await this.beginShutdownFreeze(windowId);
   }
 
@@ -1238,6 +1442,7 @@ export class EngineCore {
     if (alarm.name === ALARM.startupDeadline && this.restoring) await this.checkStartup();
     if (alarm.name === ALARM.shutdownDeadline) await this.checkShutdown(true);
     if (alarm.name === ALARM.prune) { await this.lib.pruneUndo(); await this.lib.pruneWal(); }
+    if (alarm.name === ALARM.softClose) await this.pruneSoftClosed();
   }
 
   /** Text shown wherever the product names itself. */

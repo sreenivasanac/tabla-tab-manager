@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { SPACE_COLORS } from './constants';
+import { LOCAL_ONLY_FIELDS, SPACE_COLORS } from './constants';
 
 // The four synced entities. Objects are "loose": a field added by a newer build is kept as-is
 // when an older build reads and rewrites the record.
@@ -10,9 +10,12 @@ export const EntityStateSchema = z.union([z.literal(0), z.literal(1), z.literal(
 export type EntityState = z.infer<typeof EntityStateSchema>;
 
 export const SpaceColorSchema = z.enum(SPACE_COLORS);
-export const SpaceKindSchema = z.enum(['unclassified', 'work', 'knowledge']);
+/** Every Space is Work or Knowledge. A new or imported Space is Work until a person or the AI says otherwise. */
+export const SpaceKindSchema = z.enum(['work', 'knowledge']);
 export type SpaceKind = z.infer<typeof SpaceKindSchema>;
-export const SpaceKindSourceSchema = z.enum(['user', 'ai', 'default']);
+/** Who chose the kind: `default` (nobody yet; shown muted), the person, or the AI. */
+export const SpaceKindSourceSchema = z.enum(['default', 'user', 'ai']);
+export type SpaceKindSource = z.infer<typeof SpaceKindSourceSchema>;
 
 const hlcFields = {
   id: z.string().min(1),
@@ -70,6 +73,7 @@ const TabRecordShape = z.object({
   pinnedScope: z.enum(['window', 'space']),
   keepRunning: z.boolean(),
   tabGroupId: z.string().optional(),
+  /** Tabs shown side by side in one Split View share this id (Chrome 140+ reports it). */
   splitViewPairId: z.string().optional(),
   lastActiveAt: z.number(),
   /** Set on tabs created from a legacy Workona saved resource: these are never mirrored to Kosha. */
@@ -99,4 +103,20 @@ export interface EntityByStore {
   spaces: Space;
   tabs: TabRecord;
   tabGroups: TabGroupRecord;
+}
+
+/** An entity without the fields that belong to this browser profile only, and without their clocks. */
+export function stripLocalOnly<S extends EntityStore>(store: S, entity: EntityByStore[S]): Record<string, unknown> {
+  const drop = new Set<string>(LOCAL_ONLY_FIELDS[store]);
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(entity)) if (!drop.has(key)) out[key] = value;
+  out.fieldHlcs = Object.fromEntries(Object.entries(entity.fieldHlcs).filter(([key]) => !drop.has(key)));
+  return out;
+}
+
+/** Values a freshly restored or pulled entity gets for its local-only fields. */
+export function localOnlyDefaults(store: EntityStore, entity: Record<string, unknown>): Record<string, unknown> {
+  if (store === 'spaces') return { activeTabId: null, lastOpenedAt: typeof entity.createdAt === 'number' ? entity.createdAt : 0 };
+  if (store === 'tabs') return { lastActiveAt: 0 };
+  return {};
 }

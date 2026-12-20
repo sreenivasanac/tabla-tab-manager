@@ -20,7 +20,7 @@ export async function seedDemo(t: Tabla): Promise<{ windowId: number; spaceId: s
   await t.rpc({ type: 'IMPORT_WORKONA', rawJson: JSON.stringify(demoExport()), options: { includeEmptyArchived: true, importLegacyResourcesAsTabs: false } });
   const s = await t.rpc<any>({ type: 'GET_STATE' });
   const kinds = new Map(demoSpaces.map((d) => [d.name, d.kind]));
-  for (const sp of s.spaces) { const kind = kinds.get(sp.title); if (kind && kind !== 'unclassified') await t.rpc({ type: 'UPDATE_SPACE', spaceId: sp.id, patch: { spaceKind: kind } }); }
+  for (const sp of s.spaces) { const kind = kinds.get(sp.title); if (kind && kind !== 'default') await t.rpc({ type: 'UPDATE_SPACE', spaceId: sp.id, patch: { spaceKind: kind } }); }
   const windowId = await openWindow(t, tablaBuildTabs.map((tab, i) => `${t.site}/${encodeURIComponent(tab.title)}?n=${i === 5 ? 4 : i}`));
   const spaceId = await nameWindow(t, windowId, 'Tabla build');
   await t.rpc({ type: 'UPDATE_SPACE', spaceId, patch: { color: 'green', spaceKind: 'work' } });

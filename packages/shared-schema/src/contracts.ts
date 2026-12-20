@@ -1,11 +1,14 @@
 import { z } from 'zod';
 import { LAZY_MATERIALIZE_THRESHOLD, SCHEMA_VERSION, VAULT_MAX_LIVE_SPACES, VAULT_MAX_LIVE_TABS, DEFAULT_APPEARANCE, DEFAULT_THEME_ID } from './constants';
-import { EntityStateSchema, HlcSchema, SpaceColorSchema, SpaceGroupSchema, SpaceKindSchema, SpaceSchema, TabGroupRecordSchema, TabRecordSchema } from './entities';
-import type { Space, SpaceGroup, TabGroupRecord, TabRecord } from './entities';
+import { EntityStateSchema, HlcSchema, SpaceColorSchema, SpaceGroupSchema, SpaceKindSchema, SpaceSchema, TabGroupColorSchema, TabGroupRecordSchema, TabRecordSchema, stripLocalOnly } from './entities';
+import type { EntityByStore, EntityStore, Space, SpaceGroup, TabGroupRecord, TabRecord } from './entities';
+import { redactShareKey } from './url';
 import { ThemeSchemaV1, type ThemeV1 } from './theme';
 
 // ---------------------------------------------------------------------------------------------
-// Phase 3: sync server and cloud adapters
+// Phase 3: sync server and cloud adapters. DRAFT (v1-draft): these shapes, the bridge, the share
+// bundle and the Kosha envelope are typed so Phase 1 data stays compatible, but none is frozen
+// until its phase ships. Their fixtures live in tests/fixtures/draft-*.json.
 // ---------------------------------------------------------------------------------------------
 
 export const EncryptedPayloadV1 = z.object({
@@ -41,6 +44,19 @@ export const SyncEnvelopeV1 = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('pullResponse'), body: SyncPullResponseV1 }),
 ]);
 export type SyncEnvelope = z.infer<typeof SyncEnvelopeV1>;
+
+const SYNC_ENTITY_TYPE: Record<EntityStore, z.infer<typeof SyncEntityTypeSchema>> = { spaceGroups: 'group', spaces: 'space', tabs: 'tab', tabGroups: 'tabGroup' };
+
+/**
+ * The plain (not yet encrypted) sync item for an entity. Fields that belong to this browser profile
+ * only are left out, with their clocks, and a Tabla share link loses its key once more here, so no
+ * later code path can put either on the wire.
+ */
+export function toSyncItem<S extends EntityStore>(store: S, entity: EntityByStore[S]) {
+  const { id, hlc, state, ...payload } = stripLocalOnly(store, entity) as Record<string, unknown> & { id: string; hlc: string; state: 0 | 1 | 2 };
+  for (const key of ['url', 'title', 'strictUrlKey', 'looseUrlKey', 'favIconUrl']) if (typeof payload[key] === 'string') payload[key] = redactShareKey(payload[key] as string);
+  return { entityType: SYNC_ENTITY_TYPE[store], entityId: id, hlc, state, encrypted: false as const, payload };
+}
 
 // ---------------------------------------------------------------------------------------------
 // Phase 2: native messaging bridge to the Mac companion, and local folder sync
@@ -159,8 +175,12 @@ export interface RuntimeView {
   backup: BackupStatus;
   firstRunOffer: FirstRunOffer | null;
   lastActiveContentTabByWindow: Record<string, { chromeTabId: number; title: string; tabId?: string }>;
-  /** The content tab that was active before the current one, in any window (local, never synced). */
-  previousTab?: { chromeTabId: number; windowId: number; title: string; spaceId?: string };
+  /**
+   * The content tab that was active before the current one (local, never synced). `spaceId` and
+   * `tabId` name the Space and saved tab it belongs to now, wherever the browser tab sits (its own
+   * window, the Vault, a parked group); they are absent for a tab Tabla does not track.
+   */
+  previousTab?: { chromeTabId: number; windowId: number; title: string; spaceId?: string; tabId?: string };
   profileLabel: string;
   deviceId8: string;
   libraryHlc: string;
@@ -172,8 +192,10 @@ export interface FullState extends LibraryView { stateRev: number; runtime: Runt
 export interface StatePatch { type: 'STATE_PATCH'; stateRev: number; changed: Partial<LibraryView>; runtime: RuntimeView; toast?: UndoToast }
 export interface UndoToast { message: string; batchId?: string }
 
-export interface SnapshotTab { id: string; url: string; title: string; pinned: boolean; tabGroupId?: string; importedFrom?: 'workona-resource' }
-export interface SnapshotView { id: string; spaceId: string; at: number; reason: string; tabs: SnapshotTab[] }
+export interface SnapshotTab { id: string; url: string; title: string; pinned: boolean; tabGroupId?: string; splitViewPairId?: string; importedFrom?: 'workona-resource' }
+export interface SnapshotTabGroup { id: string; title: string; color: TabGroupRecord['color']; collapsed: boolean }
+/** One self-contained snapshot: everything needed to show or restore it is in the record itself. */
+export interface SnapshotView { id: string; spaceId: string; at: number; reason: string; activeTabId: string | null; tabGroups: SnapshotTabGroup[]; tabs: SnapshotTab[] }
 export interface UndoEntryView { batchId: string; at: number; label: string; undoneAt?: number; expiresAt: number }
 export interface ImportSummary {
   groups: number; spaces: number; archivedSpaces: number; skippedEmptyArchived: number; tabs: number; archivedTabs: number;
@@ -189,6 +211,8 @@ export interface DuplicateGroup { key: string; match: 'strict' | 'loose'; spaceI
 const id = z.string().min(1);
 const win = z.number().int();
 const hlcGuard = z.string().optional();
+/** Bulk destructive actions must say which library revision their preview was made from. */
+const hlcRequired = z.string();
 const SpacePatch = SpaceSchema.strip().pick({ title: true, description: true, color: true, groupId: true, order: true, spaceKind: true, koshaSyncEnabled: true }).partial();
 
 export const SwRpcRequestSchema = z.discriminatedUnion('type', [
@@ -199,7 +223,7 @@ export const SwRpcRequestSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('CLOSE_SPACE'), spaceId: id, windowId: win.optional() }),
   z.object({ type: z.literal('CLOSE_ALL_SPACES'), exceptWindowId: win.optional() }),
   z.object({ type: z.literal('CLOSE_ALL_UNSAVED_SPACES'), exceptWindowId: win.optional() }),
-  z.object({ type: z.literal('CLEAR_UNSAVED_CLOSED'), expectedLibraryHlc: hlcGuard }),
+  z.object({ type: z.literal('CLEAR_UNSAVED_CLOSED'), spaceIds: z.array(id), expectedLibraryHlc: hlcRequired }),
   z.object({ type: z.literal('CREATE_SPACE'), title: z.string(), groupId: id.nullable().optional(), color: SpaceColorSchema.optional(), isTemporary: z.boolean().optional(), spaceKind: SpaceKindSchema.optional(), openInWindowId: win.optional(), fromTabIds: z.array(id).optional(), fromSpaceId: id.optional() }),
   z.object({ type: z.literal('UPDATE_SPACE'), spaceId: id, patch: SpacePatch, expectedLibraryHlc: hlcGuard }),
   z.object({ type: z.literal('DUPLICATE_SPACE'), spaceId: id }),
@@ -208,7 +232,8 @@ export const SwRpcRequestSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('CREATE_GROUP'), title: z.string() }),
   z.object({ type: z.literal('UPDATE_GROUP'), groupId: id, patch: SpaceGroupSchema.strip().pick({ title: true, order: true, collapsed: true }).partial() }),
   z.object({ type: z.literal('DELETE_GROUP'), groupId: id }),
-  z.object({ type: z.literal('MOVE_TABS'), tabIds: z.array(id), fromSpaceId: id, toSpaceId: id, copy: z.boolean().optional(), openInWindowId: win.optional() }),
+  z.object({ type: z.literal('MOVE_TABS'), tabIds: z.array(id), fromSpaceId: id, toSpaceId: id, toIndex: z.number().int().min(0).optional(), copy: z.boolean().optional(), openInWindowId: win.optional() }),
+  z.object({ type: z.literal('REORDER_TABS'), spaceId: id, orderedIds: z.array(id) }),
   z.object({ type: z.literal('MOVE_CHROME_TAB'), chromeTabId: z.number().int(), toSpaceId: id, copy: z.boolean().optional() }),
   z.object({ type: z.literal('CLOSE_TABS'), tabIds: z.array(id), spaceId: id }),
   z.object({ type: z.literal('SORT_TABS'), spaceId: id, by: z.enum(['title', 'domain']) }),
@@ -225,11 +250,10 @@ export const SwRpcRequestSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('PREVIEW_WORKONA'), rawJson: z.string() }),
   z.object({ type: z.literal('IMPORT_WORKONA'), rawJson: z.string(), options: z.object({ includeEmptyArchived: z.boolean(), importLegacyResourcesAsTabs: z.boolean() }) }),
   z.object({ type: z.literal('LIST_DUPLICATES'), spaceId: id.optional() }),
-  z.object({ type: z.literal('APPLY_DUPLICATE_CLEANUP'), removals: z.array(id), match: z.enum(['strict', 'loose']).optional() }),
-  z.object({ type: z.literal('FOCUS_CHROME_TAB'), chromeTabId: z.number().int() }),
-  z.object({ type: z.literal('EXPORT_BACKUP'), download: z.boolean().optional() }),
+  z.object({ type: z.literal('APPLY_DUPLICATE_CLEANUP'), removals: z.array(id), match: z.enum(['strict', 'loose']).optional(), expectedLibraryHlc: hlcRequired }),
+  z.object({ type: z.literal('FOCUS_CHROME_TAB'), chromeTabId: z.number().int(), windowId: win.optional() }),
+  z.object({ type: z.literal('EXPORT_BACKUP'), download: z.boolean().optional(), includeHistory: z.boolean().optional() }),
   z.object({ type: z.literal('RESTORE_BACKUP'), rawJson: z.string(), expectedLibraryHlc: hlcGuard }),
-  z.object({ type: z.literal('CUSTOM_BACKUP_DIR_SET'), label: z.string().optional() }),
   z.object({ type: z.literal('RECORD_FRECENCY'), looseUrlKey: z.string() }),
   z.object({ type: z.literal('LIST_FRECENCY') }),
   z.object({ type: z.literal('LIST_SEARCH_SNAPSHOT_TABS') }),
@@ -266,16 +290,37 @@ export const McpTools = {
 // Backup file
 // ---------------------------------------------------------------------------------------------
 
-const BackupFileShape = z.object({
+// A backup is the library and nothing else: the four entity lists with their ids, order, groups,
+// flags and unnamed (temporary) Spaces, and snapshot history only when the person asked for it.
+// It never holds what belongs to one browser profile: no device id to adopt (deviceId8 only names
+// where the file came from; a restore keeps the destination's own), no window bindings, no Vault
+// window id, no switch log, no sync cursors, and none of LOCAL_ONLY_FIELDS.
+const BackupSnapshotV1 = z.looseObject({
+  id: id,
+  spaceId: id,
+  createdAt: z.number(),
+  reason: z.string(),
+  activeTabId: z.string().nullable(),
+  tabGroups: z.array(z.looseObject({ id: id, title: z.string(), color: TabGroupColorSchema, collapsed: z.boolean() })),
+  tabs: z.array(z.looseObject({ id: id, url: z.string().max(8192), title: z.string(), pinned: z.boolean() })),
+});
+export type BackupSnapshot = z.infer<typeof BackupSnapshotV1>;
+
+const BackupShape = z.object({
   schemaVersion: z.literal(SCHEMA_VERSION),
   app: z.literal('tabla'),
   exportedAt: z.number(),
   deviceId8: z.string(),
   profileLabel: z.string(),
   spaceGroups: z.array(SpaceGroupSchema),
-  spaces: z.array(SpaceSchema),
-  tabs: z.array(TabRecordSchema),
+  // Local-only fields are absent from a file written by this build and ignored in any other.
+  spaces: z.array(SpaceSchema.partial({ activeTabId: true, lastOpenedAt: true })),
+  tabs: z.array(TabRecordSchema.partial({ lastActiveAt: true })),
   tabGroups: z.array(TabGroupRecordSchema),
+  /** Per-Space snapshot history, present only in an export that asked for it. */
+  snapshots: z.array(BackupSnapshotV1).optional(),
 });
-export const BackupFileV1 = BackupFileShape.loose();
-export type BackupFile = z.infer<typeof BackupFileShape>;
+export const BackupV1 = BackupShape.loose();
+export type Backup = z.infer<typeof BackupShape>;
+/** Keys that must never appear at the top level of a backup file. */
+export const BACKUP_EXCLUDED_KEYS = ['deviceId', 'windowBindings', 'vaultWindowId', 'vaultTabs', 'wal', 'syncCursors', 'pushedHlcByBackend'] as const;

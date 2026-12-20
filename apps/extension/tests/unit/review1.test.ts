@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { BackupFileV1 } from '@tabla/shared-schema';
+import { BackupV1 } from '@tabla/shared-schema';
 import { DEFAULT_FILTERS, SearchIndex } from '../../src/search';
 import { homeTabs, installed, namedSpace, pages, rpc, spaces, startWorker, tabUrls, u, unsavedClosed, urls, type World } from './harness';
 
@@ -169,7 +169,7 @@ describe('private and ineligible windows', () => {
     const tab = w.fx.windows.get(a.windowId)!.tabs.find((t) => t.url === u('a/0'))!;
     await w.fx.userNavigate(tab.id, u('x'.repeat(8300)));
     await w.fx.advance(2000);
-    expect(BackupFileV1.safeParse(await w.engine.backup.payload()).success).toBe(true);
+    expect(BackupV1.safeParse(await w.engine.backup.payload()).success).toBe(true);
     expect(await tabUrls(w.engine, a.spaceId)).toEqual(urls('a', 2)); // the last address that fits is kept
   });
 });
@@ -229,7 +229,7 @@ describe('tabs that change while out of sight', () => {
     expect(removals).toHaveLength(1);
     const dupTab = w.fx.windows.get(a.windowId)!.tabs.filter((t) => t.url === u('same'))[1]!;
     await w.fx.userNavigate(dupTab.id, u('unique'));
-    await rpc(w.engine, { type: 'APPLY_DUPLICATE_CLEANUP', removals });
+    await rpc(w.engine, { type: 'APPLY_DUPLICATE_CLEANUP', removals, expectedLibraryHlc: w.engine.lib.libraryHlc() });
     await w.fx.advance(2000);
     expect(pages(w, a.windowId)).toContain(u('unique'));
     expect(await tabUrls(w.engine, a.spaceId)).toContain(u('unique'));

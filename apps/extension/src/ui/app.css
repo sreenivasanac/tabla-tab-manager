@@ -82,6 +82,19 @@ input.ed{outline:none;width:100%}
 .sb-scroll,.work,.card.scroll,.hl,.mbody,.pal-list{scrollbar-width:thin;scrollbar-color:color-mix(in oklab,var(--text) 22%,transparent) transparent}
 .pal-list{max-height:min(52vh,440px);overflow-y:auto}
 
+/* dragging tabs: the handle, where a row will land, and what a drop will go into */
+.tr .grip{position:static;flex:none;width:16px;height:24px;margin:0 -6px 0 -8px;border-radius:4px;background:none;border:0;padding:0;cursor:grab;opacity:0;display:grid;place-items:center}
+.tr:hover .grip,.tr .grip:focus-visible{opacity:1}
+.tr .grip:active{cursor:grabbing}
+.tr.dragging{opacity:.45}
+.tr.drop-before::after,.tr.drop-after::after{content:"";position:absolute;left:8px;right:8px;height:2px;border-radius:1px;background:var(--accent);pointer-events:none}
+.tr.drop-before::after{top:-1px}
+.tr.drop-after::after{bottom:-1px}
+.row.drop{background:var(--accent-soft);outline:1.5px solid var(--accent);outline-offset:-1.5px}
+.sec-h .ib.plus.drop{background:var(--accent);color:var(--accent-ink)}
+/* a type nobody has chosen yet reads as a quiet default */
+.pill.kind-default{color:var(--text-muted);border-style:dashed}
+
 /* density */
 :root[data-density=compact] .tr{height:34px}
 :root[data-density=compact] .row{height:28px}

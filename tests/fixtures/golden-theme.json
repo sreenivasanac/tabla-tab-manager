@@ -5,11 +5,8 @@
   "fontFamily": "Inter",
   "fontSizePx": 14,
   "density": "comfortable",
-  "colors": { "sidebar": "#2A2E38", "canvas": "#1F2023", "surface": "#151618", "surfaceRaised": "#25272C", "text": "#ECEDF0", "textMuted": "#A1A6B1", "border": "#33363E", "accent": "#7F8CFF" },
   "variants": {
-    "dark": { "sidebar": "#2A2E38", "canvas": "#1F2023", "surface": "#151618", "surfaceRaised": "#25272C", "text": "#ECEDF0", "textMuted": "#A1A6B1", "border": "#33363E", "accent": "#7F8CFF", "accentInk": "#0E1030",
-      "spaceColors": { "red": "#E5534B", "purple": "#9D7BEA", "orange": "#E8913A", "green": "#3FB86B", "magenta": "#D95BA8", "teal": "#2EB5A8", "blue": "#5B8DEF", "neutral": "#8B8F98" } },
-    "light": { "sidebar": "#E9ECF2", "canvas": "#F5F6F8", "surface": "#FFFFFF", "surfaceRaised": "#FFFFFF", "text": "#1C1F26", "textMuted": "#525865", "border": "#DFE2E8", "accent": "#4B57D1", "accentInk": "#FFFFFF",
-      "spaceColors": { "red": "#C93A33", "purple": "#7550D0", "orange": "#C26A12", "green": "#22894A", "magenta": "#B33A84", "teal": "#13867B", "blue": "#2F65D2", "neutral": "#727780" } }
+    "dark": { "sidebar": "#2A2E38", "canvas": "#1F2023", "surface": "#151618", "surfaceRaised": "#25272C", "text": "#ECEDF0", "textMuted": "#A1A6B1", "border": "#33363E", "accent": "#7F8CFF", "accentInk": "#0E1030" },
+    "light": { "sidebar": "#E9ECF2", "canvas": "#F5F6F8", "surface": "#FFFFFF", "surfaceRaised": "#FFFFFF", "text": "#1C1F26", "textMuted": "#525865", "border": "#DFE2E8", "accent": "#4B57D1", "accentInk": "#FFFFFF" }
   }
 }

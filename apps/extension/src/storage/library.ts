@@ -1,4 +1,4 @@
-import { LOCK, UNDO_RETENTION_DAYS, createHlcClock, patchChanges, stampNew, stampPatch, type EntityByStore, type EntityStore, type HlcClock, type LibraryView, type TabGroupRecord, type TabRecord } from '@tabla/shared-schema';
+import { LOCK, UNDO_RETENTION_DAYS, createHlcClock, patchChanges, patchChangesSynced, stampNew, stampPatch, type EntityByStore, type EntityStore, type HlcClock, type LibraryView, type TabGroupRecord, type TabRecord } from '@tabla/shared-schema';
 import type { Platform } from '../platform';
 import type { Db, UndoOp, UndoRow } from './db';
 import { groupFields, newId, spaceFields, tabFields } from './fields';
@@ -40,9 +40,10 @@ export class Writer {
     const k = this.key(store, entity.id);
     const existing = this.ops.get(k);
     const base = (existing?.post ?? entity) as EntityByStore[S];
-    // Check before minting a clock: a save that changes nothing must not move the library revision.
+    // Check before minting a clock: a save that changes nothing must not move the library revision,
+    // and neither must a change to fields that belong to this browser profile only.
     if (!patchChanges(base, patch)) return base;
-    const post = stampPatch(base, patch, this.lib.hlc.tick());
+    const post = stampPatch(base, patch, patchChangesSynced(base, patch) ? this.lib.hlc.tick() : base.hlc);
     this.ops.set(k, { store, pre: existing ? existing.pre : entity, post });
     return post;
   }
@@ -165,6 +166,22 @@ export class Library {
     let skipped = 0;
     const spaces = new Set<string>();
     await this.commit(async (w) => {
+      const changedSince = (cur: Record<string, unknown>, op: UndoOp, fields: string[]) => fields.some((f) => (cur.fieldHlcs as Record<string, string>)[f] !== (op.post.fieldHlcs as Record<string, string>)[f]);
+      // First decide which of the Spaces this operation created must stay. A Space that was renamed,
+      // recoloured or retyped later is someone's work now. So is one that holds a tab this operation
+      // did not create, or one of its own tabs that has since been taken to another page: removing
+      // the Space would take that tab out of sight. Such a Space is left whole, with every tab the
+      // operation put in it, and never ends up deleted around a tab that is still live.
+      const mine = new Map(row.ops.filter((o) => o.store === 'tabs' && o.pre === null).map((o) => [o.id, o]));
+      const keptSpaces = new Set<string>();
+      for (const op of row.ops) {
+        if (op.store !== 'spaces' || op.pre !== null) continue;
+        const cur = (await w.get('spaces', op.id)) as Record<string, unknown> | undefined;
+        if (!cur) continue;
+        const tabs = await this.tabsOf(op.id);
+        const worked = tabs.some((t) => { const made = mine.get(t.id); return !made || changedSince(t as unknown as Record<string, unknown>, made, ['url']); });
+        if (cur.state !== op.post.state || worked || changedSince(cur, op, ['title', 'color', 'spaceKind', 'groupId'])) keptSpaces.add(op.id);
+      }
       for (const op of row.ops) {
         const cur = (await w.get(op.store, op.id)) as Record<string, unknown> | undefined;
         if (!cur) { skipped += 1; continue; }
@@ -173,19 +190,11 @@ export class Library {
         const patch: Record<string, unknown> = {};
         if (op.pre === null) {
           // The operation created this entity: undo removes it unless it was removed, restored or
-          // edited since. A Space that was renamed, recoloured or retyped later is someone's work now;
-          // one that holds tabs this operation did not create, and is not open in a window, would
-          // take those tabs out of sight with it. Both are left in place and reported as skipped.
-          const changedSince = (fields: string[]) => fields.some((f) => (cur.fieldHlcs as Record<string, string>)[f] !== (op.post.fieldHlcs as Record<string, string>)[f]);
+          // edited since, or it belongs to a Space that stays (see above).
           let keep = cur.state !== op.post.state;
-          if (!keep && op.store === 'spaces') {
-            // Open or closed: a Space that holds tabs this operation did not create keeps them visible.
-            const mine = new Set(row.ops.filter((o) => o.store === 'tabs').map((o) => o.id));
-            const foreignTabs = (await this.tabsOf(op.id)).some((t) => !mine.has(t.id));
-            keep = foreignTabs || changedSince(['title', 'color', 'spaceKind', 'groupId']);
-          }
+          if (!keep && op.store === 'spaces') keep = keptSpaces.has(op.id);
           // A created tab that was moved to another Space or now shows another page is someone's work.
-          if (!keep && op.store === 'tabs') keep = changedSince(['spaceId', 'url']);
+          if (!keep && op.store === 'tabs') keep = changedSince(cur, op, ['spaceId', 'url']) || keptSpaces.has(cur.spaceId as string);
           if (keep) skipped += 1;
           else patch.state = 2;
         } else {

@@ -35,7 +35,7 @@ describe('re-bind scoring', () => {
   it('lazy restart: a window holding only the loaded part of a 31/40/78-tab Space still matches it', () => {
     for (const total of [31, 40, 78]) {
       const all = Array.from({ length: total }, (_, i) => `t${i}`);
-      const { load, defer } = pickMaterialized(all, `t${Math.floor(total / 2)}`, 30, 15);
+      const { load, defer } = pickMaterialized(all.map((id) => ({ id })), `t${Math.floor(total / 2)}`, 30, 15);
       expect(load).toHaveLength(16);
       expect(load.length + defer.length).toBe(total);
       const loadedKeys = load.map((id) => tabKey(false, `https://example.com/${id}`));
@@ -132,11 +132,41 @@ describe('ordering', () => {
 
   it('loads everything for a small Space and a window around the active tab for a big one', () => {
     const ids = Array.from({ length: 78 }, (_, i) => `t${i}`);
-    expect(pickMaterialized(ids.slice(0, 30), null, 30, 15)).toEqual({ load: ids.slice(0, 30), defer: [] });
-    const first = pickMaterialized(ids, null, 30, 15);
+    const cand = ids.map((id) => ({ id }));
+    expect(pickMaterialized(cand.slice(0, 30), null, 30, 15)).toEqual({ load: ids.slice(0, 30), defer: [] });
+    const first = pickMaterialized(cand, null, 30, 15);
     expect(first.load).toEqual(ids.slice(0, 16));
-    const last = pickMaterialized(ids, 't77', 30, 15);
+    const last = pickMaterialized(cand, 't77', 30, 15);
     expect(last.load).toEqual(ids.slice(62));
-    expect(pickMaterialized(ids, 't40', 30, 15).load).toContain('t40');
+    expect(pickMaterialized(cand, 't40', 30, 15).load).toContain('t40');
+  });
+
+  it('never cuts a tab group or a Split View pair in two at the lazy cut-off', () => {
+    const ids = Array.from({ length: 60 }, (_, i) => `t${i}`);
+    // Active tab t0 loads t0..t15. A group spans t14..t19 and a pair spans t15 and t16.
+    const grouped = ids.map((id, i) => ({ id, ...(i >= 14 && i <= 19 ? { tabGroupId: 'G' } : {}), ...(i === 15 || i === 16 ? { splitViewPairId: 'P' } : {}) }));
+    const { load, defer } = pickMaterialized(grouped, 't0', 30, 15);
+    expect(load).toEqual(ids.slice(0, 20)); // the whole group came along, in saved order
+    expect(defer).toEqual(ids.slice(20));
+    // A pair on the edge brings its other half; a group that the pair reaches into comes too.
+    const chained = ids.map((id, i) => ({ id, ...(i === 15 || i === 30 ? { splitViewPairId: 'P' } : {}), ...(i >= 30 && i <= 32 ? { tabGroupId: 'H' } : {}) }));
+    expect(pickMaterialized(chained, 't0', 30, 15).load).toEqual([...ids.slice(0, 16), 't30', 't31', 't32']);
+    // Clusters outside the window stay unloaded, whole.
+    const far = ids.map((id, i) => ({ id, ...(i >= 40 && i <= 45 ? { tabGroupId: 'F' } : {}) }));
+    expect(pickMaterialized(far, 't0', 30, 15).load).toEqual(ids.slice(0, 16));
+  });
+
+  it('property: a cluster is always loaded whole or not at all, and nothing is lost or repeated', () => {
+    fc.assert(fc.property(fc.integer({ min: 31, max: 90 }), fc.array(fc.tuple(fc.nat(89), fc.integer({ min: 1, max: 6 })), { maxLength: 6 }), fc.nat(89), (n, groups, active) => {
+      const tabs = Array.from({ length: n }, (_, i) => ({ id: `t${i}` } as { id: string; tabGroupId?: string }));
+      groups.forEach(([start, len], g) => { for (let i = start; i < Math.min(n, start + len); i++) tabs[i]!.tabGroupId ??= `g${g}`; });
+      const { load, defer } = pickMaterialized(tabs, `t${active % n}`, 30, 15);
+      expect([...load, ...defer].sort()).toEqual(tabs.map((t) => t.id).sort());
+      const loaded = new Set(load);
+      for (const g of new Set(tabs.map((t) => t.tabGroupId).filter(Boolean))) {
+        const members = tabs.filter((t) => t.tabGroupId === g);
+        expect(new Set(members.map((t) => loaded.has(t.id))).size).toBe(1);
+      }
+    }));
   });
 });

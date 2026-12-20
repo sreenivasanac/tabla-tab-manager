@@ -1,6 +1,5 @@
 import { useEffect, useState, type CSSProperties } from 'react';
-import { openDB } from 'idb';
-import { BUILT_IN_THEMES, THEME_FONTS, type ShortcutBinding, type ThemeMode, type ThemeRole, type ThemeV1 } from '@tabla/shared-schema';
+import { BUILT_IN_THEMES, THEME_FONTS, themeSpaceColors, type ShortcutBinding, type ThemeMode, type ThemeRole, type ThemeV1 } from '@tabla/shared-schema';
 import { DEFAULT_SHORTCUTS, SHORTCUT_LABELS, bindingsWith, conflictOf, formatShortcut, fromEvent, isModifierOnly, type ShortcutAction } from '../config/shortcuts';
 import { act, useUiCtx } from './context';
 import { Icon, Modal, Seg, Toggle, downloadText, pickTextFile, plural, relativeTime } from './kit';
@@ -17,13 +16,13 @@ function Line({ title, note, children }: { title: string; note?: string; childre
 }
 
 function ThemeMini({ theme, mode }: { theme: ThemeV1; mode: ThemeMode }) {
-  const c = { ...theme.colors, ...theme.variants[mode] };
+  const c = theme.variants[mode];
   const bar = (color: string, width: string, extra: CSSProperties = {}) => <span style={{ background: color, width, ...extra }} />;
   return (
     <div className="mini" style={{ background: c.canvas }} aria-hidden="true">
-      <div className="ms" style={{ background: c.sidebar }}>{bar(c.textMuted!, '70%')}{bar(c.text!, '85%')}{bar(c.textMuted!, '60%')}{bar(c.textMuted!, '75%')}</div>
-      <div className="mm"><div className="bar" style={{ background: theme.variants[mode].spaceColors.green }} />{bar(c.text!, '50%', { height: 6, borderRadius: 3 })}
-        <div className="cd" style={{ background: c.surface }}>{bar(c.text!, '80%')}{bar(c.textMuted!, '65%')}{bar(c.accent!, '40%')}</div></div>
+      <div className="ms" style={{ background: c.sidebar }}>{bar(c.textMuted, '70%')}{bar(c.text, '85%')}{bar(c.textMuted, '60%')}{bar(c.textMuted, '75%')}</div>
+      <div className="mm"><div className="bar" style={{ background: themeSpaceColors(theme, mode).green }} />{bar(c.text, '50%', { height: 6, borderRadius: 3 })}
+        <div className="cd" style={{ background: c.surface }}>{bar(c.text, '80%')}{bar(c.textMuted, '65%')}{bar(c.accent, '40%')}</div></div>
     </div>
   );
 }
@@ -43,7 +42,7 @@ function Appearance() {
     const text = await pickTextFile();
     if (text === null) return;
     try { await rpc({ type: 'UPDATE_THEME', customTheme: JSON.parse(text) }, { quiet: true }); showToast({ message: 'Theme applied' }); }
-    catch (err) { setError(err instanceof RpcFailure && err.code === 'SCHEMA_VERSION' ? err.message : 'That file is not a valid Tabla theme. Colours must be #rrggbb or oklch(). Nothing was changed.'); }
+    catch (err) { setError(err instanceof RpcFailure && err.code === 'SCHEMA_VERSION' ? err.message : 'That file is not a theme Tabla can read. It needs the eight base colours for Dark and Light (or one flat "colors" list), each as #rrggbb or oklch(). Nothing was changed.'); }
   };
   return (
     <>
@@ -64,8 +63,12 @@ function Appearance() {
       <div className="fld"><label>Colors ({mode})</label>
         <div className="swatches">
           {ROLES.map(([label, role]) => {
-            const value = theme.variants[mode][role] ?? theme.colors[role];
-            return <label key={role} className="swt"><i style={{ '--v': value } as CSSProperties} />{label}<input type="color" aria-label={`${label} colour`} value={/^#[0-9a-f]{6}$/i.test(value) ? value : '#888888'} onChange={(e) => custom((t) => ({ ...t, variants: { ...t.variants, [mode]: { ...t.variants[mode], [role]: e.target.value.toUpperCase() } } }))} /></label>;
+            const value = theme.variants[mode][role];
+            return <label key={role} className="swt"><i style={{ '--v': value } as CSSProperties} />{label}<input type="color" aria-label={`${label} colour`} value={/^#[0-9a-f]{6}$/i.test(value) ? value : '#888888'} onChange={(e) => custom((t) => {
+              // A new accent needs a new ink on top of it: drop the old one and let contrast pick.
+              const { accentInk, ...rest } = t.variants[mode];
+              return { ...t, variants: { ...t.variants, [mode]: { ...(role === 'accent' ? rest : { ...rest, ...(accentInk ? { accentInk } : {}) }), [role]: e.target.value.toUpperCase() } } };
+            })} /></label>;
           })}
         </div>
         <span className="hint">Changing a colour, the font, size or density saves a custom theme. Dark and Light keep separate colours.</span>
@@ -129,59 +132,35 @@ function Shortcuts() {
   );
 }
 
-type DirHandle = { name: string; queryPermission(o: { mode: string }): Promise<string>; requestPermission(o: { mode: string }): Promise<string>; getFileHandle(name: string, o: { create: boolean }): Promise<{ createWritable(): Promise<{ write(d: string): Promise<void>; close(): Promise<void> }> }> };
-/** The one write the page makes itself: a directory handle cannot cross to the service worker by message. */
-async function metaStore() { return openDB('tabla_db'); }
+type DirHandle = { name: string; getFileHandle(name: string, o: { create: boolean }): Promise<{ createWritable(): Promise<{ write(d: string): Promise<void>; close(): Promise<void> }> }> };
 
 function Backups() {
   const rt = useUi((x) => x.runtime)!;
   const ui = useUiCtx();
   const [label, setLabel] = useState(rt.profileLabel);
-  const [dir, setDir] = useState<{ name: string; granted: boolean } | null>(null);
+  const [history, setHistory] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const backup = rt.backup;
   const folder = `Tabla/${rt.profileLabel.trim().replace(/[^A-Za-z0-9._-]+/g, '-') || 'Chromium'}-${rt.deviceId8}`;
   const shownPath = backup.path ?? `Downloads/${folder}`;
-  useEffect(() => {
-    void (async () => {
-      const db = await metaStore();
-      const h = (await db.get('meta', 'customBackupDirHandle')) as DirHandle | undefined;
-      db.close();
-      if (h) setDir({ name: h.name, granted: (await h.queryPermission({ mode: 'readwrite' })) === 'granted' });
-    })().catch(() => undefined);
-  }, []);
-  const writeCustom = async (ask: boolean) => {
-    const db = await metaStore();
-    const h = (await db.get('meta', 'customBackupDirHandle')) as DirHandle | undefined;
-    db.close();
-    if (!h) return;
-    let state = await h.queryPermission({ mode: 'readwrite' });
-    if (state !== 'granted' && ask) state = await h.requestPermission({ mode: 'readwrite' });
-    setDir({ name: h.name, granted: state === 'granted' });
-    if (state !== 'granted') return;
-    // The file is named after this profile, so two profiles pointed at one folder never overwrite
-    // each other, and it is the same validated content as the Downloads backup.
-    const { json, fileName } = await rpc<{ json: string; fileName: string }>({ type: 'EXPORT_BACKUP', download: false });
-    const file = await (await h.getFileHandle(fileName, { create: true })).createWritable();
-    await file.write(json);
-    await file.close();
-  };
-  const pickDir = async () => {
-    const picker = (window as unknown as { showDirectoryPicker?: (o: { mode: string }) => Promise<DirHandle> }).showDirectoryPicker;
-    if (!picker) return setError('This browser cannot pick a folder here. Backups keep going to Downloads.');
-    try {
-      const h = await picker({ mode: 'readwrite' });
-      const db = await metaStore();
-      await db.put('meta', h, 'customBackupDirHandle');
-      db.close();
-      await rpc({ type: 'CUSTOM_BACKUP_DIR_SET', label: h.name });
-      await writeCustom(false);
-    } catch (err) { if ((err as Error).name !== 'AbortError') setError(`The copy to your chosen folder failed: ${(err as Error).message}`); }
-  };
-  const backUpNow = async () => {
+  /**
+   * A one-off export into a folder the person picks now. The folder is asked for each time and is
+   * not remembered: nothing but the service worker ever writes to Tabla's database.
+   */
+  const exportToFolder = async () => {
     setError(null);
-    await rpc({ type: 'EXPORT_BACKUP' }).catch(() => undefined);
-    await writeCustom(true).catch((err) => setError(`The copy to your chosen folder failed: ${(err as Error).message}`));
+    const picker = (window as unknown as { showDirectoryPicker?: (o: { mode: string }) => Promise<DirHandle> }).showDirectoryPicker;
+    if (!picker) return setError('This browser cannot pick a folder here. Use Back up now: it writes to Downloads.');
+    try {
+      const dir = await picker({ mode: 'readwrite' });
+      // The file is named after this profile, so two profiles exported to one folder never overwrite
+      // each other, and it is the same validated content as the Downloads backup.
+      const { json, fileName } = await rpc<{ json: string; fileName: string }>({ type: 'EXPORT_BACKUP', download: false, includeHistory: history }, { quiet: true });
+      const file = await (await dir.getFileHandle(fileName, { create: true })).createWritable();
+      await file.write(json);
+      await file.close();
+      showToast({ message: `Exported to ${dir.name}/${fileName}` });
+    } catch (err) { if ((err as Error).name !== 'AbortError') setError(`The export did not finish: ${(err as Error).message}`); }
   };
   const restore = async () => {
     setError(null);
@@ -193,7 +172,7 @@ function Backups() {
   return (
     <>
       <h3>Backups and import</h3>
-      <Line title="Hourly backup" note="Writes latest.json, prev-good.json and 14 daily files"><Toggle on={rt.settings.backupEnabled} onChange={(v) => act.settings({ backupEnabled: v })} label="Hourly backup" /></Line>
+      <Line title="Hourly backup" note="Writes latest.json and one dated file a day (14 kept)"><Toggle on={rt.settings.backupEnabled} onChange={(v) => act.settings({ backupEnabled: v })} label="Hourly backup" /></Line>
       <div className="fld"><label htmlFor="plabel">Profile label</label>
         <div className="inp"><input id="plabel" value={label} maxLength={40} onChange={(e) => setLabel(e.target.value)} onBlur={() => { if (label.trim() && label.trim() !== rt.profileLabel) act.settings({ profileLabel: label.trim() }); }} onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }} /></div>
         <span className="hint">Names this browser profile's backup folder. Renaming starts a new folder; the old one stays.</span>
@@ -202,12 +181,11 @@ function Backups() {
         <span className="hint num">{backup.state === 'interrupted' ? 'Backup paused: Chrome did not finish the last file. ' : ''}{backup.lastAt ? `Last backup ${relativeTime(backup.lastAt)} · ${Math.round((backup.bytes ?? 0) / 1024).toLocaleString()} KB` : 'No backup written yet'}{rt.storage ? ` · ${mb(rt.storage.usageBytes)} stored in this browser${rt.storage.persisted ? ' (protected from automatic clearing)' : ''}` : ''}</span>
         {backup.priorFolders.length > 0 && <span className="hint">Earlier folders, still on disk: {backup.priorFolders.map((f) => `Downloads/${f}/`).join(', ')}</span>}
       </div>
-      <Line title="Copy to a folder you choose when you press Back up now" note={dir ? `${dir.name}${dir.granted ? '' : ' · permission needed again'}` : 'Optional. The hourly backup always goes to Downloads.'}>
-        {dir && !dir.granted ? <button className="btn sm" onClick={() => void writeCustom(true)}>Allow again</button> : <button className="btn sm" onClick={() => void pickDir()}>{dir ? 'Change…' : 'Choose folder…'}</button>}
-      </Line>
+      <Line title="Include snapshot history in a folder export" note="Makes the file larger. The hourly backup never includes it."><Toggle on={history} onChange={setHistory} label="Include snapshot history in a folder export" /></Line>
       {error && <p className="err-text" role="alert">{error}</p>}
       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-        <button className="btn primary" onClick={() => void backUpNow()}><Icon name="download" sm />Back up now</button>
+        <button className="btn primary" onClick={() => void rpc({ type: 'EXPORT_BACKUP' }).catch(() => undefined)}><Icon name="download" sm />Back up now</button>
+        <button className="btn" onClick={() => void exportToFolder()}>Export backup to folder…</button>
         <button className="btn" onClick={() => void restore()}><Icon name="upload" sm />Restore from a Tabla backup…</button>
         <button className="btn" onClick={() => ui.open({ kind: 'import' })}>Import from Workona…</button>
       </div>
@@ -244,7 +222,7 @@ export function Settings({ initialTab }: { initialTab?: string }) {
             </div>
             <div className="fld"><label>When you switch spaces</label>
               <Seg label="Switch mode" value={st.switchMode} onChange={(v) => act.settings({ switchMode: v })} options={[{ value: 'vault', label: 'Keep tabs alive in a hidden window' }, { value: 'close', label: 'Close and reopen' }]} />
-              <span className="hint">{st.switchMode === 'vault' ? 'The tabs you leave move to a minimized Vault window and come back exactly as they were. Closing that window loses nothing.' : 'The tabs you leave are closed and reopened from the saved copy later. Tabs playing audio stay, parked in a collapsed group.'}</span>
+              <span className="hint">{st.switchMode === 'vault' ? 'The tabs you leave move to a minimized Vault window and come back as they were. Closing that window loses no saved tab or address; a form you were filling in or a page\'s live state does not survive it.' : 'The tabs you leave are closed and reopened from the saved copy later. Tabs playing audio stay, parked in a collapsed group.'}</span>
             </div>
             {st.switchMode === 'vault' && (
               <>
@@ -272,9 +250,9 @@ export function Settings({ initialTab }: { initialTab?: string }) {
         {tab === 'Integrations' && (
           <>
             <h3>Integrations</h3>
-            <div className="line" style={{ alignItems: 'flex-start' }}><span style={{ marginTop: 2 }}><Icon name="library" /></span><div className="tx"><b style={{ fontWeight: 600 }}>Kosha knowledge library</b><span>Knowledge spaces will mirror both ways: closing a tab in a Knowledge space archives it in Kosha; pausing a window keeps everything.</span></div><span className="statpill">Phase 2</span></div>
+            <div className="line" style={{ alignItems: 'flex-start' }}><span style={{ marginTop: 2 }}><Icon name="library" /></span><div className="tx"><b style={{ fontWeight: 600 }}>Kosha knowledge library</b><span>Knowledge spaces will mirror to Kosha: a tab you add shows up there, and one you close is archived there. Pausing a window keeps everything, and nothing done in Kosha closes a tab here.</span></div><span className="statpill">Phase 2</span></div>
             <div className="fld"><label htmlFor="kosha">Kosha server</label><div className="inp ro"><input id="kosha" disabled placeholder="Set up in Phase 2" /></div></div>
-            <Line title="Sync Knowledge spaces" note="Live two-way sync arrives in Phase 2"><Toggle on={false} disabled label="Sync Knowledge spaces" /></Line>
+            <Line title="Sync Knowledge spaces" note="Mirroring to Kosha arrives in Phase 2"><Toggle on={false} disabled label="Sync Knowledge spaces" /></Line>
             <Line title="Classify spaces automatically" note="Local Apple Intelligence first, then your own AI key"><Toggle on={false} disabled label="Classify spaces automatically" /></Line>
             <Line title="Mac companion and sync" note="Phase 2 and 3"><span className="statpill">Not connected</span></Line>
             <p className="hint">{plural([...getState().spaces.values()].filter((x) => x.spaceKind === 'knowledge' && x.state === 0).length, 'Knowledge space')} marked so far. Set a space's type from its header.</p>

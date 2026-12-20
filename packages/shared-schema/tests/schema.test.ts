@@ -2,10 +2,10 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import * as fc from 'fast-check';
 import {
-  BUILT_IN_THEMES, EncryptedPayloadV1, KoshaCaptureEnvelopeV1, NativeBridgeMessageV1, SchemaVersionError, ShareBundleV1, SpaceSchema,
-  SwRpcRequestSchema, SyncEnvelopeV1, SyncItemV1, TabRecordSchema, ThemeSchemaV1, WorkonaExportSchema, compareHlc, createHlcClock, domainOf, formatHlc,
-  isRestorableUrl, looseUrlKey, mergeEntity, parseHlc, parseTheme, redactShareKey, smartSessionTitle, stampNew, stampPatch, strictUrlKey, themeCssVars, displayTitle,
-  type HlcEntity,
+  BACKUP_EXCLUDED_KEYS, BUILT_IN_THEMES, BackupV1, EncryptedPayloadV1, KoshaCaptureEnvelopeV1, LOCAL_ONLY_FIELDS, NativeBridgeMessageV1, SchemaVersionError, ShareBundleV1, SpaceKindSchema, SpaceKindSourceSchema, SpaceSchema,
+  SwRpcRequestSchema, SyncEnvelopeV1, SyncItemV1, TabRecordSchema, ThemeSchemaV1, WorkonaExportSchema, accentInkFor, compareHlc, createHlcClock, domainOf, formatHlc,
+  hasShareKey, isRestorableUrl, looseUrlKey, mergeEntity, parseHlc, parseTheme, patchChanges, patchChangesSynced, redactShareKey, smartSessionTitle, stampNew, stampPatch, strictUrlKey, stripLocalOnly, themeCssVars, themeSpaceColors, toSyncItem, displayTitle,
+  type HlcEntity, type Space, type TabRecord,
 } from '../src';
 import { generateScaleFixture, SCALE } from '../../../tests/fixtures/generate-scale-fixture';
 
@@ -144,15 +144,21 @@ describe('URL keys', () => {
   });
 });
 
-describe('golden fixtures', () => {
-  it('round-trip through their schemas unchanged', () => {
+describe('fixtures', () => {
+  // Only the theme is a frozen ("golden") contract: Phase 1 ships it. The bridge, share, encrypted,
+  // sync and Kosha shapes belong to Phases 2 to 4 and are drafts until their phase ships, so their
+  // fixtures are named draft-*: they show that today's schemas accept today's examples, no more.
+  it('the Phase 2 to 4 draft fixtures still pass their draft schemas', () => {
     const cases: Array<[string, { parse: (v: unknown) => unknown }]> = [
-      ['golden-sync.json', SyncEnvelopeV1], ['golden-encrypted.json', EncryptedPayloadV1], ['golden-share.json', ShareBundleV1],
-      ['golden-kosha.json', KoshaCaptureEnvelopeV1], ['golden-theme.json', ThemeSchemaV1],
+      ['draft-sync.json', SyncEnvelopeV1], ['draft-encrypted.json', EncryptedPayloadV1], ['draft-share.json', ShareBundleV1], ['draft-kosha.json', KoshaCaptureEnvelopeV1],
     ];
     for (const [file, schema] of cases) expect(schema.parse(fixture(file)), file).toEqual(fixture(file));
-    const bridge = fixture('golden-bridge.json') as unknown[];
+    const bridge = fixture('draft-bridge.json') as unknown[];
     expect(bridge.map((m) => NativeBridgeMessageV1.parse(m))).toEqual(bridge);
+  });
+
+  it('the golden theme round-trips through its schema unchanged', () => {
+    expect(ThemeSchemaV1.parse(fixture('golden-theme.json'))).toEqual(fixture('golden-theme.json'));
   });
 
   it('the default theme matches the committed golden theme', () => {
@@ -160,7 +166,7 @@ describe('golden fixtures', () => {
   });
 
   it('rejects a Kosha capture from any other source', () => {
-    expect(KoshaCaptureEnvelopeV1.safeParse({ ...fixture('golden-kosha.json'), source: 'chrome' }).success).toBe(false);
+    expect(KoshaCaptureEnvelopeV1.safeParse({ ...fixture('draft-kosha.json'), source: 'chrome' }).success).toBe(false);
   });
 });
 
@@ -183,15 +189,68 @@ describe('themes', () => {
     const golden = fixture('golden-theme.json');
     for (const bad of ['red', '#12', 'url(https://example.com/x)', 'rgb(1,2,3)', '#12345g', 'oklch(0.5 0.1 20); background:url(x)', 'var(--x)']) {
       const t = structuredClone(golden);
-      t.colors.accent = bad;
+      t.variants.light.accent = bad;
       expect(ThemeSchemaV1.safeParse(t).success, bad).toBe(false);
       const s = structuredClone(golden);
-      s.variants.dark.spaceColors.red = bad;
+      s.variants.dark.spaceColors = { ...themeSpaceColors(BUILT_IN_THEMES[0]!, 'dark'), red: bad };
       expect(ThemeSchemaV1.safeParse(s).success, `space ${bad}`).toBe(false);
     }
     const ok = structuredClone(golden);
-    ok.colors.accent = 'oklch(0.72 0.15 250)';
+    ok.variants.dark.accent = 'oklch(0.72 0.15 250)';
     expect(ThemeSchemaV1.safeParse(ok).success).toBe(true);
+  });
+
+  it('each variant must name all eight base colours; accentInk and spaceColors are optional', () => {
+    const golden = fixture('golden-theme.json');
+    for (const role of ['sidebar', 'canvas', 'surface', 'surfaceRaised', 'text', 'textMuted', 'border', 'accent']) {
+      const t = structuredClone(golden);
+      delete t.variants.light[role];
+      expect(ThemeSchemaV1.safeParse(t).success, role).toBe(false);
+    }
+    const bare = structuredClone(golden);
+    delete bare.variants.dark.accentInk;
+    delete bare.variants.light.accentInk;
+    const theme = parseTheme(bare);
+    // No Space palette of its own: the shared Dark and Light ones.
+    expect(themeCssVars(theme, 'dark')['--sp-red']).toBe('#E5534B');
+    expect(themeCssVars(theme, 'light')['--sp-red']).toBe('#C93A33');
+    const own = structuredClone(golden);
+    own.variants.dark.spaceColors = { ...themeSpaceColors(theme, 'dark'), red: '#FF0000' };
+    expect(themeCssVars(parseTheme(own), 'dark')['--sp-red']).toBe('#FF0000');
+    expect(themeCssVars(parseTheme(own), 'light')['--sp-red']).toBe('#C93A33');
+  });
+
+  it('picks the accent ink by WCAG contrast when a theme does not name one', () => {
+    const luminance = (hex: string) => { const [r, g, b] = [1, 3, 5].map((i) => { const c = parseInt(hex.slice(i, i + 2), 16) / 255; return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; }); return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!; };
+    const ratio = (a: string, b: string) => { const [x, y] = [luminance(a), luminance(b)]; return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); };
+    // The two themes whose Dark accent is near-white: white ink on them would be unreadable.
+    for (const id of ['crisp-monochrome', 'kanagawa']) {
+      const t = structuredClone(BUILT_IN_THEMES.find((x) => x.id === id)!) as typeof BUILT_IN_THEMES[number];
+      delete (t.variants.dark as { accentInk?: string }).accentInk;
+      const vars = themeCssVars(t, 'dark');
+      expect(ratio(vars['--accent']!, vars['--accent-ink']!), id).toBeGreaterThanOrEqual(4.5);
+    }
+    for (const accent of ['#000000', '#FFFFFF', '#7F8CFF', '#4B57D1', '#E3A857', '#D97757']) expect(ratio(accent, accentInkFor(accent)), accent).toBeGreaterThanOrEqual(4.5);
+    // A mid-grey accent cannot reach 4.5:1 with any ink; the pick is still the better of the two.
+    expect(ratio('#777777', accentInkFor('#777777'))).toBe(Math.max(ratio('#777777', '#101114'), ratio('#777777', '#FFFFFF')));
+    expect(accentInkFor('oklch(0.95 0.02 100)')).toBe('#101114');
+    expect(accentInkFor('oklch(0.3 0.1 260)')).toBe('#FFFFFF');
+  });
+
+  it('imports a T3 Code theme: flat colors for one appearance, variants holding only what differs', () => {
+    const t3 = { version: 1, name: 'Tokyo Night', appearance: 'dark',
+      colors: { canvas: '#1a1b26', chrome: '#16161e', surface: '#16161e', surfaceRaised: '#1e202e', text: '#c0caf5', textMuted: '#787c99', border: '#292e42', accent: '#7aa2f7', accentForeground: '#1a1b26', sidebar: '#16161e', terminalCursor: '#c0caf5' },
+      variants: { light: { canvas: '#e6e7ed', surface: '#d6d8df', surfaceRaised: '#e6e7ed', text: '#343b59', textMuted: '#707280', border: '#c1c2c7', accent: '#2959aa', accentForeground: '#ffffff', sidebar: '#d6d8df' } } };
+    const theme = parseTheme(t3);
+    expect(theme).toMatchObject({ schemaVersion: 1, id: 'tokyo-night', name: 'Tokyo Night', fontFamily: 'Inter', fontSizePx: 14, density: 'comfortable' });
+    expect(theme.variants.dark).toEqual({ sidebar: '#16161e', canvas: '#1a1b26', surface: '#16161e', surfaceRaised: '#1e202e', text: '#c0caf5', textMuted: '#787c99', border: '#292e42', accent: '#7aa2f7', accentInk: '#1a1b26' });
+    expect(theme.variants.light).toMatchObject({ canvas: '#e6e7ed', accent: '#2959aa', accentInk: '#ffffff', sidebar: '#d6d8df' });
+    expect('colors' in theme).toBe(false); // the flat list is an import alias, not part of a stored theme
+    // A flat list alone covers both modes; one with a missing base colour is still refused.
+    expect(parseTheme({ name: 'Flat', colors: t3.colors }).variants.light.canvas).toBe('#1a1b26');
+    const { accent: _a, ...noAccent } = t3.colors;
+    expect(() => parseTheme({ name: 'Broken', colors: noAccent })).toThrow();
+    expect(() => parseTheme({ name: 'Bad', colors: { ...t3.colors, accent: 'red; background:url(x)' } })).toThrow();
   });
 
   it('refuses a theme from a newer schema and keeps unknown additive fields', () => {
@@ -262,11 +321,12 @@ describe('review round 1 regressions', () => {
 
   it('rejects malformed oklch numbers and keeps nested additive theme fields', () => {
     const golden = fixture('golden-theme.json');
-    for (const bad of ['oklch(. .. 1.2.3)', 'oklch(0.5 0.1)', 'oklch(1..2 0.1 20)']) expect(ThemeSchemaV1.safeParse({ ...golden, colors: { ...golden.colors, accent: bad } }).success, bad).toBe(false);
-    expect(ThemeSchemaV1.safeParse({ ...golden, colors: { ...golden.colors, accent: 'oklch(72% .15 250deg / 0.9)' } }).success).toBe(true);
+    const withAccent = (accent: string) => ({ ...golden, variants: { ...golden.variants, dark: { ...golden.variants.dark, accent } } });
+    for (const bad of ['oklch(. .. 1.2.3)', 'oklch(0.5 0.1)', 'oklch(1..2 0.1 20)']) expect(ThemeSchemaV1.safeParse(withAccent(bad)).success, bad).toBe(false);
+    expect(ThemeSchemaV1.safeParse(withAccent('oklch(72% .15 250deg / 0.9)')).success).toBe(true);
     const extended = structuredClone(golden);
     extended.variants.dark.futureRole = '#112233';
-    extended.colors.futureBase = '#445566';
+    extended.futureTop = { kept: true };
     expect(ThemeSchemaV1.parse(extended)).toEqual(extended);
   });
 
@@ -294,14 +354,108 @@ describe('review round 2 regressions', () => {
     const item = { entityType: 'space', entityId: 'x', hlc: '1766000000000:0000:dev00001', state: 0 };
     expect(SyncItemV1.safeParse({ ...item, encrypted: true, payload: { v: 99 } }).success).toBe(false);
     expect(SyncItemV1.safeParse({ ...item, encrypted: false, payload: { title: 'T' } }).success).toBe(true);
-    expect(SyncItemV1.safeParse({ ...item, encrypted: true, payload: fixture('golden-encrypted.json') }).success).toBe(true);
+    expect(SyncItemV1.safeParse({ ...item, encrypted: true, payload: fixture('draft-encrypted.json') }).success).toBe(true);
   });
 
   it('share bundles keep additive fields at every level', () => {
-    const bundle = fixture('golden-share.json');
+    const bundle = fixture('draft-share.json');
     bundle.futureRoot = 1;
     bundle.spaces[0].futureSpace = [2];
     bundle.spaces[0].tabs[0].futureTab = 'x';
     expect(ShareBundleV1.parse(bundle)).toEqual(bundle);
+  });
+});
+
+describe('review round 3 and the approved design-review changes', () => {
+  const hlc = '1766000000000:0000:dev00001';
+  const later = '1766000000500:0000:dev00001';
+  const space = (): Space => stampNew<Space>({ id: 's', state: 0, groupId: null, title: 'S', color: 'blue', order: 0, isTemporary: false, spaceKind: 'work', spaceKindSource: 'default', koshaSyncEnabled: false, activeTabId: null, lastOpenedAt: 1, createdAt: 1 }, hlc);
+  const tab = (url: string, title = 'T'): TabRecord => stampNew<TabRecord>({ id: 't', state: 0, spaceId: 's', url, strictUrlKey: strictUrlKey(url), looseUrlKey: looseUrlKey(url), title, order: 0, pinned: false, pinnedScope: 'window', keepRunning: false, lastActiveAt: 5 }, hlc);
+
+  it('a share key is only cut from a Tabla share host, not from a host that merely ends like one', () => {
+    for (const other of ['https://evil-tabla.pragnyalabs.com/s/abc#k=1', 'https://x.tabla.pragnyalabs.com/s/abc#k=1', 'evil-tabla.pragnyalabs.com/s/abc#k=1', 'https://nottabla.pragnyalabs.com/s/abc#k=1']) {
+      expect(redactShareKey(other), other).toBe(other);
+      expect(hasShareKey(other), other).toBe(false);
+    }
+    for (const [given, want] of [
+      ['https://tabla.pragnyalabs.com/s/abc#k=1', 'https://tabla.pragnyalabs.com/s/abc'],
+      ['HTTPS://TABLA.PRAGNYALABS.COM/s/abc#k=1', 'HTTPS://TABLA.PRAGNYALABS.COM/s/abc'],
+      ['(tabla.pragnyalabs.com/s/abc#k=1)', '(tabla.pragnyalabs.com/s/abc'],
+      ['see "https://tabla.pragnyalabs.com:8443/s/abc#k=1"', 'see "https://tabla.pragnyalabs.com:8443/s/abc'],
+    ] as const) expect(redactShareKey(given), given).toBe(want);
+  });
+
+  it('every Space is Work or Knowledge; "unclassified" is gone and the source says who chose', () => {
+    expect(SpaceKindSchema.options).toEqual(['work', 'knowledge']);
+    expect(SpaceKindSourceSchema.options).toEqual(['default', 'user', 'ai']);
+    expect(SpaceSchema.safeParse({ ...space(), spaceKind: 'unclassified' }).success).toBe(false);
+    expect(SwRpcRequestSchema.safeParse({ type: 'CREATE_SPACE', title: 'x', spaceKind: 'unclassified' }).success).toBe(false);
+  });
+
+  it('local-only fields carry no clock, never move the entity clock, and never merge in from outside', () => {
+    const s0 = space();
+    for (const f of LOCAL_ONLY_FIELDS.spaces) expect(s0.fieldHlcs[f], f).toBeUndefined();
+    expect(tab('https://example.com').fieldHlcs.lastActiveAt).toBeUndefined();
+    const local = { activeTabId: 't9', lastOpenedAt: 99, spaceKindConfidence: 0.9, spaceKindRationale: 'reading list' };
+    expect(patchChanges(s0, local)).toBe(true);
+    expect(patchChangesSynced(s0, local)).toBe(false);
+    const s1 = stampPatch(s0, local, s0.hlc);
+    expect(s1).toMatchObject(local);
+    expect(s1.hlc).toBe(hlc);
+    expect(s1.fieldHlcs).toEqual(s0.fieldHlcs);
+    // A synced edit made together with a local-only one clocks the synced field only.
+    const s2 = stampPatch(s1, { title: 'Renamed', lastOpenedAt: 100 }, later);
+    expect(s2.hlc).toBe(later);
+    expect(s2.fieldHlcs.title).toBe(later);
+    expect(s2.fieldHlcs.lastOpenedAt).toBeUndefined();
+    // Another device's copy can never overwrite what is open or active here.
+    const remote = { ...stampPatch(s0, { title: 'Remote' }, later), activeTabId: 'theirs', lastOpenedAt: 12345 };
+    expect(mergeEntity(s1, remote)).toMatchObject({ title: 'Remote', activeTabId: 't9', lastOpenedAt: 99 });
+  });
+
+  it('sync items and backups leave out every local-only field and its clock', () => {
+    const full = { ...space(), activeTabId: 't1', lastOpenedAt: 9, spaceKindConfidence: 0.8, spaceKindRationale: 'x', pushedHlcByBackend: { server: hlc }, fieldHlcs: { ...space().fieldHlcs, activeTabId: hlc, lastOpenedAt: hlc } };
+    const stripped = stripLocalOnly('spaces', full);
+    for (const f of LOCAL_ONLY_FIELDS.spaces) { expect(f in stripped, f).toBe(false); expect(f in (stripped.fieldHlcs as object), f).toBe(false); }
+    expect(stripped).toMatchObject({ id: 's', title: 'S', spaceKind: 'work', spaceKindSource: 'default', koshaSyncEnabled: false });
+    const item = toSyncItem('spaces', full);
+    expect(SyncItemV1.safeParse(item).success).toBe(true);
+    expect(item).toMatchObject({ entityType: 'space', entityId: 's', hlc, state: 0, encrypted: false });
+    for (const f of LOCAL_ONLY_FIELDS.spaces) expect(JSON.stringify(item)).not.toContain(`"${f}"`);
+    expect(JSON.stringify(toSyncItem('tabs', tab('https://example.com')))).not.toContain('lastActiveAt');
+    // A backup written without them still parses; nothing profile-bound belongs at its top level.
+    const backup = { schemaVersion: 1, app: 'tabla', exportedAt: 1, deviceId8: 'dev00001', profileLabel: 'P', spaceGroups: [], spaces: [stripped], tabs: [stripLocalOnly('tabs', tab('https://example.com'))], tabGroups: [] };
+    expect(BackupV1.safeParse(backup).success).toBe(true);
+    expect(BACKUP_EXCLUDED_KEYS).toEqual(expect.arrayContaining(['deviceId', 'windowBindings', 'vaultWindowId', 'wal', 'syncCursors', 'pushedHlcByBackend']));
+    expect(BackupV1.safeParse({ ...backup, snapshots: [{ id: 'v1', spaceId: 's', createdAt: 1, reason: 'switch', activeTabId: null, tabGroups: [], tabs: [{ id: 't', url: 'https://example.com', title: 'T', pinned: false }] }] }).success).toBe(true);
+  });
+
+  it('a share key cannot ride out in a sync item or a Kosha envelope', () => {
+    const SENTINEL = 'SENTINELKEY42';
+    const share = `https://tabla.pragnyalabs.com/s/tok#k=${SENTINEL}`;
+    // Capture already strips the key; this is a record that somehow still carries one.
+    const leaky = { ...tab(share, `Shared: ${share}`), strictUrlKey: share, looseUrlKey: share };
+    expect(JSON.stringify(toSyncItem('tabs', leaky))).not.toContain(SENTINEL);
+    const envelope = fixture('draft-kosha.json');
+    const withUrl = structuredClone(envelope); withUrl.payload.items[0].url = share;
+    const withTitle = structuredClone(envelope); withTitle.payload.items[0].title = `Shared: ${share}`;
+    expect(KoshaCaptureEnvelopeV1.safeParse(withUrl).success).toBe(false);
+    expect(KoshaCaptureEnvelopeV1.safeParse(withTitle).success).toBe(false);
+    expect(KoshaCaptureEnvelopeV1.safeParse(envelope).success).toBe(true);
+  });
+
+  it('the RPC contract has reorder, a move position, guarded bulk actions, and no folder handle or history actions', () => {
+    const ok = (req: unknown) => SwRpcRequestSchema.safeParse(req).success;
+    expect(ok({ type: 'REORDER_TABS', spaceId: 's', orderedIds: ['a', 'b'] })).toBe(true);
+    expect(ok({ type: 'MOVE_TABS', tabIds: ['a'], fromSpaceId: 's', toSpaceId: 't', toIndex: 0 })).toBe(true);
+    expect(ok({ type: 'MOVE_TABS', tabIds: ['a'], fromSpaceId: 's', toSpaceId: 't', toIndex: -1 })).toBe(false);
+    expect(ok({ type: 'DUPLICATE_SPACE', spaceId: 's' })).toBe(true);
+    // Bulk destructive actions name their targets and the revision their preview was made at.
+    expect(ok({ type: 'CLEAR_UNSAVED_CLOSED' })).toBe(false);
+    expect(ok({ type: 'CLEAR_UNSAVED_CLOSED', spaceIds: ['s'] })).toBe(false);
+    expect(ok({ type: 'CLEAR_UNSAVED_CLOSED', spaceIds: ['s'], expectedLibraryHlc: hlc })).toBe(true);
+    expect(ok({ type: 'APPLY_DUPLICATE_CLEANUP', removals: ['a'] })).toBe(false);
+    expect(ok({ type: 'APPLY_DUPLICATE_CLEANUP', removals: ['a'], expectedLibraryHlc: hlc })).toBe(true);
+    for (const dropped of ['CUSTOM_BACKUP_DIR_SET', 'REOPEN_ALL_UNSAVED', 'EMPTY_ARCHIVE', 'SEARCH_HISTORY']) expect(ok({ type: dropped }), dropped).toBe(false);
   });
 });

@@ -64,10 +64,16 @@ export function redactShareKey(raw: string, hosts: readonly string[] = SHARE_LIN
   // Found anywhere in the text, with or without a scheme: a tab title is often "host/s/id#k=..."
   // or a label followed by the link.
   for (const host of hosts) {
-    const link = new RegExp(`((?:https?:\\/\\/)?${host.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?::\\d+)?\\/s\\/[^\\s#]*)#\\S*`, 'gi');
+    // The host must start where a host can start: "evil-tabla.example" or "x.tabla.example" is another site.
+    const link = new RegExp(`(?<![a-z0-9.-])((?:https?:\\/\\/)?${host.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?::\\d+)?\\/s\\/[^\\s#]*)#\\S*`, 'gi');
     out = out.replace(link, '$1');
   }
   return out;
+}
+
+/** True when the text still carries a Tabla share key: the check every outgoing payload must pass. */
+export function hasShareKey(raw: string, hosts: readonly string[] = SHARE_LINK_HOSTS): boolean {
+  return redactShareKey(raw, hosts) !== raw;
 }
 
 /** chrome:// pages that are plain UI and safe to reopen. Everything else under chrome:// is refused. */

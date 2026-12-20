@@ -31,3 +31,17 @@ export function countDuplicates(tabs: TabLike[]): { strict: number; loose: numbe
   const extra = (groups: TabLike[][]) => groups.reduce((n, g) => n + g.length - 1, 0);
   return { strict: extra(groupBy(tabs, (t) => t.strictUrlKey)), loose: extra(groupBy(tabs, (t) => t.looseUrlKey)) };
 }
+
+/**
+ * The rows the cleanup preview shows for a match level, with no tab in two rows. "Exact address"
+ * shows the strict groups. "Same page" shows one row per page: a strict group whose tabs all sit
+ * inside a same-page group is part of that row, not a row of its own, so leaving a row unticked
+ * really does spare every tab in it.
+ */
+export function duplicateRows(groups: DuplicateGroup[], level: 'strict' | 'loose'): DuplicateGroup[] {
+  const strict = groups.filter((g) => g.match === 'strict');
+  if (level === 'strict') return strict;
+  const loose = groups.filter((g) => g.match === 'loose');
+  const covered = new Set(loose.flatMap((g) => g.tabs.map((t) => t.id)));
+  return [...strict.filter((g) => !g.tabs.every((t) => covered.has(t.id))), ...loose];
+}

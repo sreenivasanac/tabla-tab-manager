@@ -1,7 +1,7 @@
 import { ulid } from 'ulid';
 import {
   ALARM, BRAND, DRAG_LOCK_RETRY_MS, LOCK, MAX_URL_LENGTH, LAZY_MATERIALIZE_NEIGHBORS, PARKED_GROUP_MARKER, PARKED_SOUND_GRACE_MIN, SEARCH_INDEX_MAX_SNAPSHOTS_PER_SPACE, SWITCH_FENCE_SETTLE_MS,
-  BackupFileV1, SettingsSchema, SwRpcRequestSchema, builtInTheme, domainOf, isNewTabUrl, isRealWebsite, isRestorableUrl, looseUrlKey, normalizeRestorableUrl, parseTheme,
+  BackupV1, SettingsSchema, SwRpcRequestSchema, builtInTheme, domainOf, isNewTabUrl, isRealWebsite, isRestorableUrl, looseUrlKey, normalizeRestorableUrl, parseTheme,
   smartSessionTitle, strictUrlKey, SchemaVersionError,
   type BackupStatus, type DuplicateGroup, type ErrorCode, type SnapshotView, type Space, type SwRpcRequest, type SwRpcResponse, type TabRecord, type UiIntent, type UndoEntryView, type UndoToast,
 } from '@tabla/shared-schema';
@@ -9,10 +9,12 @@ import { findDuplicates } from '../importer/duplicates';
 import { InvalidFileError, planWorkonaImport } from '../importer/workona';
 import type { Platform } from '../platform';
 import { BackupManager, InvalidBackupError, safeLabel } from '../storage/backup';
-import { EngineCore, RpcError, soft, type Binding } from './core';
+import type { WalRow } from '../storage/db';
+import { EngineCore, RpcError, soft, type Binding, type Tab } from './core';
 import { SHUTDOWN_ERROR, TRANSIENT_TAB_ERROR, pickMaterialized } from './pure';
 
-type Tab = chrome.tabs.Tab;
+/** How a tab came into a window during a switch, so a failed switch can put it back where it was. */
+type BroughtIn = Map<number, { tabId: string; parked: boolean; fromWindowId: number }>;
 /** At most this many missing tabs are opened at once after an undo or a move; more stay "not loaded". */
 const SYNC_OPEN_MAX = 12;
 
@@ -25,7 +27,7 @@ export class Engine extends EngineCore {
     const ready = super.start();
     this.ready = ready.then(async () => {
       if (this.bootError) return;
-      this.backup = new BackupManager(this.p, this.lib, {
+      this.backup = new BackupManager(this.p, this.lib, this.snaps, {
         profileLabel: () => this.profileLabel,
         status: () => this.backupStatus,
         setStatus: async (s) => { this.backupStatus = s; await this.lib.setMeta('backupStatus', s); this.scheduleEmit(); },
@@ -172,15 +174,37 @@ export class Engine extends EngineCore {
     return map;
   }
 
-  /** What the last bringIn moved in, and from where, so a failed switch can put each tab back. */
-  private broughtIn = new Map<number, { tabId: string; parked: boolean }>();
+  /**
+   * Puts saved Split View pairs back together among the tabs loaded in a window. A pair whose two
+   * tabs are still split (they came back from the Vault as they were) is only re-learned. Making a
+   * split needs tabs.createSplit (Chrome 155+); on an older browser the two tabs simply stay side
+   * by side as ordinary tabs and keep their saved pair id for later.
+   */
+  private async restoreSplits(tabMap: Record<string, string>, records: TabRecord[]): Promise<void> {
+    const cidOf = new Map(Object.entries(tabMap).map(([cid, rid]) => [rid, Number(cid)]));
+    const pairs = new Map<string, number[]>();
+    for (const r of records) { const cid = cidOf.get(r.id); if (r.splitViewPairId && cid !== undefined) pairs.set(r.splitViewPairId, [...(pairs.get(r.splitViewPairId) ?? []), cid]); }
+    const createSplit = (this.c.tabs as unknown as { createSplit?: (tabIds: [number, number]) => Promise<number> }).createSplit;
+    for (const [pairId, cids] of pairs) {
+      if (cids.length !== 2) continue;
+      const [a, b] = [await soft(() => this.c.tabs.get(cids[0]!)) as Tab | undefined, await soft(() => this.c.tabs.get(cids[1]!)) as Tab | undefined];
+      if (!a || !b) continue;
+      if (a.splitViewId !== undefined && a.splitViewId >= 0 && a.splitViewId === b.splitViewId) { this.splitMap.set(a.splitViewId, pairId); continue; }
+      if (typeof createSplit !== 'function' || a.windowId !== b.windowId || a.pinned !== b.pinned || a.groupId !== b.groupId) continue;
+      // createSplit wants the two tabs next to each other.
+      if (b.index !== a.index + 1) await soft(() => this.tabOp(() => this.c.tabs.move(b.id!, { index: b.index > a.index ? a.index + 1 : a.index })));
+      const viewId = await soft(() => this.tabOp(() => createSplit.call(this.c.tabs, [a.id!, b.id!]))).catch(() => undefined);
+      if (viewId !== undefined && viewId >= 0) this.splitMap.set(viewId, pairId);
+    }
+  }
 
   /**
    * Puts the target Space's tabs into the window: its live Vault (or parked) tabs if it has any,
    * otherwise fresh tabs from IndexedDB (a large Space loads its active tab and 15 neighbours; the
-   * rest wait as "not loaded yet"). `created` and `movedIn` let a failed switch be rolled back.
+   * rest wait as "not loaded yet"). `created`, `movedIn` and `broughtIn` belong to the calling
+   * switch alone (two windows can switch at once) and let it be rolled back if it fails.
    */
-  private async bringIn(windowId: number, space: Space, created: number[], movedIn: number[]): Promise<{ tabMap: Record<string, string>; deferred: string[] }> {
+  private async bringIn(windowId: number, space: Space, created: number[], movedIn: number[], broughtIn: BroughtIn): Promise<{ tabMap: Record<string, string>; deferred: string[] }> {
     const records = await this.lib.tabsOf(space.id);
     const liveEntries = [...this.vaultTabs, ...this.parked].filter(([, e]) => e.spaceId === space.id);
     const tabMap: Record<string, string> = {};
@@ -190,7 +214,6 @@ export class Engine extends EngineCore {
       const groups = new Set<number>();
       // Where each tab is before anything moves: a whole tab group moves at once, so asking again
       // later would make its other tabs look as if they had always been here.
-      this.broughtIn.clear();
       const before = new Map<number, Tab | undefined>();
       for (const [cid] of liveEntries) before.set(cid, await soft(() => this.c.tabs.get(cid)));
       for (const [cid, e] of liveEntries) {
@@ -211,7 +234,7 @@ export class Engine extends EngineCore {
             if (!groups.has(t.groupId)) { groups.add(t.groupId); await this.tabOp(() => this.c.tabGroups.move(t.groupId, { windowId, index: -1 })); }
           } else await this.tabOp(() => this.c.tabs.move(cid, { windowId, index: -1 }));
           movedIn.push(cid);
-          this.broughtIn.set(cid, { tabId: rec.id, parked: inParkedGroup });
+          broughtIn.set(cid, { tabId: rec.id, parked: inParkedGroup, fromWindowId: t.windowId });
         }
         if (rec.pinned) await soft(() => this.c.tabs.update(cid, { pinned: true }));
         if (inParkedGroup) await soft(() => this.c.tabs.update(cid, { autoDiscardable: true }));
@@ -224,7 +247,7 @@ export class Engine extends EngineCore {
     // is opened from the saved copy; a large remainder loads around the active tab only.
     const live = new Set(Object.values(tabMap));
     const restorable = records.filter((r) => !live.has(r.id) && isRestorableUrl(r.url, { extensionOrigin: this.origin }));
-    const { load } = pickMaterialized(restorable.map((r) => r.id), space.activeTabId, this.settings.lazyThreshold, LAZY_MATERIALIZE_NEIGHBORS);
+    const { load } = pickMaterialized(restorable.map((r) => ({ id: r.id, tabGroupId: r.pinned ? undefined : r.tabGroupId, splitViewPairId: r.splitViewPairId })), space.activeTabId, this.settings.lazyThreshold, LAZY_MATERIALIZE_NEIGHBORS);
     const loadSet = new Set(load);
     const hadLive = live.size > 0;
     Object.assign(tabMap, await this.createTabs(windowId, restorable.filter((r) => loadSet.has(r.id)), created));
@@ -234,6 +257,7 @@ export class Engine extends EngineCore {
       const cidOf = new Map(Object.entries(tabMap).map(([cid, rid]) => [rid, Number(cid)]));
       for (const r of records) { const cid = cidOf.get(r.id); if (cid !== undefined && !r.pinned && !r.tabGroupId) await soft(() => this.tabOp(() => this.c.tabs.move(cid, { index: -1 }))); }
     }
+    await this.restoreSplits(tabMap, records);
     return { tabMap, deferred: records.filter((r) => !have.has(r.id)).map((r) => r.id) };
   }
 
@@ -253,30 +277,44 @@ export class Engine extends EngineCore {
     this.vaultLru = [...this.vaultLru.filter((id) => id !== b.spaceId), b.spaceId];
   }
 
+  /** Close mode: the outgoing tabs that will be closed (not parked) and cannot be saved, because their address is too long to store. */
+  private async unsaveableOnClose(b: Binding, tabs: Tab[]): Promise<number> {
+    let n = 0;
+    for (const t of tabs) {
+      const rid = b.tabMap[t.id!];
+      if (!rid || this.tabUrl(t).length <= MAX_URL_LENGTH) continue;
+      if (!t.audible && !(await this.lib.get('tabs', rid))?.keepRunning) n += 1;
+    }
+    return n;
+  }
+
   /**
    * Close mode: audible and keep-running tabs are parked in one collapsed tab group (protected
-   * from Memory Saver); every other outgoing tab is closed, one by one, after re-reading its
-   * address so a page the person just navigated is saved as it is now.
+   * from Memory Saver); every other outgoing tab is closed, after re-reading its address so a page
+   * the person just navigated is saved as it is now. If even one of them cannot be saved, nothing
+   * is closed and the switch fails (and is rolled back): a page is never left behind in the wrong
+   * Space's window, and never closed unsaved.
    */
   private async closeOut(b: Binding, tabs: Tab[]): Promise<void> {
     const park: Array<[number, string]> = [];
-    const close: number[] = [];
+    const close: Array<[number, string]> = [];
     for (const t of tabs) {
       const rid = b.tabMap[t.id!];
       if (!rid) continue;
       const rec = await this.lib.get('tabs', rid);
-      if (t.audible || rec?.keepRunning) park.push([t.id!, rid]); else close.push(t.id!);
+      if (t.audible || rec?.keepRunning) park.push([t.id!, rid]); else close.push([t.id!, rid]);
     }
-    await this.park(b.windowId, b.spaceId, park);
-    // Re-read each tab right before closing it. A tab is closed only once its saved tab shows the
-    // page it shows now; one that cannot be saved (an address too long to store) is left open.
+    let unsaved = 0;
     const closable: number[] = [];
-    for (const cid of close) {
-      this.parked.set(cid, { spaceId: b.spaceId, tabId: b.tabMap[cid]!, pin: true }); // lets syncBackgroundTab find it
-      const safe = await this.syncBackgroundTab(cid);
-      this.parked.delete(cid);
-      if (safe) closable.push(cid);
+    for (const [cid, tabId] of close) {
+      const t = await soft(() => this.c.tabs.get(cid));
+      if (!t) continue; // the person closed it in the meantime
+      if (this.tabUrl(t).length > MAX_URL_LENGTH) { unsaved += 1; continue; }
+      // A tab whose saved tab is gone stays open: the save after the switch takes it into the Space being opened.
+      if (await this.syncBackgroundTab(cid, t, { tabId })) closable.push(cid);
     }
+    if (unsaved) throw new RpcError('PARTIAL', `${unsaved} page${unsaved === 1 ? ' has' : 's have'} an address too long for Tabla to save, so the switch was undone. Close ${unsaved === 1 ? 'it' : 'them'} first, or switch with "Keep tabs alive in a hidden window".`);
+    await this.park(b.windowId, b.spaceId, park);
     const failed = await this.removeTabs(closable);
     if (failed.length) throw new RpcError('PARTIAL', `${failed.length} tabs could not be closed.`);
   }
@@ -313,20 +351,24 @@ export class Engine extends EngineCore {
 
   async switchSpace(windowId: number, targetSpaceId: string, openInNewWindow = false): Promise<{ windowId: number }> {
     if (this.restoring) throw new RpcError('RECOVERING', 'Tabla is restoring your windows. Try again in a moment.');
-    // The target Space is reserved first. Two windows asking for the same Space queue up here: the
-    // first opens it, the second then finds it open and is sent to that window.
+    // Two windows asking for the same Space queue up here: the first opens it, the second then
+    // finds it open and is sent to that window. One Space is only ever open in one window.
     return this.p.locks.request(LOCK.space(targetSpaceId), () => this.withWindow(windowId, async () => {
       // Incognito, popup and app windows are never tracked, so nothing may be switched from one.
       if (!this.isManageable(await soft(() => this.c.windows.get(windowId)))) throw new RpcError('BAD_REQUEST', 'Tabla does not manage this kind of window.');
       const target = await this.lib.get('spaces', targetSpaceId);
       if (!target || target.state === 2) throw new RpcError('NOT_FOUND', 'That space no longer exists.');
-      // Already open somewhere: go to that window, after checking the window is really still there.
-      const other = this.windowOfSpace(targetSpaceId);
-      if (other !== undefined) {
+      const focusOwner = async (): Promise<{ windowId: number } | undefined> => {
+        // Already open somewhere: go to that window, after checking the window is really still there.
+        const other = this.windowOfSpace(targetSpaceId);
+        if (other === undefined) return undefined;
         if (other === windowId) return { windowId };
         if (await soft(() => this.c.windows.get(other))) { await soft(() => this.c.windows.update(other, { focused: true })); return { windowId: other }; }
         await this.finalizeWindowClosed(other);
-      }
+        return undefined;
+      };
+      const open = await focusOwner();
+      if (open) return open;
       let cur = this.bindings.get(windowId);
       if (!cur) {
         // An unmanaged or not-yet-tracked window: capture it as an unnamed session so nothing in it is lost.
@@ -336,8 +378,29 @@ export class Engine extends EngineCore {
       }
       const curSpace = cur ? await this.lib.get('spaces', cur.spaceId) : undefined;
       // An unnamed session is never displaced: the target opens beside it in a new window.
-      if (openInNewWindow || curSpace?.isTemporary) return { windowId: await this.openInNewWindow(target) };
-      return { windowId: await this.swap(windowId, cur, target) };
+      const newWindow = openInNewWindow || !!curSpace?.isTemporary;
+      const vaultMode = this.settings.switchMode === 'vault';
+      if (cur && !newWindow && !vaultMode) {
+        // Close-on-switch closes the outgoing tabs. Refuse now, before anything moves, if one of them cannot be saved.
+        const keepPins = this.settings.pinScope === 'window';
+        const outgoing = ((await this.getWindow(windowId))?.tabs ?? []).filter((t) => !this.isFixture(t, cur!.spaceId) && !(keepPins && t.pinned));
+        const n = await this.unsaveableOnClose(cur, outgoing);
+        if (n) throw new RpcError('PARTIAL', `${n} page${n === 1 ? ' has' : 's have'} an address too long for Tabla to save. Close ${n === 1 ? 'it' : 'them'} first, or switch with "Keep tabs alive in a hidden window".`);
+      }
+      // The target Space is reserved, and the switch logged, in one step before the browser is
+      // touched. From here until the switch ends no other window can claim the Space.
+      const row: WalRow = { opId: ulid(this.now()), op: newWindow ? 'open-window' : 'switch', ...(newWindow ? {} : { windowId, fromSpaceId: cur?.spaceId }), toSpaceId: target.id, status: 'pending', createdAt: this.now() };
+      if (!(await this.reserveSpace(target.id, row))) {
+        // A reopened window took the Space while this window was being captured.
+        const winner = await focusOwner();
+        if (winner) return winner;
+        throw new RpcError('BUSY', `${target.title} is being opened in another window. Try again in a moment.`);
+      }
+      try {
+        return { windowId: newWindow ? await this.openInNewWindow(target, row) : await this.swap(windowId, cur, target, row) };
+      } finally {
+        this.releaseSpace(target.id, row.opId);
+      }
     }));
   }
 
@@ -354,7 +417,8 @@ export class Engine extends EngineCore {
     return b;
   }
 
-  private async openInNewWindow(target: Space): Promise<number> {
+  /** Opens the (reserved) target Space in a window of its own. If that fails, everything it brought in goes back. */
+  private async openInNewWindow(target: Space, row: WalRow): Promise<number> {
     const home = this.settings.hostMode === 'homeTab';
     const win = await this.createWindow({ ...(home ? { url: this.homeUrl } : {}), focused: true });
     const windowId = win.id!;
@@ -363,17 +427,38 @@ export class Engine extends EngineCore {
     if (home && first?.id !== undefined) { await soft(() => this.c.tabs.update(first.id!, { pinned: true })); this.homeTabIds.set(windowId, first.id); }
     return this.withWindow(windowId, async () => {
       const created: number[] = [];
-      const { tabMap, deferred } = await this.bringIn(windowId, target, created, []);
+      const movedIn: number[] = [];
+      const broughtIn: BroughtIn = new Map();
       this.fences.add(windowId);
       try {
+        const { tabMap, deferred } = await this.bringIn(windowId, target, created, movedIn, broughtIn);
+        await this.lib.db.put('wal', { ...row, windowId, createdTabIds: created, movedInTabIds: movedIn });
         await this.bind(windowId, target.id, tabMap, deferred);
         if (!home && first?.id !== undefined && Object.keys(tabMap).length > 0) await soft(() => this.c.tabs.remove(first.id!));
         await this.activate(windowId, target, tabMap);
         this.vaultLru = this.vaultLru.filter((id) => id !== target.id);
         await this.persistRuntime();
         await this.p.clock.sleep(SWITCH_FENCE_SETTLE_MS);
-      } finally { this.fences.delete(windowId); }
+      } catch (err) {
+        if (!SHUTDOWN_ERROR.test(String((err as Error)?.message ?? err))) {
+          // Undo what was brought in, then take the half-made window away again.
+          this.bindings.delete(windowId);
+          await this.returnBroughtIn(windowId, target, created, movedIn, broughtIn);
+          await this.persistRuntime();
+          // The window goes too, unless a tab that is kept running had to stay parked in it.
+          const holdsParked = ((await this.getWindow(windowId))?.tabs ?? []).some((t) => this.parked.has(t.id!));
+          if (!holdsParked) { this.expectedWindowCloses.add(windowId); await soft(() => this.c.windows.remove(windowId)); }
+          await this.lib.db.put('wal', { ...row, windowId, status: 'partial', note: String((err as Error)?.message ?? err) });
+          await this.emit();
+        }
+        if (err instanceof RpcError) throw err;
+        throw new RpcError('PARTIAL', `${target.title} could not be opened. Nothing was lost: its tabs are where they were.`);
+      } finally {
+        this.fences.delete(windowId);
+        this.engineWindows.delete(windowId);
+      }
       await this.saveWindow(windowId, 'switch', true);
+      await this.lib.db.put('wal', { ...row, windowId, status: 'committed' });
       await this.emit({ message: `Opened ${target.title} in a new window` });
       return windowId;
     });
@@ -386,26 +471,26 @@ export class Engine extends EngineCore {
   }
 
   /**
-   * The fenced switch inside one window. Order matters for safety: save the outgoing Space first,
-   * bring the target's tabs in, and only then send the old tabs out, so the window is never empty
-   * and nothing is closed before its replacement exists. On failure everything moved is put back.
+   * The fenced switch inside one window, to a Space this switch has reserved. Order matters for
+   * safety: save the outgoing Space first, bring the target's tabs in, and only then send the old
+   * tabs out, so the window is never empty and nothing is closed before its replacement exists. On
+   * failure everything moved is put back.
    */
-  private async swap(windowId: number, cur: Binding | undefined, target: Space): Promise<number> {
-    const opId = ulid(this.now());
-    await this.lib.db.put('wal', { opId, op: 'switch', windowId, fromSpaceId: cur?.spaceId, toSpaceId: target.id, status: 'pending', createdAt: this.now() });
+  private async swap(windowId: number, cur: Binding | undefined, target: Space, row: WalRow): Promise<number> {
     this.epochs.set(windowId, (this.epochs.get(windowId) ?? 0) + 1);
     this.fences.add(windowId);
     const created: number[] = [];
     const movedIn: number[] = [];
     const movedOut: number[] = [];
+    const broughtIn: BroughtIn = new Map();
     const vaultMode = this.settings.switchMode === 'vault';
     try {
       if (cur) { await this.saveWindow(windowId, 'switch', true, { ignoreFence: true }); }
       const before = (await this.getWindow(windowId))?.tabs ?? [];
       const keepPins = this.settings.pinScope === 'window';
       const outgoing = cur ? before.filter((t) => !this.isFixture(t, cur.spaceId) && !(keepPins && t.pinned) && cur.tabMap[t.id!] !== undefined) : [];
-      const { tabMap, deferred } = await this.bringIn(windowId, target, created, movedIn);
-      await this.lib.db.put('wal', { opId, op: 'switch', windowId, fromSpaceId: cur?.spaceId, toSpaceId: target.id, status: 'pending', createdAt: this.now(), createdTabIds: created, movedInTabIds: movedIn });
+      const { tabMap, deferred } = await this.bringIn(windowId, target, created, movedIn, broughtIn);
+      await this.lib.db.put('wal', { ...row, createdTabIds: created, movedInTabIds: movedIn });
       if (cur) {
         // Window-scoped pins stay where they are. They still belong to the Space they were saved in,
         // so they are registered as that Space's tabs and are not copied into the target Space.
@@ -414,8 +499,6 @@ export class Engine extends EngineCore {
         if (vaultMode) await this.sendToVault(cur, outgoing, movedOut);
         else await this.closeOut(cur, outgoing);
       }
-      // The Space may have been claimed by a reopened window while this switch was running.
-      if (this.windowOfSpace(target.id) !== undefined) throw new RpcError('BUSY', `${target.title} was just opened in another window.`);
       this.bindings.delete(windowId);
       await this.bind(windowId, target.id, tabMap, deferred);
       if (cur && !vaultMode) await this.markSpaceClosed(cur.spaceId);
@@ -428,7 +511,7 @@ export class Engine extends EngineCore {
       this.fences.delete(windowId);
       // Anything the person opened during the switch is picked up here and joins the target Space.
       await this.saveWindow(windowId, 'switch', true);
-      await this.lib.db.put('wal', { opId, op: 'switch', windowId, fromSpaceId: cur?.spaceId, toSpaceId: target.id, status: 'committed', createdAt: this.now() });
+      await this.lib.db.put('wal', { ...row, status: 'committed' });
       await this.sweepVaultStrays();
       await this.emit({ message: `Switched to ${target.title}`, ...(cur ? { switchBack: { windowId, spaceId: cur.spaceId } } : {}) } as UndoToast);
       return windowId;
@@ -439,8 +522,8 @@ export class Engine extends EngineCore {
         this.fences.delete(windowId);
         throw new RpcError('PARTIAL', 'The browser is closing. Nothing was lost.');
       }
-      await this.rollbackSwap(windowId, cur, target, created, movedIn, movedOut);
-      await this.lib.db.put('wal', { opId, op: 'switch', windowId, fromSpaceId: cur?.spaceId, toSpaceId: target.id, status: 'partial', createdAt: this.now(), note: String((err as Error)?.message ?? err) });
+      await this.rollbackSwap(windowId, cur, target, created, movedIn, movedOut, broughtIn);
+      await this.lib.db.put('wal', { ...row, status: 'partial', note: String((err as Error)?.message ?? err) });
       this.fences.delete(windowId);
       await this.saveWindow(windowId, 'partial-recovery', true);
       await this.emit();
@@ -449,21 +532,33 @@ export class Engine extends EngineCore {
     }
   }
 
-  /** PartialRecovery: undo what the failed switch had done so far, without deleting any saved tab. */
-  private async rollbackSwap(windowId: number, cur: Binding | undefined, target: Space, created: number[], movedIn: number[], movedOut: number[]): Promise<void> {
+  /** Each tab a failed switch brought into the window goes back where it came from: the Vault, or its parked group. */
+  private async returnBroughtIn(windowId: number, target: Space, created: number[], movedIn: number[], broughtIn: BroughtIn): Promise<void> {
     await soft(() => this.removeTabs(created));
-    // Each tab that was brought in goes back where it came from: the Vault, or its parked group.
-    const fromVault = movedIn.filter((cid) => this.broughtIn.get(cid) && !this.broughtIn.get(cid)!.parked);
-    const fromParked = movedIn.filter((cid) => this.broughtIn.get(cid)?.parked);
+    const fromVault = movedIn.filter((cid) => broughtIn.get(cid) && !broughtIn.get(cid)!.parked);
+    const fromParked = movedIn.filter((cid) => broughtIn.get(cid)?.parked);
     if (fromVault.length) {
       const vaultId = await soft(() => this.ensureVault());
       for (const cid of fromVault) {
         const t = await soft(() => this.c.tabs.get(cid));
         const ok = vaultId !== undefined && t && (await soft(() => this.c.tabs.move(cid, { windowId: vaultId, index: -1 })).catch(() => undefined));
-        if (ok) this.vaultTabs.set(cid, { spaceId: target.id, tabId: this.broughtIn.get(cid)!.tabId });
+        if (ok) this.vaultTabs.set(cid, { spaceId: target.id, tabId: broughtIn.get(cid)!.tabId });
       }
     }
-    await soft(() => this.park(windowId, target.id, fromParked.map((cid): [number, string] => [cid, this.broughtIn.get(cid)!.tabId])));
+    // A parked tab goes back to the window its group was in, when that window is still there.
+    const byWindow = new Map<number, Array<[number, string]>>();
+    for (const cid of fromParked) {
+      const from = broughtIn.get(cid)!;
+      let home = windowId;
+      if (from.fromWindowId !== windowId && (await soft(() => this.c.windows.get(from.fromWindowId))) && (await soft(() => this.c.tabs.move(cid, { windowId: from.fromWindowId, index: -1 })).catch(() => undefined))) home = from.fromWindowId;
+      byWindow.set(home, [...(byWindow.get(home) ?? []), [cid, from.tabId]]);
+    }
+    for (const [home, entries] of byWindow) await soft(() => this.park(home, target.id, entries));
+  }
+
+  /** PartialRecovery: undo what the failed switch had done so far, without deleting any saved tab. */
+  private async rollbackSwap(windowId: number, cur: Binding | undefined, target: Space, created: number[], movedIn: number[], movedOut: number[], broughtIn: BroughtIn): Promise<void> {
+    await this.returnBroughtIn(windowId, target, created, movedIn, broughtIn);
     if (cur) {
       for (const cid of movedOut) {
         this.vaultTabs.delete(cid);
@@ -493,7 +588,7 @@ export class Engine extends EngineCore {
   // ------------------------------------------------------------------------------------------
 
   /** "Close space" pauses it: the window or Vault tabs go away, every saved tab stays. */
-  async closeSpace(spaceId: string): Promise<void> {
+  async closeSpace(spaceId: string, opts: { alreadySaved?: boolean } = {}): Promise<void> {
     // During a restart nothing can be saved yet, so closing a window now could drop what is in it.
     if (this.restoring) throw new RpcError('RECOVERING', 'Tabla is restoring your windows. Try again in a moment.');
     const windowId = this.windowOfSpace(spaceId);
@@ -510,10 +605,11 @@ export class Engine extends EngineCore {
       return;
     }
     await this.withWindow(windowId, async () => {
-      await this.saveWindow(windowId, 'close-space', true);
-      // Closing must not destroy the only copy of a page: one whose address is too long to save keeps the Space open.
-      const unsaveable = ((await this.getWindow(windowId))?.tabs ?? []).filter((t) => !this.isFixture(t, spaceId) && this.tabUrl(t).length > MAX_URL_LENGTH).length;
-      if (unsaveable) throw new RpcError('PARTIAL', `${unsaveable} page${unsaveable === 1 ? ' has' : 's have'} an address too long for Tabla to save. Close ${unsaveable === 1 ? 'it' : 'them'} first, or keep this space open.`);
+      // `alreadySaved`: the caller (archive, delete) saved the window and checked its pages itself.
+      if (!opts.alreadySaved) {
+        await this.saveWindow(windowId, 'close-space', true);
+        await this.refuseUnsaveable(windowId, spaceId);
+      }
       const others = (await this.normalWindows()).filter((w) => w.id !== windowId);
       const b = this.bindings.get(windowId);
       if (!b || b.spaceId !== spaceId) return; // closed or switched by something else in the meantime
@@ -533,6 +629,28 @@ export class Engine extends EngineCore {
       this.engineWindows.delete(windowId);
       await this.persistRuntime();
     });
+  }
+
+  /** Closing must not destroy the only copy of a page: one whose address is too long to save keeps the Space open. */
+  private async refuseUnsaveable(windowId: number, spaceId: string): Promise<void> {
+    const unsaveable = ((await this.getWindow(windowId))?.tabs ?? []).filter((t) => !this.isFixture(t, spaceId) && this.tabUrl(t).length > MAX_URL_LENGTH).length;
+    if (unsaveable) throw new RpcError('PARTIAL', `${unsaveable} page${unsaveable === 1 ? ' has' : 's have'} an address too long for Tabla to save. Close ${unsaveable === 1 ? 'it' : 'them'} first, or keep this space open.`);
+  }
+
+  /**
+   * Saves every open window ahead of a confirmed, destructive change, without losing track of the
+   * revision the person confirmed against. Each save checks, inside the commit lock, that the
+   * library is still at the revision the previous step left; the returned revision is what the
+   * destructive commit itself must find. A change from anywhere else in between is therefore
+   * caught before anything is closed or removed.
+   */
+  private async saveGuarded(windowIds: number[], reason: string, expected: string | undefined): Promise<string | undefined> {
+    let seen = expected;
+    for (const windowId of windowIds) {
+      const saved = await this.withWindow(windowId, () => this.saveWindow(windowId, reason, true, { guard: () => this.guard(seen) }));
+      if (seen !== undefined && saved) seen = saved.hlc;
+    }
+    return seen;
   }
 
   async adoptWindow(windowId: number, title?: string, color?: Space['color'], groupId?: string): Promise<{ spaceId: string; batchId?: string }> {
@@ -641,32 +759,67 @@ export class Engine extends EngineCore {
     return batchId;
   }
 
-  private async moveTabs(tabIds: string[], fromSpaceId: string, toSpaceId: string, copy = false): Promise<string | undefined> {
+  private async moveTabs(tabIds: string[], fromSpaceId: string, toSpaceId: string, copy = false, toIndex?: number): Promise<string | undefined> {
     if (fromSpaceId === toSpaceId) return undefined;
     const to = await this.lib.get('spaces', toSpaceId);
     if (!to || to.state === 2) throw new RpcError('NOT_FOUND', 'That space no longer exists.');
     const wins = [this.windowOfSpace(fromSpaceId), this.windowOfSpace(toSpaceId)].filter((x): x is number => x !== undefined);
-    return this.withWindows(wins, () => this.moveTabsLocked(tabIds, fromSpaceId, toSpaceId, to, copy, wins));
+    return this.withWindows(wins, () => this.moveTabsLocked(tabIds, fromSpaceId, toSpaceId, to, copy, wins, toIndex));
   }
 
-  private async moveTabsLocked(tabIds: string[], fromSpaceId: string, toSpaceId: string, to: Space, copy: boolean, wins: number[]): Promise<string | undefined> {
+  /** `toIndex` is the position among the target Space's tabs where the moved tabs should start; left out, they go to the end. */
+  private async moveTabsLocked(tabIds: string[], fromSpaceId: string, toSpaceId: string, to: Space, copy: boolean, wins: number[], toIndex?: number): Promise<string | undefined> {
     // Save what is on screen first, so a page that navigated a moment ago moves as it is now.
     for (const windowId of wins) await this.saveWindow(windowId, 'move', true);
     for (const [cid, e] of [...this.vaultTabs, ...this.parked]) if (e.spaceId === fromSpaceId) await this.syncBackgroundTab(cid);
-    const end = (await this.lib.tabsOf(toSpaceId)).length;
     const { batchId } = await this.lib.commit(async (w) => {
-      let i = 0;
+      const dest = await this.lib.tabsOf(toSpaceId);
+      const at = toIndex === undefined ? dest.length : Math.min(toIndex, dest.length);
+      const arriving: TabRecord[] = [];
       for (const id of tabIds) {
         const r = await w.get('tabs', id);
         if (!r || r.spaceId !== fromSpaceId || r.state !== 0) continue;
-        if (copy) w.create('tabs', this.lib.tabFields(this.now(), toSpaceId, { url: r.url, title: r.title, order: end + i++, favIconUrl: r.favIconUrl, importedFrom: r.importedFrom }));
-        else w.patch('tabs', r, { spaceId: toSpaceId, order: end + i++, tabGroupId: undefined, pinned: false });
+        arriving.push(copy
+          ? w.create('tabs', this.lib.tabFields(this.now(), toSpaceId, { url: r.url, title: r.title, order: at, favIconUrl: r.favIconUrl, importedFrom: r.importedFrom }))
+          : w.patch('tabs', r, { spaceId: toSpaceId, tabGroupId: undefined, splitViewPairId: undefined, pinned: false }));
+      }
+      if (toIndex === undefined) {
+        // At the end: after the highest order in use (orders can have gaps where tabs were closed).
+        const base = dest.reduce((max, r) => Math.max(max, r.order + 1), 0);
+        arriving.forEach((r, i) => w.patch('tabs', r, { order: base + i }));
+      } else {
+        // In the middle: one fresh order for the whole target Space, with the arrivals in their place.
+        [...dest.slice(0, at), ...arriving, ...dest.slice(at)].forEach((r, i) => w.patch('tabs', r, { order: i }));
       }
     }, { undoLabel: `${copy ? 'Copy' : 'Move'} ${tabIds.length} tab${tabIds.length === 1 ? '' : 's'} to ${to.title}` });
     const fromB = this.bindings.get(this.windowOfSpace(fromSpaceId) ?? -1);
     if (fromB && !copy) fromB.deferredTabIds = fromB.deferredTabIds.filter((id) => !tabIds.includes(id));
     await this.syncMany([fromSpaceId, toSpaceId]);
+    // A live tab arrives at the end of the target window: put it where it was dropped.
+    if (toIndex !== undefined) await this.applyOrder(toSpaceId);
     return batchId;
+  }
+
+  /** Reorders a Space's tabs to `orderedIds` (tabs not named keep their place after them; pinned tabs stay in front). */
+  private async reorderTabs(spaceId: string, orderedIds: string[]): Promise<string | undefined> {
+    const windowId = this.windowOfSpace(spaceId);
+    const run = async () => {
+      if (windowId !== undefined) await this.saveWindow(windowId, 'reorder', true);
+      const { batchId } = await this.lib.commit(async (w) => {
+        const records = await this.lib.tabsOf(spaceId);
+        const byId = new Map(records.map((r) => [r.id, r]));
+        const named = [...new Set(orderedIds)].map((id) => byId.get(id)).filter((r): r is TabRecord => !!r);
+        const rest = records.filter((r) => !named.includes(r));
+        const next = [...named, ...rest];
+        // The browser keeps pinned tabs at the front of a window; the saved order says the same.
+        const order = [...next.filter((r) => r.pinned), ...next.filter((r) => !r.pinned)];
+        order.forEach((r, i) => w.patch('tabs', r, { order: i }));
+      }, { undoLabel: 'Reorder tabs' });
+      await this.applyOrder(spaceId);
+      if (windowId !== undefined) await this.saveWindow(windowId, 'reorder', true);
+      return batchId;
+    };
+    return windowId === undefined ? run() : this.withWindow(windowId, run);
   }
 
   /** Moves a browser tab (the "current tab" of a shortcut) into a Space, saving it first if needed. */
@@ -807,10 +960,14 @@ export class Engine extends EngineCore {
       }
       case 'CLEAR_UNSAVED_CLOSED': {
         this.guard(req.expectedLibraryHlc);
-        const bound = new Set([...this.bindings.values()].map((b) => b.spaceId));
+        const wanted = new Set(req.spaceIds);
         const { result: n, batchId } = await this.lib.commit(async (w) => {
+          // Checked again here, under the commit lock: nothing can land between this check and the write.
+          this.guard(req.expectedLibraryHlc);
+          const bound = new Set([...this.bindings.values()].map((b) => b.spaceId));
           let count = 0;
-          for (const s of await this.lib.all('spaces')) if (s.isTemporary && s.state === 0 && !bound.has(s.id)) { w.patch('spaces', s, { state: 2 }); count += 1; }
+          // Only the entries that were on screen, and only while each is still a closed unnamed window.
+          for (const s of await this.lib.all('spaces')) if (wanted.has(s.id) && s.isTemporary && s.state === 0 && !bound.has(s.id)) { w.patch('spaces', s, { state: 2 }); count += 1; }
           return count;
         }, { undoLabel: 'Clear unsaved' });
         return toast(`Cleared ${plural(n, 'unsaved window')}`, batchId);
@@ -838,7 +995,7 @@ export class Engine extends EngineCore {
         if (!space) throw new RpcError('NOT_FOUND', 'That space no longer exists.');
         const tabs = await this.lib.tabsOf(space.id);
         const { result: copy, batchId } = await this.lib.commit((w) => {
-          const s = w.create('spaces', { ...this.lib.spaceFields(this.now(), { title: `${space.title} copy`, groupId: space.groupId, color: space.color, spaceKind: space.spaceKind }), closedAt: undefined });
+          const s = w.create('spaces', { ...this.lib.spaceFields(this.now(), { title: `${space.title} copy`, groupId: space.groupId, color: space.color, spaceKind: space.spaceKind, spaceKindSource: space.spaceKindSource }), closedAt: undefined });
           tabs.forEach((t, i) => w.create('tabs', this.lib.tabFields(this.now(), s.id, { url: t.url, title: t.title, order: i, pinned: t.pinned, favIconUrl: t.favIconUrl, keepRunning: t.keepRunning, importedFrom: t.importedFrom })));
           return s;
         }, { undoLabel: `Duplicate ${space.title}` });
@@ -846,23 +1003,31 @@ export class Engine extends EngineCore {
         return { spaceId: copy.id };
       }
       case 'ARCHIVE_SPACE':
-      case 'DELETE_SPACE': {
-        this.guard(req.expectedLibraryHlc);
-        const space = await this.lib.get('spaces', req.spaceId);
-        if (!space) throw new RpcError('NOT_FOUND', 'That space no longer exists.');
-        const state = req.type === 'DELETE_SPACE' ? 2 : req.archived ? 1 : 0;
-        if (state !== 0) await this.closeSpace(space.id);
-        // One write on the Space row only: its tabs keep their own state and follow the parent when read.
-        const seen = ['title', 'color', 'spaceKind', 'groupId'].map((f) => space.fieldHlcs[f]).join('|');
-        const { batchId } = await this.lib.commit(async (w) => {
-          const cur = await w.get('spaces', req.spaceId);
-          if (!cur) return;
-          // Confirmed against one version of the Space: if it was edited in the meantime, refuse.
-          if (req.expectedLibraryHlc !== undefined && ['title', 'color', 'spaceKind', 'groupId'].map((f) => cur.fieldHlcs[f]).join('|') !== seen) throw new RpcError('STALE', 'This space changed while the confirmation was open. Check again and confirm.');
-          w.patch('spaces', cur, { state });
-        }, { undoLabel: `${state === 2 ? 'Delete' : state === 1 ? 'Archive' : 'Unarchive'} ${space.title}` });
-        return toast(`${state === 2 ? 'Deleted' : state === 1 ? 'Archived' : 'Restored'} ${space.title}`, batchId);
-      }
+      case 'DELETE_SPACE':
+        // Serialized with any switch into this Space, so it cannot be opened while it is being removed.
+        return this.p.locks.request(LOCK.space(req.spaceId), async () => {
+          // First, and before anything is touched: is the library still what the person confirmed against?
+          this.guard(req.expectedLibraryHlc);
+          const space = await this.lib.get('spaces', req.spaceId);
+          if (!space || space.state === 2) throw new RpcError('NOT_FOUND', 'That space no longer exists.');
+          const state = req.type === 'DELETE_SPACE' ? 2 : req.archived ? 1 : 0;
+          const windowId = state !== 0 ? this.windowOfSpace(space.id) : undefined;
+          if (windowId !== undefined) await this.refuseUnsaveable(windowId, space.id);
+          // The window as it is now goes into the Space first (an undo then brings back what was on
+          // screen). That save, and the write below, each verify the revision inside the commit lock,
+          // so an edit from anywhere else (a tab moved in, a rename) refuses the whole action while
+          // the window is still open and nothing has been removed.
+          const seen = await this.saveGuarded(windowId === undefined ? [] : [windowId], state === 2 ? 'delete-space' : 'archive-space', req.expectedLibraryHlc);
+          // One write on the Space row only: its tabs keep their own state and follow the parent when read.
+          const { batchId } = await this.lib.commit(async (w) => {
+            this.guard(seen);
+            const cur = await w.get('spaces', req.spaceId);
+            if (cur) w.patch('spaces', cur, { state });
+          }, { undoLabel: `${state === 2 ? 'Delete' : state === 1 ? 'Archive' : 'Unarchive'} ${space.title}` });
+          // Only now do its window or its Vault tabs go away.
+          if (state !== 0) await this.closeSpace(space.id, { alreadySaved: true });
+          return toast(`${state === 2 ? 'Deleted' : state === 1 ? 'Archived' : 'Restored'} ${space.title}`, batchId);
+        });
       case 'CREATE_GROUP': {
         const order = (await this.lib.all('spaceGroups')).length;
         const { result } = await this.lib.commit((w) => w.create('spaceGroups', this.lib.groupFields(this.now(), req.title.trim() || 'New section', order)));
@@ -882,8 +1047,9 @@ export class Engine extends EngineCore {
         }, req.type === 'DELETE_GROUP' ? { undoLabel: `Delete section ${group.title}` } : {});
         return req.type === 'DELETE_GROUP' ? toast(`Deleted section ${group.title}`, batchId) : this.emit();
       }
+      case 'REORDER_TABS': return toast('Tabs reordered', await this.reorderTabs(req.spaceId, req.orderedIds));
       case 'MOVE_TABS': {
-        const batchId = await this.moveTabs(req.tabIds, req.fromSpaceId, req.toSpaceId, req.copy);
+        const batchId = await this.moveTabs(req.tabIds, req.fromSpaceId, req.toSpaceId, req.copy, req.toIndex);
         const to = await this.lib.get('spaces', req.toSpaceId);
         if (req.openInWindowId !== undefined) await this.switchSpace(req.openInWindowId, req.toSpaceId);
         return toast(`${req.copy ? 'Copied' : 'Moved'} ${plural(req.tabIds.length, 'tab')} to ${to?.title ?? 'space'}`, batchId);
@@ -917,21 +1083,28 @@ export class Engine extends EngineCore {
           await this.c.tabs.create({ windowId: req.windowId, url: normalizeRestorableUrl(rec.url), active: !req.background });
           return { ok: true };
         }
-        // Focusing a tab is navigation, not an edit: nothing is written to the synced library here.
-        let windowId = this.windowOfSpace(req.spaceId);
-        if (windowId === undefined) windowId = (await this.switchSpace(req.windowId, req.spaceId)).windowId;
-        const b = this.bindings.get(windowId);
-        let cid = Object.entries(b?.tabMap ?? {}).find(([, rid]) => rid === rec.id)?.[0];
-        if (cid === undefined && b?.deferredTabIds.includes(rec.id)) cid = String(await this.loadDeferred(b, rec));
-        if (cid !== undefined) { await soft(() => this.c.tabs.update(Number(cid), { active: true })); await soft(() => this.c.windows.update(windowId!, { focused: true })); }
+        await this.focusSavedTab(req.spaceId, rec, req.windowId);
         return { ok: true };
       }
       case 'FOCUS_CHROME_TAB': {
         // Going back to the previous tab is navigation only: nothing is written to the library.
         const tab = await soft(() => this.c.tabs.get(req.chromeTabId));
-        if (!tab) throw new RpcError('NOT_FOUND', 'That tab is no longer open.');
-        await soft(() => this.c.tabs.update(req.chromeTabId, { active: true }));
-        await soft(() => this.c.windows.update(tab.windowId, { focused: true }));
+        // Where the tab belongs now. One that a Close-on-switch closed is still known by the saved tab it was.
+        const remembered = this.recent.find((r) => r.chromeTabId === req.chromeTabId);
+        const owner = (tab ? this.ownerOf(req.chromeTabId) : undefined) ?? (remembered?.spaceId && remembered.tabId ? { spaceId: remembered.spaceId, tabId: remembered.tabId, where: 'closed' as const } : undefined);
+        const pinnedHere = this.parked.get(req.chromeTabId)?.pin; // a window-scoped pin sits in plain sight in its window
+        if (tab && tab.windowId !== this.vaultWindowId && (!owner || owner.where === 'window' || pinnedHere)) {
+          await soft(() => this.c.tabs.update(req.chromeTabId, { active: true }));
+          await soft(() => this.c.windows.update(tab.windowId, { focused: true }));
+          return { ok: true };
+        }
+        // It rests in the Vault or in a parked group (or was closed): the way back is to switch to
+        // its Space, which brings the tab into a window. The hidden Vault window is never focused.
+        const rec = owner ? await this.lib.get('tabs', owner.tabId) : undefined;
+        if (!owner || !rec || rec.state !== 0 || rec.spaceId !== owner.spaceId) throw new RpcError('NOT_FOUND', 'That tab is no longer open.');
+        const from = req.windowId ?? (await soft(() => this.c.windows.getLastFocused()))?.id;
+        if (from === undefined || from === this.vaultWindowId) throw new RpcError('NOT_FOUND', 'That tab is no longer open.');
+        await this.focusSavedTab(owner.spaceId, rec, from);
         return { ok: true };
       }
       case 'OPEN_URL':
@@ -968,8 +1141,11 @@ export class Engine extends EngineCore {
         const snap = await this.snaps.get(req.spaceId, req.snapshotId);
         if (!snap) throw new RpcError('NOT_FOUND', 'That snapshot is no longer kept.');
         const wanted = snap.tabs.filter((t) => !req.tabIds || req.tabIds.includes(t.id));
-        const end = (await this.lib.tabsOf(req.spaceId)).length;
+        const end = (await this.lib.tabsOf(req.spaceId)).reduce((max, r) => Math.max(max, r.order + 1), 0);
+        // A restored tab goes back into its tab group when that group still exists in this Space.
+        const groupsHere = new Set((await this.lib.tabGroupsOf(req.spaceId)).map((g) => g.id));
         const { result: n, batchId } = await this.lib.commit(async (w) => {
+          this.guard(req.expectedLibraryHlc); // again under the commit lock, so nothing lands in between
           let count = 0;
           for (const t of wanted) {
             const rec = await w.get('tabs', t.id);
@@ -977,7 +1153,7 @@ export class Engine extends EngineCore {
             if (rec?.state === 0 && sameSpace && rec.strictUrlKey === strictUrlKey(t.url)) continue; // still open on that page: nothing to restore
             // The tab is open but has moved on to another page: the old page comes back beside it.
             if (rec && sameSpace && rec.state !== 0) w.patch('tabs', rec, { state: 0, url: t.url, strictUrlKey: strictUrlKey(t.url), looseUrlKey: looseUrlKey(t.url), title: t.title, order: end + count });
-            else w.create('tabs', this.lib.tabFields(this.now(), req.spaceId, { url: t.url, title: t.title, order: end + count, pinned: t.pinned, importedFrom: t.importedFrom }));
+            else w.create('tabs', this.lib.tabFields(this.now(), req.spaceId, { url: t.url, title: t.title, order: end + count, pinned: t.pinned, importedFrom: t.importedFrom, ...(t.tabGroupId && groupsHere.has(t.tabGroupId) ? { tabGroupId: t.tabGroupId } : {}) }));
             count += 1;
           }
           return count;
@@ -1021,9 +1197,10 @@ export class Engine extends EngineCore {
         return findDuplicates(tabs, req.spaceId) satisfies DuplicateGroup[];
       }
       case 'APPLY_DUPLICATE_CLEANUP': {
-        // The preview may be stale. Save what is on screen, find duplicates again, and close only
-        // tabs that are still a spare copy now: a tab that navigated away is left alone.
-        for (const b of this.bindings.values()) await this.saveWindow(b.windowId, 'duplicate-cleanup', true);
+        this.guard(req.expectedLibraryHlc);
+        // Save what is on screen, then check that nothing else changed since the preview. The list
+        // is rebuilt as well, and only tabs that are still a spare copy now are closed.
+        const seen = await this.saveGuarded([...this.bindings.keys()], 'duplicate-cleanup', req.expectedLibraryHlc);
         const spaceOf = new Map((await this.lib.all('spaces')).map((s) => [s.id, s]));
         const current = (await this.lib.all('tabs')).filter((t) => t.state === 0 && spaceOf.get(t.spaceId)?.state !== 2);
         // Only at the level that was previewed: an "exact address" choice never closes a tab that is now merely the same page.
@@ -1031,6 +1208,7 @@ export class Engine extends EngineCore {
         const stillSpare = new Set(findDuplicates(current).filter((g) => level === 'loose' || g.match === 'strict').flatMap((g) => g.remove));
         const spaces = new Set<string>();
         const { result: closed, batchId } = await this.lib.commit(async (w) => {
+          this.guard(seen);
           let n = 0;
           for (const id of req.removals) { const r = stillSpare.has(id) ? await w.get('tabs', id) : undefined; if (r && r.state === 0) { w.patch('tabs', r, { state: 2 }); spaces.add(r.spaceId); n += 1; } }
           return n;
@@ -1042,26 +1220,25 @@ export class Engine extends EngineCore {
       case 'EXPORT_BACKUP': {
         if (req.download === false) {
           // The same check as the Downloads backup: a file that would not restore is never handed out.
-          const payload = await this.backup.payload();
-          if (!BackupFileV1.safeParse(payload).success) throw new RpcError('INTERNAL', 'Tabla found data it could not write to a backup safely. Nothing was written.');
+          const payload = await this.backup.payload({ includeHistory: req.includeHistory });
+          if (!BackupV1.safeParse(payload).success) throw new RpcError('INTERNAL', 'Tabla found data it could not write to a backup safely. Nothing was written.');
           return { json: JSON.stringify(payload), fileName: `tabla-${safeLabel(this.profileLabel)}-${this.lib.deviceId8}-latest.json` };
         }
         return this.backup.run(true) satisfies Promise<BackupStatus>;
       }
       case 'RESTORE_BACKUP': {
         this.guard(req.expectedLibraryHlc);
+        // The whole file is checked before anything is written: a file that will not restore leaves no trace.
+        const file = await this.backup.validate(req.rawJson);
+        const seen = await this.saveGuarded([...this.bindings.keys()], 'restore-backup', req.expectedLibraryHlc);
         // Keep the whole library as it was just before: the undo record expires after 7 days, this stays.
-        for (const b of this.bindings.values()) await this.saveWindow(b.windowId, 'restore-backup', true);
         // Written before the merge: if anything after this fails, the copy of the old library is already kept.
         await this.snaps.recordGlobal('restore-backup', { before: await this.lib.view() }, this.now());
-        const r = await this.backup.restore(req.rawJson);
+        const r = await this.backup.restore(file, () => this.guard(seen));
         for (const b of [...this.bindings.values()]) await this.syncLive(b.spaceId, true, true);
         await toast(`Restored ${plural(r.counts.spaces, 'space')} from the backup`, r.batchId);
         return r;
       }
-      case 'CUSTOM_BACKUP_DIR_SET':
-        await this.lib.setMeta('customBackupDirLabel', req.label ?? null);
-        return this.emit();
       case 'RECORD_FRECENCY': {
         // Local only: no HLC, never synced.
         const row = (await this.lib.db.get('localFrecency', req.looseUrlKey)) ?? { looseUrlKey: req.looseUrlKey, openCount: 0, lastOpenedAt: 0 };
@@ -1096,7 +1273,25 @@ export class Engine extends EngineCore {
     }
   }
 
-  /** Moves a Space's loaded browser tabs into the order of its saved tabs (after a sort or an undo). */
+  /**
+   * Brings a saved tab to the front: in the window its Space is open in, or by switching `windowId`
+   * to that Space first (which takes its tabs out of the Vault or reopens them). Navigation only:
+   * nothing is written to the synced library.
+   */
+  private async focusSavedTab(spaceId: string, rec: TabRecord, fromWindowId: number): Promise<void> {
+    let windowId = this.windowOfSpace(spaceId);
+    if (windowId === undefined) windowId = (await this.switchSpace(fromWindowId, spaceId)).windowId;
+    const b = this.bindings.get(windowId);
+    let cid = Object.entries(b?.tabMap ?? {}).find(([, rid]) => rid === rec.id)?.[0];
+    if (cid === undefined && b?.deferredTabIds.includes(rec.id)) cid = String(await this.loadDeferred(b, rec));
+    if (cid !== undefined) { await soft(() => this.c.tabs.update(Number(cid), { active: true })); await soft(() => this.c.windows.update(windowId!, { focused: true })); }
+  }
+
+  /**
+   * Moves a Space's loaded browser tabs into the order of its saved tabs (after a sort, a reorder
+   * or an undo). Only tabs that are out of place are moved, each straight to its position, so a
+   * tab group or Split View that was not dragged apart stays together.
+   */
   private async applyOrder(spaceId: string): Promise<void> {
     const windowId = this.windowOfSpace(spaceId);
     if (windowId === undefined) return;
@@ -1109,7 +1304,19 @@ export class Engine extends EngineCore {
     this.fences.add(windowId);
     try {
       const cidOf = new Map(Object.entries(b.tabMap).map(([cid, rid]) => [rid, Number(cid)]));
-      for (const t of records) { const cid = cidOf.get(t.id); if (cid !== undefined && !t.pinned) await soft(() => this.tabOp(() => this.c.tabs.move(cid, { index: -1 }))); }
+      const wanted = records.filter((t) => !t.pinned && cidOf.has(t.id)).map((t) => cidOf.get(t.id)!);
+      const want = new Set(wanted);
+      const now = ((await soft(() => this.c.tabs.query({ windowId }))) ?? []).sort((x, y) => x.index - y.index).map((t) => t.id!).filter((id) => want.has(id));
+      for (let i = 0; i < wanted.length; i++) {
+        if (now[i] === wanted[i] || !now.includes(wanted[i]!)) continue;
+        // Everything before position i is already right, so the tab wanted here sits further on: it
+        // takes the place of the tab that is here now, and the tabs between shift along by one.
+        const at = (await soft(() => this.c.tabs.get(now[i]!)))?.index;
+        if (at === undefined) continue;
+        await soft(() => this.tabOp(() => this.c.tabs.move(wanted[i]!, { index: at })));
+        now.splice(now.indexOf(wanted[i]!), 1);
+        now.splice(i, 0, wanted[i]!);
+      }
     } finally { if (!nested) this.fences.delete(windowId); }
   }
 

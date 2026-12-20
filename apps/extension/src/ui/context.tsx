@@ -32,7 +32,7 @@ export const useUiCtx = () => useContext(UiContext);
 
 export const MOD = IS_MAC ? '⌘' : 'Ctrl+';
 export const fmt = formatShortcut;
-const KIND_LABEL: Record<SpaceKind, string> = { work: 'Work', knowledge: 'Knowledge', unclassified: 'Not set' };
+const KIND_LABEL: Record<SpaceKind, string> = { work: 'Work', knowledge: 'Knowledge' };
 export const kindLabel = (k: SpaceKind) => KIND_LABEL[k];
 const cap = (s: string) => s[0]!.toUpperCase() + s.slice(1);
 
@@ -45,6 +45,7 @@ export const act = {
   undo: (batchId: string) => go(rpc({ type: 'UNDO_BATCH', batchId })),
   closeTabs: (spaceId: string, tabIds: string[]) => { if (tabIds.length) go(rpc({ type: 'CLOSE_TABS', spaceId, tabIds })); },
   moveTabs: (tabIds: string[], fromSpaceId: string, toSpaceId: string, copy = false) => go(rpc({ type: 'MOVE_TABS', tabIds, fromSpaceId, toSpaceId, copy })),
+  reorderTabs: (spaceId: string, orderedIds: string[]) => go(rpc({ type: 'REORDER_TABS', spaceId, orderedIds })),
   openUrl: (url: string, background = false) => go(rpc({ type: 'OPEN_URL', url, windowId: getState().windowId, background })),
   settings: (patch: Record<string, unknown>) => go(rpc({ type: 'UPDATE_SETTINGS', patch } as never)),
   theme: (presetId: string) => go(rpc({ type: 'UPDATE_THEME', presetId })),
@@ -52,11 +53,24 @@ export const act = {
     go(rpc({ type: 'CREATE_SPACE', title, groupId: opts.groupId, fromTabIds: opts.fromTabIds, fromSpaceId: opts.fromSpaceId, ...(opts.openHere ? { openInWindowId: getState().windowId } : {}) })),
 };
 
+// ---- dragging tabs ----
+
+/** What a drag from the Tabs card carries: saved tab ids and the Space they are in. */
+export interface TabDrag { spaceId: string; tabIds: string[] }
+export const TAB_DRAG_TYPE = 'application/x-tabla-tabs';
+// A drop target may only read the payload on drop, but has to decide earlier whether to accept
+// the drag. The drag always starts and ends in this page, so the payload is kept here meanwhile.
+let tabDrag: TabDrag | null = null;
+export const beginTabDrag = (e: React.DragEvent, drag: TabDrag) => { tabDrag = drag; e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData(TAB_DRAG_TYPE, JSON.stringify(drag)); };
+export const endTabDrag = () => { tabDrag = null; };
+/** The tabs being dragged, if this drag event is one of ours. */
+export const currentTabDrag = (e: React.DragEvent): TabDrag | null => (e.dataTransfer.types.includes(TAB_DRAG_TYPE) ? tabDrag : null);
+
 /** The Space menu, used from the header ⋮ and from sidebar rows. Order follows Workona's menu. */
 export function spaceMenuItems(space: Space, ui: Ui, opts: { isCurrent: boolean; isOpen: boolean }): MenuItem[] {
   const s = getState();
   const groups = [...s.groups.values()].filter((g) => g.state === 0).sort((a, b) => a.order - b.order);
-  const kinds: SpaceKind[] = ['work', 'knowledge', 'unclassified'];
+  const kinds: SpaceKind[] = ['work', 'knowledge'];
   const confirmState = (verb: string, body: string, type: 'DELETE_SPACE' | 'ARCHIVE_SPACE', archived = true) => ui.open({
     kind: 'confirm', title: `${verb} “${space.title}”?`, body, confirm: verb, danger: type === 'DELETE_SPACE',
     run: (expectedLibraryHlc) => rpc(type === 'DELETE_SPACE' ? { type, spaceId: space.id, expectedLibraryHlc } : { type, spaceId: space.id, archived, expectedLibraryHlc }, { quiet: true }),
@@ -66,7 +80,7 @@ export function spaceMenuItems(space: Space, ui: Ui, opts: { isCurrent: boolean;
     ...(opts.isCurrent ? [{ icon: 'history' as const, label: 'Restore previous tabs…', hint: ui.hint('history'), onSelect: () => ui.open({ kind: 'history' }) }] : []),
     'sep',
     { icon: 'pencil', label: 'Rename', hint: 'Double-click', onSelect: () => ui.setRenaming(space.id) },
-    { icon: 'briefcase', label: `Space type: ${kindLabel(space.spaceKind)}`, submenu: kinds.map((k) => ({ icon: k === 'work' ? 'briefcase' as const : k === 'knowledge' ? 'library' as const : undefined, label: kindLabel(k), checked: space.spaceKind === k, onSelect: () => act.update(space.id, { spaceKind: k }) })) },
+    { icon: 'briefcase', label: `Space type: ${kindLabel(space.spaceKind)}`, submenu: kinds.map((k) => ({ icon: k === 'work' ? 'briefcase' as const : 'library' as const, label: kindLabel(k), checked: space.spaceKind === k, onSelect: () => act.update(space.id, { spaceKind: k }) })) },
     { icon: 'palette', label: 'Change color', submenu: SPACE_COLORS.map((c) => ({ dot: c, label: cap(c), checked: space.color === c, onSelect: () => act.update(space.id, { color: c }) })) },
     { icon: 'layers', label: 'Move to section', submenu: [
       { label: 'No section', checked: space.groupId === null, onSelect: () => act.update(space.id, { groupId: null }) },

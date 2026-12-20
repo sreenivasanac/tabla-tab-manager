@@ -32,6 +32,8 @@ export const getState = () => state;
 export const useUi = <T,>(select: (s: UiState) => T): T => useSyncExternalStore((cb) => { listeners.add(cb); return () => listeners.delete(cb); }, () => select(state));
 
 export const searchIndex = new SearchIndex();
+// Built on first use, in the page where search is opened, from the library this store holds then.
+searchIndex.setSource(() => ({ spaceGroups: [...state.groups.values()], spaces: [...state.spaces.values()], tabs: [...state.tabs.values()], tabGroups: [...state.tabGroups.values()] }));
 let toastSeq = 0;
 let port: chrome.runtime.Port | null = null;
 /** `at` of the last shortcut intent shown: the same intent can arrive by Port and by GET_STATE. */
@@ -67,9 +69,9 @@ export const setIntent = (intent: UiIntent['intent']) => set({ intent: { windowI
 
 function applyFull(full: FullState): void {
   const byId = <T extends { id: string }>(rows: T[]) => new Map(rows.map((r) => [r.id, r]));
-  searchIndex.setLibrary(full);
   set({ ready: true, fatal: undefined, stateRev: full.stateRev, spaces: byId(full.spaces), groups: byId(full.spaceGroups), tabs: byId(full.tabs), tabGroups: byId(full.tabGroups), runtime: full.runtime, version: state.version + 1, ...takeIntent(full.intent) });
-  void refreshSearchExtras();
+  searchIndex.libraryReplaced();
+  if (searchIndex.isBuilt) void refreshSearchExtras();
 }
 
 function applyPatch(patch: StatePatch): void {
@@ -86,7 +88,7 @@ function applyPatch(patch: StatePatch): void {
     searchIndex.applyPatch(c, () => tabs.values());
     // Closed-tab history changes with the library: refresh it shortly after, once per burst.
     clearTimeout(extrasTimer);
-    extrasTimer = setTimeout(() => void refreshSearchExtras(), 3000);
+    if (searchIndex.isBuilt) extrasTimer = setTimeout(() => void refreshSearchExtras(), 3000);
   }
   set({
     stateRev: patch.stateRev, spaces: merge(state.spaces, c.spaces), groups: merge(state.groups, c.spaceGroups), tabs, tabGroups: merge(state.tabGroups, c.tabGroups),
@@ -102,6 +104,11 @@ export async function resync(force = false): Promise<void> {
   } catch (err) {
     if (!state.ready) set({ fatal: (err as Error).message });
   }
+}
+
+/** Called when search opens: builds this page's index on first use and loads what ranks and extends it. */
+export function prepareSearch(): void {
+  if (searchIndex.ensureBuilt()) void refreshSearchExtras();
 }
 
 async function refreshSearchExtras(): Promise<void> {

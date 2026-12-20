@@ -17,7 +17,7 @@ class Ev {
 export interface FakeTab {
   id: number; windowId: number; index: number; url: string; pendingUrl?: string; title: string; pinned: boolean; active: boolean;
   audible: boolean; discarded: boolean; frozen: boolean; groupId: number; status: 'loading' | 'complete' | 'unloaded'; incognito: boolean;
-  mutedInfo: { muted: boolean }; autoDiscardable: boolean; favIconUrl?: string;
+  mutedInfo: { muted: boolean }; autoDiscardable: boolean; favIconUrl?: string; splitViewId: number;
 }
 interface FakeWindow { id: number; type: 'normal' | 'popup'; incognito: boolean; focused: boolean; state: string; tabs: FakeTab[] }
 interface FakeGroup { id: number; windowId: number; title: string; color: string; collapsed: boolean }
@@ -78,8 +78,14 @@ export class FakeChrome {
   shuttingDown = false;
   /** When true, tests finish downloads themselves with completeDownload(). */
   manualDownloads = false;
+  /** What runtime.getPlatformInfo reports. On anything but a Mac the browser exits with its last window. */
+  os: 'mac' | 'win' | 'linux' = 'mac';
+  /** Download ids whose file removeFile cannot delete (the file is locked, or the entry is gone). */
+  unremovable = new Set<number>();
+  /** Download ids whose file is no longer on disk. */
+  missingFiles = new Set<number>();
   private failures: Array<{ method: string; error: string; times: number; match?: (args: unknown[]) => boolean }> = [];
-  private ids = { tab: 100, window: 1, group: 500, download: 1 };
+  private ids = { tab: 100, window: 1, group: 500, download: 1, split: 900 };
   private pendingPromises: Promise<unknown>[] = [];
 
   ev = {
@@ -141,7 +147,7 @@ export class FakeChrome {
   }
   private mkTab(w: FakeWindow, p: Partial<FakeTab> & { url?: string }): FakeTab {
     const url = p.url ?? 'chrome://newtab/';
-    const t: FakeTab = { id: this.ids.tab++, windowId: w.id, index: 0, url, title: p.title ?? url, pinned: !!p.pinned, active: !!p.active, audible: !!p.audible, discarded: !!p.discarded, frozen: false, groupId: -1, status: 'complete', incognito: w.incognito, mutedInfo: { muted: false }, autoDiscardable: true };
+    const t: FakeTab = { id: this.ids.tab++, windowId: w.id, index: 0, url, title: p.title ?? url, pinned: !!p.pinned, active: !!p.active, audible: !!p.audible, discarded: !!p.discarded, frozen: false, groupId: -1, status: 'complete', incognito: w.incognito, mutedInfo: { muted: false }, autoDiscardable: true, splitViewId: -1 };
     const at = p.index ?? w.tabs.length;
     w.tabs.splice(Math.min(at, w.tabs.length), 0, t);
     if (t.active) for (const o of w.tabs) if (o !== t) o.active = false;
@@ -214,6 +220,12 @@ export class FakeChrome {
     await this.fire(this.ev.tabReplaced, t.id, oldId);
     return t.id;
   }
+  /** The person puts two neighbouring tabs side by side in a Split View. */
+  async userSplit(a: number, b: number): Promise<number> {
+    const id = this.ids.split++;
+    for (const t of [this.tab(a)!, this.tab(b)!]) { t.splitViewId = id; await this.fire(this.ev.tabUpdated, t.id, { splitViewId: id }, { ...t }); }
+    return id;
+  }
   setAudible(tabId: number, audible: boolean) {
     const t = this.tab(tabId)!; t.audible = audible;
     return this.fire(this.ev.tabUpdated, tabId, { audible }, { ...t });
@@ -274,6 +286,7 @@ export class FakeChrome {
       id: this.extId,
       getURL: (path: string) => `chrome-extension://${this.extId}/${path.replace(/^\//, '')}`,
       getManifest: () => ({ version: '0.1.0' }),
+      getPlatformInfo: async () => ({ os: this.os, arch: 'arm64' }),
       onStartup: this.ev.startup, onInstalled: this.ev.installed, onConnect: this.ev.connect, onMessage: this.ev.message,
       setUninstallURL: async (url: string) => { this.uninstallUrl = url; },
       sendMessage: async () => undefined,
@@ -321,7 +334,8 @@ export class FakeChrome {
           const to = this.windows.get(p.windowId ?? t.windowId);
           if (!to) throw new Error(`No window with id: ${p.windowId}.`);
           from.tabs = from.tabs.filter((x) => x !== t);
-          if (from !== to) { t.groupId = -1; t.pinned = false; t.active = false; }
+          // A tab that changes window leaves its group and its Split View behind.
+          if (from !== to) { t.groupId = -1; t.pinned = false; t.active = false; t.splitViewId = -1; }
           to.tabs.splice(p.index === -1 ? to.tabs.length : Math.min(p.index, to.tabs.length), 0, t);
           this.reindex(from); this.reindex(to);
           if (from !== to) {
@@ -359,6 +373,17 @@ export class FakeChrome {
         return gid;
       },
       ungroup: async (ids: number | number[]) => { for (const id of Array.isArray(ids) ? ids : [ids]) this.needTab(id).groupId = -1; },
+      // Chrome 155+. A test models an older browser by deleting this method.
+      createSplit: async (tabIds: [number, number]) => {
+        this.guard('tabs.createSplit', [tabIds]);
+        const [a, b] = [this.needTab(tabIds[0]), this.needTab(tabIds[1])];
+        if (a.windowId !== b.windowId || a.pinned !== b.pinned || a.groupId !== b.groupId) throw new Error('Tabs must have matching windowId, pinned and groupId.');
+        if (Math.abs(a.index - b.index) !== 1) throw new Error('Tabs must be adjacent.');
+        if (a.splitViewId >= 0 || b.splitViewId >= 0) throw new Error('A tab is already in a split view.');
+        const id = this.ids.split++;
+        a.splitViewId = id; b.splitViewId = id;
+        return id;
+      },
     },
     windows: {
       onCreated: this.ev.winCreated, onRemoved: this.ev.winRemoved, onFocusChanged: this.ev.winFocus,
@@ -482,9 +507,14 @@ export class FakeChrome {
         if (!this.manualDownloads) queueMicrotask(() => void this.completeDownload(id, this.interruptDownloads ? 'interrupted' : 'complete'));
         return id;
       },
-      search: async (q: { id?: number }) => this.downloadsLog.filter((d) => q.id === undefined || d.id === q.id).map((d) => ({ id: d.id, filename: `/Users/test/Downloads/${d.filename}`, state: d.state, exists: true })),
+      search: async (q: { id?: number }) => this.downloadsLog.filter((d) => q.id === undefined || d.id === q.id).map((d) => ({ id: d.id, filename: `/Users/test/Downloads/${d.filename}`, state: d.state, exists: !this.missingFiles.has(d.id) })),
       erase: async (q: { id?: number }) => { this.calls.push({ method: 'downloads.erase', args: [q] }); return []; },
-      removeFile: async (id: number) => { this.calls.push({ method: 'downloads.removeFile', args: [id] }); },
+      removeFile: async (id: number) => {
+        this.calls.push({ method: 'downloads.removeFile', args: [id] });
+        if (this.unremovable.has(id)) throw new Error('Download file already deleted or in use');
+        this.missingFiles.add(id);
+      },
+      // Tabla must never call this (it has no downloads.ui permission); the call is recorded so a test can prove it.
       setUiOptions: async (p: { enabled: boolean }) => { this.calls.push({ method: 'downloads.setUiOptions', args: [p] }); },
     },
     offscreen: { createDocument: async () => undefined, closeDocument: async () => undefined, hasDocument: async () => false },

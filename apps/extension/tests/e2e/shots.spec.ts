@@ -42,13 +42,18 @@ test('screenshots at 1440x900 (Home Tab) and 390x844 (Side Panel page), Dark and
   await panel.setViewportSize({ width: 390, height: 844 });
   await panel.goto(`chrome-extension://${tabla.extId}/sidepanel.html`);
   await panel.waitForSelector('.app[data-ready="true"]');
+  await settle(panel);
   await panel.screenshot({ path: `${OUT}/sidepanel-dark-390.png` });
   await panel.getByRole('button', { name: 'Spaces', exact: true }).click();
+  await settle(panel);
   await panel.screenshot({ path: `${OUT}/sidepanel-drawer-dark-390.png` });
   await tabla.rpc({ type: 'UPDATE_SETTINGS', patch: { appearance: 'light' } });
   await expect(panel.locator('html')).toHaveAttribute('data-mode', 'light');
+  await expect.poll(() => panel.evaluate(() => getComputedStyle(document.querySelector('.search')!).backgroundColor)).not.toBe('rgb(47, 48, 52)');
+  await settle(panel);
   await panel.screenshot({ path: `${STATES}/sidepanel-drawer-light-390.png` });
   await panel.locator('.drawer-scrim').click({ position: { x: 360, y: 400 } });
+  await settle(panel);
   await panel.screenshot({ path: `${STATES}/sidepanel-light-390.png` });
   await tabla.rpc({ type: 'UPDATE_SETTINGS', patch: { appearance: 'dark' } });
   await panel.close();

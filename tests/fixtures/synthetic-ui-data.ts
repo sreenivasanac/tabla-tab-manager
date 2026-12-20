@@ -1,7 +1,8 @@
 // The one source of demo text for mockups, screenshots and E2E seeding. Everything here is made up:
 // no title, URL, Space name or email comes from anyone's real browsing.
 
-export type DemoKind = 'work' | 'knowledge' | 'unclassified';
+/** `default` is a Space nobody has typed yet: it is Work, shown muted. */
+export type DemoKind = 'work' | 'knowledge' | 'default';
 export interface DemoTab { title: string; url: string; pinned?: boolean }
 export interface DemoSpace { name: string; color: string; kind: DemoKind; open?: boolean; group?: string; tabs: DemoTab[] }
 
@@ -44,11 +45,11 @@ export const demoSpaces: DemoSpace[] = [
   { name: 'Infra on-call', color: 'red', kind: 'work', tabs: filler('Infra on-call', 11, 'status.example.com') },
   { name: 'Reading list: CRDTs', color: 'blue', kind: 'knowledge', tabs: filler('Reading list CRDTs', 31, 'papers.example.org') },
   { name: 'Design reviews', color: 'magenta', kind: 'work', tabs: filler('Design reviews', 6, 'design.example.com') },
-  { name: 'Vendor evaluation', color: 'teal', kind: 'unclassified', tabs: filler('Vendor evaluation', 17, 'compare.example.com') },
+  { name: 'Vendor evaluation', color: 'teal', kind: 'default', tabs: filler('Vendor evaluation', 17, 'compare.example.com') },
   { name: 'Papers to cite', color: 'blue', kind: 'knowledge', group: 'Research', tabs: filler('Papers to cite', 48, 'papers.example.org') },
   { name: 'Rust async patterns', color: 'orange', kind: 'knowledge', group: 'Research', tabs: filler('Rust async patterns', 19, 'blog.example.com') },
   { name: 'Local-first sync notes', color: 'purple', kind: 'knowledge', group: 'Research', tabs: filler('Local-first sync notes', 12, 'wiki.example.org') },
-  { name: 'Kyoto trip in April', color: 'teal', kind: 'unclassified', group: 'Personal', tabs: [] },
+  { name: 'Kyoto trip in April', color: 'teal', kind: 'default', group: 'Personal', tabs: [] },
 ];
 
 export const longTextTabs: DemoTab[] = [

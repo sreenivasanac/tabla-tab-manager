@@ -2,11 +2,11 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import type { Space, SpaceKind, TabRecord } from '@tabla/shared-schema';
 import { displayTitle, domainOf, isRestorableUrl } from '@tabla/shared-schema';
-import { act, kindLabel, spaceMenuItems, useUiCtx } from './context';
+import { act, beginTabDrag, currentTabDrag, endTabDrag, kindLabel, spaceMenuItems, useUiCtx } from './context';
 import { Check, Favicon, Icon, InlineEdit, Kbd, anchorOf, copyText, plural, useDismiss, useFloating, type Anchor } from './kit';
 import { currentSpace, myBinding, rpc, showToast, tabsBySpace, useUi } from './store';
 
-const KIND_ICON: Record<SpaceKind, 'briefcase' | 'library' | 'plus'> = { work: 'briefcase', knowledge: 'library', unclassified: 'plus' };
+const KIND_ICON: Record<SpaceKind, 'briefcase' | 'library'> = { work: 'briefcase', knowledge: 'library' };
 
 /** Explains the two Space types and lets the person pick one. */
 function KindPopover({ space, anchor, onClose }: { space: Space; anchor: Anchor; onClose: () => void }) {
@@ -17,8 +17,8 @@ function KindPopover({ space, anchor, onClose }: { space: Space; anchor: Anchor;
     <div ref={ref} className="pop" style={pos} role="dialog" aria-label="Space type">
       <h4>Space type</h4>
       <button className={`opt ${space.spaceKind === 'work' ? 'on' : ''}`} style={{ width: '100%', textAlign: 'left' }} onClick={() => pick('work')}><Icon name="briefcase" /><div><b>Work</b><span>An active task or project. Its tabs stay in Tabla.</span></div></button>
-      <button className={`opt ${space.spaceKind === 'knowledge' ? 'on' : ''}`} style={{ width: '100%', textAlign: 'left' }} onClick={() => pick('knowledge')}><Icon name="library" /><div><b>Knowledge</b><span>Reference and reading. Mirrors both ways to your Kosha library once sync is on.</span></div></button>
-      <div className="foot">Kosha sync and automatic typing arrive in Phase 2.{space.spaceKind !== 'unclassified' ? <> <button style={{ textDecoration: 'underline' }} onClick={() => pick('unclassified')}>Clear type</button></> : null}</div>
+      <button className={`opt ${space.spaceKind === 'knowledge' ? 'on' : ''}`} style={{ width: '100%', textAlign: 'left' }} onClick={() => pick('knowledge')}><Icon name="library" /><div><b>Knowledge</b><span>Reference and reading. Mirrors to Kosha once sync is on.</span></div></button>
+      <div className="foot">{space.spaceKindSource === 'default' ? 'Work is the starting type for every space. ' : ''}Kosha sync and automatic typing arrive in Phase 2.</div>
     </div>
   );
 }
@@ -140,6 +140,46 @@ function TabsCard({ space, tabs }: { space: Space; tabs: TabRecord[] }) {
   }, [tabs]);
   const sel = ui.selected;
   const selIds = tabs.filter((t) => sel.has(t.id)).map((t) => t.id);
+  // Where a dragged tab would land: before or after the row at `index`.
+  const [drop, setDrop] = useState<{ index: number; after: boolean } | null>(null);
+  const [dragging, setDragging] = useState<Set<string>>(new Set());
+
+  /** A dragged row takes the rest of the selection with it when it is part of one. */
+  const dragIds = (t: TabRecord) => (sel.has(t.id) && selIds.length > 1 ? selIds : [t.id]);
+  /** The Space's order with `ids` taken out and put back, together, before the tab now at `at`. */
+  const reorder = (ids: string[], at: number) => {
+    const moving = new Set(ids);
+    const before = tabs.slice(0, at).filter((t) => !moving.has(t.id)).map((t) => t.id);
+    const after = tabs.slice(at).filter((t) => !moving.has(t.id)).map((t) => t.id);
+    const next = [...before, ...tabs.filter((t) => moving.has(t.id)).map((t) => t.id), ...after];
+    if (next.some((id, i) => id !== tabs[i]!.id)) act.reorderTabs(space.id, next);
+  };
+  const onRowDragOver = (e: React.DragEvent<HTMLElement>, index: number) => {
+    const drag = currentTabDrag(e);
+    if (!drag || drag.spaceId !== space.id) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'move';
+    const r = e.currentTarget.getBoundingClientRect();
+    const after = e.clientY > r.top + r.height / 2;
+    if (drop?.index !== index || drop.after !== after) setDrop({ index, after });
+  };
+  const onRowDrop = (e: React.DragEvent<HTMLElement>, index: number) => {
+    const drag = currentTabDrag(e);
+    const target = drop ?? { index, after: false };
+    setDrop(null);
+    if (!drag || drag.spaceId !== space.id) return;
+    e.preventDefault();
+    reorder(drag.tabIds, target.index + (target.after ? 1 : 0));
+  };
+  /** The same move from the keyboard: Alt+Up / Alt+Down on the handle steps the tab by one place. */
+  const onGripKey = (e: React.KeyboardEvent, index: number) => {
+    if (!e.altKey || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return;
+    e.preventDefault();
+    const to = e.key === 'ArrowUp' ? index - 1 : index + 2;
+    if (to < 0 || to > tabs.length) return;
+    reorder([tabs[index]!.id], to);
+    virt.scrollToIndex(Math.max(0, Math.min(tabs.length - 1, e.key === 'ArrowUp' ? index - 1 : index + 1)));
+  };
 
   const toggle = (index: number, shift: boolean) => {
     const next = new Set(sel);
@@ -204,7 +244,11 @@ function TabsCard({ space, tabs }: { space: Space; tabs: TabRecord[] }) {
               const local = t.url.startsWith('file:') ? 'file://' : t.url.startsWith('chrome:') ? 'chrome://' : null;
               return (
                 <li key={t.id} className="vrow" style={{ height: rowH, transform: `translateY(${v.start}px)` }}>
-                  <div className={`tr ${live?.active ? 'cur' : ''} ${sel.has(t.id) ? 'sel' : ''} ${lazy || live?.discarded ? 'dimt' : ''}`} style={{ height: rowH }} data-tab-id={t.id}>
+                  <div className={`tr ${live?.active ? 'cur' : ''} ${sel.has(t.id) ? 'sel' : ''} ${lazy || live?.discarded ? 'dimt' : ''} ${dragging.has(t.id) ? 'dragging' : ''} ${drop?.index === v.index ? (drop.after ? 'drop-after' : 'drop-before') : ''}`} style={{ height: rowH }} data-tab-id={t.id}
+                    onDragOver={(e) => onRowDragOver(e, v.index)} onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDrop(null); }} onDrop={(e) => onRowDrop(e, v.index)}>
+                    <button className="grip" draggable aria-label={`Reorder ${title}`} title="Drag to reorder, or to a space in the sidebar. Alt+↑ / Alt+↓ moves it one place." aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
+                      onDragStart={(e) => { const ids = dragIds(t); beginTabDrag(e, { spaceId: space.id, tabIds: ids }); const row = e.currentTarget.closest('.tr'); if (row) e.dataTransfer.setDragImage(row, 16, rowH / 2); setDragging(new Set(ids)); }}
+                      onDragEnd={() => { endTabDrag(); setDragging(new Set()); setDrop(null); }} onKeyDown={(e) => onGripKey(e, v.index)}><Icon name="grip" sm /></button>
                     <Check on={sel.has(t.id)} label={`Select ${title}`} onChange={(_on, e) => toggle(v.index, e.shiftKey)} />
                     <Favicon url={t.url} />
                     <button className="tt" title={`${title}\n${t.url}`} onClick={(e) => focusTab(t, e)} onAuxClick={(e) => { if (e.button === 1) void rpc({ type: 'FOCUS_TAB', spaceId: space.id, tabId: t.id, windowId: s.windowId, background: true }).catch(() => undefined); }}>{title}</button>
@@ -313,8 +357,8 @@ export function Workspace({ onMenuButton }: { onMenuButton: () => void }) {
             <h1 title="Double-click to rename" onDoubleClick={() => ui.setRenaming(space.id)}>{space.title}</h1>
           )}
           {!space.isTemporary && !editing && (
-            <button className={`pill kind-${space.spaceKind} ${kindAnchor ? 'on' : ''}`} aria-haspopup="dialog" aria-label={`Space type: ${kindLabel(space.spaceKind)}`} onClick={(e) => setKindAnchor(anchorOf(e.currentTarget))}>
-              <Icon name={KIND_ICON[space.spaceKind]} sm />{space.spaceKind === 'unclassified' ? 'Set type' : kindLabel(space.spaceKind)}
+            <button className={`pill ${space.spaceKindSource === 'default' ? 'kind-default' : `kind-${space.spaceKind}`} ${kindAnchor ? 'on' : ''}`} aria-haspopup="dialog" aria-label={`Space type: ${kindLabel(space.spaceKind)}${space.spaceKindSource === 'default' ? ' (not chosen yet)' : ''}`} onClick={(e) => setKindAnchor(anchorOf(e.currentTarget))}>
+              <Icon name={KIND_ICON[space.spaceKind]} sm />{kindLabel(space.spaceKind)}
             </button>
           )}
           {!editing && <button className="pill hide-sm" disabled title="AI naming arrives in Phase 2"><Icon name="sparkles" sm />Suggest name</button>}

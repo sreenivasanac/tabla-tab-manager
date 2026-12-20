@@ -7,7 +7,7 @@ import { homeOf } from './seed';
 
 const urls = (t: Tabla, prefix: string, n: number) => Array.from({ length: n }, (_, i) => `${t.site}/${prefix}/${i}`);
 
-test('backup: latest.json, prev-good.json and a dated file land in an isolated folder, and restore into a new profile gives everything back', async ({ tabla }) => {
+test('backup: latest.json and a dated file land in an isolated folder (no prev-good.json), and restore into a new profile gives everything back', async ({ tabla }) => {
   const downloads = mkdtempSync(join(tmpdir(), 'tabla-dl-'));
   await tabla.rpc({ type: 'DISMISS_FIRST_RUN' });
   const home = await tabla.home();
@@ -27,9 +27,9 @@ test('backup: latest.json, prev-good.json and a dated file land in an isolated f
   expect(s.runtime.backup.path.startsWith(downloads)).toBe(true); // Settings shows the real absolute path reported by the download
   await tabla.rpc({ type: 'CREATE_SPACE', title: 'Second run' });
   expect((await tabla.rpc<any>({ type: 'EXPORT_BACKUP' })).state).toBe('ok');
-  await expect.poll(() => files().length).toBe(4); // + prev-good + the new latest (no second dated copy on the same day)
+  await expect.poll(() => files().length).toBe(3); // + the new latest (no prev-good.json, no second dated copy on the same day)
   const titles = files().map((f) => f.spaces.map((x: any) => x.title).sort().join(','));
-  expect(titles.sort()).toEqual(['Kept', 'Kept', 'Kept', 'Kept,Second run']); // prev-good repeats the previous good payload
+  expect(titles.sort()).toEqual(['Kept', 'Kept', 'Kept,Second run']);
   expect(files().every((f) => f.app === 'tabla' && f.schemaVersion === 1 && f.deviceId8 === s.runtime.deviceId8)).toBe(true);
   expect(await tabla.sw(async () => (await chrome.downloads.search({})).length)).toBe(1); // only the dated copy stays listed (needed to prune it later)
   const latestJson = JSON.stringify(files().find((f) => f.spaces.length === 2));

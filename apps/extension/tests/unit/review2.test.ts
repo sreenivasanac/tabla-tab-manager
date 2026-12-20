@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { BackupFileV1, LOCK } from '@tabla/shared-schema';
+import { BackupV1, LOCK } from '@tabla/shared-schema';
 import { homeTabs, installed, namedSpace, pages, rpc, spaces, startWorker, tabUrls, u, unsavedClosed, urls, type World } from './harness';
 
 // Regression checks for review round 2. Each failed before its fix.
@@ -78,10 +78,12 @@ describe('what may be stored', () => {
     w.fx.tab(long.id)!.url = u('x'.repeat(8300));
     w.fx.tab(share.id)!.url = SHARE;
     w.fx.tab(share.id)!.title = 'tabla.pragnyalabs.com/s/tok#k=SECRET999';
-    await rpc(w.engine, { type: 'SWITCH_SPACE', windowId: a.windowId, targetSpaceId: b.spaceId });
+    const res = await w.engine.handleMessage({ type: 'SWITCH_SPACE', windowId: a.windowId, targetSpaceId: b.spaceId });
+    expect(res).toMatchObject({ ok: false, code: 'PARTIAL' });
     await w.fx.advance(2000);
+    expect(w.engine.bindings.get(a.windowId)?.spaceId).toBe(a.spaceId);
     const payload = await w.engine.backup.payload();
-    expect(BackupFileV1.safeParse(payload).success).toBe(true);
+    expect(BackupV1.safeParse(payload).success).toBe(true);
     expect(JSON.stringify(payload)).not.toContain('SECRET999');
     expect(w.fx.tab(long.id)).toBeDefined(); // the only copy of that page is not closed
   });
@@ -363,7 +365,7 @@ describe('copies, cleanup, restore and saving', () => {
     const removals = (await rpc(w.engine, { type: 'LIST_DUPLICATES', spaceId: a.spaceId })).filter((g: any) => g.match === 'strict').flatMap((g: any) => g.remove);
     const dup = w.fx.windows.get(a.windowId)!.tabs.filter((t) => t.url === u('same'))[1]!;
     await w.fx.userNavigate(dup.id, `${u('same')}?utm_source=changed`);
-    await rpc(w.engine, { type: 'APPLY_DUPLICATE_CLEANUP', removals, match: 'strict' });
+    await rpc(w.engine, { type: 'APPLY_DUPLICATE_CLEANUP', removals, match: 'strict', expectedLibraryHlc: w.engine.lib.libraryHlc() });
     await w.fx.advance(2000);
     expect(pages(w, a.windowId)).toContain(`${u('same')}?utm_source=changed`);
   });

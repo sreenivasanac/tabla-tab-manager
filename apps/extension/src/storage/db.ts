@@ -1,22 +1,21 @@
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
-import { SCHEMA_VERSION, SchemaVersionError, type Space, type SpaceGroup, type TabGroupRecord, type TabRecord, type SnapshotTab } from '@tabla/shared-schema';
+import { SCHEMA_VERSION, SchemaVersionError, type Space, type SpaceGroup, type TabGroupRecord, type TabRecord, type SnapshotTab, type SnapshotTabGroup } from '@tabla/shared-schema';
 
+/**
+ * One snapshot of a Space, complete in itself: showing or restoring it needs no other row, so
+ * pruning old rows can never break a newer one.
+ */
 export interface SnapshotRow {
   id: string;
   spaceId: string;
   /** Monotonic per Space; the newest snapshot has the highest seq. */
   seq: number;
-  at: number;
+  createdAt: number;
   reason: string;
-  kind: 'checkpoint' | 'delta';
-  /** Full tab list (checkpoint only). */
-  tabs?: SnapshotTab[];
-  /** Changes since the previous snapshot (delta only). */
-  added?: SnapshotTab[];
-  removed?: string[];
-  /** Tab ids in order after this snapshot (delta only), so order changes survive. */
-  order?: string[];
-  /** Free-form payload for global snapshots (first-run, import, restore-backup). */
+  activeTabId: string | null;
+  tabGroups: SnapshotTabGroup[];
+  tabs: SnapshotTab[];
+  /** Free-form payload for library-level snapshots (first-run, import, restore-backup). */
   payload?: unknown;
 }
 
@@ -25,7 +24,7 @@ export interface UndoRow { batchId: string; at: number; expiresAt: number; label
 
 export interface WalRow {
   opId: string;
-  op: 'switch' | 'close-space' | 'move-tabs';
+  op: 'switch' | 'open-window' | 'close-space' | 'move-tabs';
   windowId?: number;
   fromSpaceId?: string;
   toSpaceId?: string;

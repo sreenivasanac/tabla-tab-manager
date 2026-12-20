@@ -66,7 +66,7 @@ export function isMassShrink(loadedBefore: number, unexplained: number): boolean
   return unexplained / loadedBefore >= MASS_SHRINK_PERCENT || unexplained > MASS_SHRINK_ABS_TABS;
 }
 
-export interface LiveTab { chromeId: number; url: string; title: string; pinned: boolean; favIconUrl?: string; tabGroupId?: string }
+export interface LiveTab { chromeId: number; url: string; title: string; pinned: boolean; favIconUrl?: string; tabGroupId?: string; splitViewPairId?: string }
 export interface ReconcilePlan {
   /** Browser tab -> saved tab id, or null when a new record is needed. */
   pairs: Array<{ live: LiveTab; recordId: string | null }>;
@@ -120,17 +120,31 @@ export function mergeOrder(liveOrder: string[], previousOrder: string[], deferre
   return out;
 }
 
-/** Which saved tabs to load now for a large Space: the active tab and its neighbours. */
-export function pickMaterialized(ids: string[], activeId: string | null, threshold: number, neighbors: number): { load: string[]; defer: string[] } {
+export interface MaterializeCandidate { id: string; tabGroupId?: string; splitViewPairId?: string }
+
+/**
+ * Which saved tabs to load now for a large Space: the active tab and its neighbours. A tab group
+ * or a Split View pair is never cut in two: when the cut-off falls inside one, the rest of it is
+ * loaded as well, so the group or the pair comes back whole.
+ */
+export function pickMaterialized(tabs: MaterializeCandidate[], activeId: string | null, threshold: number, neighbors: number): { load: string[]; defer: string[] } {
+  const ids = tabs.map((t) => t.id);
   if (ids.length <= threshold) return { load: ids, defer: [] };
   const at = Math.max(0, activeId ? ids.indexOf(activeId) : 0);
   const half = Math.floor(neighbors / 2);
   let start = Math.max(0, at - half);
   const end = Math.min(ids.length, start + neighbors + 1);
   start = Math.max(0, end - neighbors - 1);
-  const load = ids.slice(start, end);
-  const set = new Set(load);
-  return { load, defer: ids.filter((id) => !set.has(id)) };
+  const set = new Set(ids.slice(start, end));
+  // Pull in the rest of every cluster the window touches. A tab can be in a group and in a pair, so
+  // this repeats until nothing more joins.
+  const clustersOf = (t: MaterializeCandidate) => [t.tabGroupId ? `g:${t.tabGroupId}` : '', t.splitViewPairId ? `s:${t.splitViewPairId}` : ''].filter(Boolean);
+  for (let grew = true; grew;) {
+    grew = false;
+    const touched = new Set(tabs.filter((t) => set.has(t.id)).flatMap(clustersOf));
+    for (const t of tabs) if (!set.has(t.id) && clustersOf(t).some((c) => touched.has(c))) { set.add(t.id); grew = true; }
+  }
+  return { load: ids.filter((id) => set.has(id)), defer: ids.filter((id) => !set.has(id)) };
 }
 
 export const TRANSIENT_TAB_ERROR = /cannot be edited right now|user may be dragging/i;

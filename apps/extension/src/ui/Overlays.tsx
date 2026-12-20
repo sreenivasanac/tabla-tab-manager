@@ -2,14 +2,15 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { DuplicateGroup, ImportSummary, SnapshotView, Space, UndoEntryView } from '@tabla/shared-schema';
 import { BUILT_IN_THEMES, displayTitle, domainOf, strictUrlKey } from '@tabla/shared-schema';
 import { DEFAULT_SHORTCUTS, SHORTCUT_LABELS, bindingsWith, formatShortcut, type ShortcutAction } from '../config/shortcuts';
+import { duplicateRows } from '../importer/duplicates';
 import { DEFAULT_FILTERS, type SearchFilters, type SearchHit } from '../search';
 import { MOD, act, useUiCtx } from './context';
 import { Check, Favicon, Icon, Kbd, Modal, Seg, Toggle, clockTime, pickTextFile, plural, relativeTime } from './kit';
 import { Settings } from './Settings';
-import { RpcFailure, currentSpace, getState, openSpaceIds, rpc, searchIndex, tabsBySpace, useUi } from './store';
+import { RpcFailure, currentSpace, getState, openSpaceIds, prepareSearch, rpc, searchIndex, showToast, tabsBySpace, useUi } from './store';
 
 interface Command { icon: Parameters<typeof Icon>[0]['name']; label: string; hint?: string; note?: string; disabled?: boolean; run: () => void }
-type Item = { kind: 'cmd'; cmd: Command } | { kind: 'hit'; hit: SearchHit } | { kind: 'history'; title: string; url: string } | { kind: 'prev'; chromeTabId: number; title: string; spaceTitle?: string };
+type Item = { kind: 'cmd'; cmd: Command } | { kind: 'hit'; hit: SearchHit } | { kind: 'prev'; chromeTabId: number; title: string; spaceTitle?: string };
 
 /**
  * One overlay for search and commands, in the style of VS Code's palette. Search mode finds tabs
@@ -22,8 +23,8 @@ function Palette({ mode }: { mode: 'search' | 'commands' | 'switcher' }) {
   const [at, setAt] = useState(0);
   const [filters, setFilters] = useState<SearchFilters>(DEFAULT_FILTERS);
   const [scope, setScope] = useState<Space | null>(null);
-  const [historyOn, setHistoryOn] = useState(false);
-  const [historyHits, setHistoryHits] = useState<Array<{ title: string; url: string }>>([]);
+  // The search index is built here, the first time this page opens search, not when the page loads.
+  const [indexed] = useState(() => { prepareSearch(); return true; });
   const listRef = useRef<HTMLDivElement>(null);
   const space = currentSpace(s);
   const open = useMemo(() => openSpaceIds(s), [s.runtime]);
@@ -86,25 +87,17 @@ function Palette({ mode }: { mode: 'search' | 'commands' | 'switcher' }) {
     // Return flips between your last two tabs, whichever windows or Spaces they are in.
     const prev = mode === 'switcher' && !query.trim() ? s.runtime?.previousTab : undefined;
     const prevItem: Item[] = prev ? [{ kind: 'prev', chromeTabId: prev.chromeTabId, title: prev.title, spaceTitle: prev.spaceId ? s.spaces.get(prev.spaceId)?.title : undefined }] : [];
-    return [...prevItem, ...hits.map((hit) => ({ kind: 'hit' as const, hit })), ...(historyOn && query.trim() ? historyHits.map((h) => ({ kind: 'history' as const, ...h })) : [])];
+    return [...prevItem, ...hits.map((hit) => ({ kind: 'hit' as const, hit }))];
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [query, isCmd, filters, scope, historyOn, historyHits, commands, s.version, mode]);
+  }, [query, isCmd, filters, scope, commands, s.version, mode, indexed, s.runtime?.previousTab]);
 
   useEffect(() => { setAt(0); }, [query, isCmd, scope]);
   useEffect(() => { listRef.current?.querySelector('.pi.on')?.scrollIntoView({ block: 'nearest' }); }, [at]);
 
-  // Browser history is queried live and only after the person turned the chip on (optional permission).
-  useEffect(() => {
-    if (!historyOn || isCmd || !query.trim() || !chrome.history) { setHistoryHits([]); return; }
-    let stale = false;
-    void chrome.history.search({ text: query.trim(), maxResults: 12 }).then((rows) => { if (!stale) setHistoryHits(rows.filter((r) => r.url).map((r) => ({ title: r.title || r.url!, url: r.url! }))); });
-    return () => { stale = true; };
-  }, [query, historyOn, isCmd]);
-
   const openItem = (item: Item, how: { copy?: boolean; background?: boolean } = {}) => {
     if (item.kind === 'cmd') { if (!item.cmd.disabled) item.cmd.run(); return; }
-    if (item.kind === 'prev') { close(); void rpc({ type: 'FOCUS_CHROME_TAB', chromeTabId: item.chromeTabId }).catch(() => undefined); return; }
-    if (item.kind === 'history') { if (!how.background) close(); act.openUrl(item.url, how.background); return; }
+    // The service worker knows where that tab is now: it focuses it, or switches this window back to its Space.
+    if (item.kind === 'prev') { close(); void rpc({ type: 'FOCUS_CHROME_TAB', chromeTabId: item.chromeTabId, windowId: s.windowId }).catch(() => undefined); return; }
     const h = item.hit;
     if (h.kind === 'space') { close(); act.switchTo(h.spaceId, how.copy); return; }
     if (h.looseKey) { searchIndex.bumpFrecency(h.looseKey, Date.now()); void rpc({ type: 'RECORD_FRECENCY', looseUrlKey: h.looseKey }, { quiet: true }).catch(() => undefined); }
@@ -126,11 +119,6 @@ function Palette({ mode }: { mode: 'search' | 'commands' | 'switcher' }) {
   const chip = (key: keyof SearchFilters, label: string, icon?: Parameters<typeof Icon>[0]['name']) => (
     <button className={`chip ${filters[key] ? 'on' : ''}`} aria-pressed={filters[key]} onClick={() => setFilters({ ...filters, [key]: !filters[key] })}>{icon ? <Icon name={icon} /> : !filters[key] ? <Icon name="plus" /> : null}{label}{filters[key] ? <Icon name="x" /> : null}</button>
   );
-  const toggleHistory = () => {
-    if (historyOn) return setHistoryOn(false);
-    // permissions.request must be called directly in the click handler.
-    void chrome.permissions.request({ permissions: ['history'] }).then((granted) => setHistoryOn(granted)).catch(() => setHistoryOn(false));
-  };
 
   return (
     <Modal label={isCmd ? 'Command palette' : mode === 'switcher' ? 'Switch space' : 'Search'} onClose={close} className="pal">
@@ -144,7 +132,6 @@ function Palette({ mode }: { mode: 'search' | 'commands' | 'switcher' }) {
       {!isCmd && mode !== 'switcher' && (
         <div className="chips">
           {chip('tabs', 'Tabs')}{chip('snapshots', 'Snapshots')}
-          <button className={`chip ${historyOn ? 'on' : ''}`} aria-pressed={historyOn} onClick={toggleHistory}>{!historyOn && <Icon name="plus" />}History{historyOn && <Icon name="x" />}</button>
           {chip('archived', 'Archived')}{chip('work', 'Work', 'briefcase')}{chip('knowledge', 'Knowledge', 'library')}
         </div>
       )}
@@ -156,7 +143,6 @@ function Palette({ mode }: { mode: 'search' | 'commands' | 'switcher' }) {
           const common = { role: 'option' as const, 'aria-selected': on, className: `pi ${on ? 'on' : ''}`, onMouseMove: () => setAt(i) };
           if (item.kind === 'cmd') return <button key={`c${i}`} {...common} disabled={item.cmd.disabled} style={item.cmd.disabled ? { opacity: 0.5 } : undefined} onClick={() => openItem(item)}><Icon name={item.cmd.icon} /><b>{item.cmd.label}</b>{item.cmd.note && <i>{item.cmd.note}</i>}{item.cmd.hint && <Kbd>{item.cmd.hint}</Kbd>}</button>;
           if (item.kind === 'prev') return <button key="prev" {...common} onClick={() => openItem(item)}><Icon name="undo" /><b>{item.title || 'Previous tab'}</b><i>previous tab{item.spaceTitle ? ` · ${item.spaceTitle}` : ''}</i></button>;
-          if (item.kind === 'history') return <button key={`h${i}`} {...common} onClick={(e) => openItem(item, { copy: e.metaKey || e.ctrlKey })} onAuxClick={(e) => { if (e.button === 1) openItem(item, { background: true }); }}><Favicon url={item.url} /><b>{displayTitle(item.title, item.url)}</b><i>browser history · {domainOf(item.url)}</i></button>;
           const h = item.hit;
           const sp = s.spaces.get(h.spaceId);
           const handlers = { onClick: (e: React.MouseEvent) => openItem(item, { copy: e.metaKey || e.ctrlKey }), onAuxClick: (e: React.MouseEvent) => { if (e.button === 1) openItem(item, { background: true }); } };
@@ -338,22 +324,34 @@ function Duplicates({ spaceId, onDone }: { spaceId?: string; onDone?: () => void
   const [groups, setGroups] = useState<DuplicateGroup[] | null>(null);
   const [level, setLevel] = useState<'loose' | 'strict'>('strict');
   const [off, setOff] = useState<Set<string>>(new Set());
-  useEffect(() => { void rpc<DuplicateGroup[]>({ type: 'LIST_DUPLICATES', spaceId }).then(setGroups).catch(() => setGroups([])); }, [spaceId]);
+  // The library revision this list was made from: the cleanup is refused if anything changed since.
+  const [hlc, setHlc] = useState('');
+  const [stale, setStale] = useState(false);
+  const load = () => { setHlc(getState().runtime?.libraryHlc ?? ''); return rpc<DuplicateGroup[]>({ type: 'LIST_DUPLICATES', spaceId }).then(setGroups).catch(() => setGroups([])); };
+  useEffect(() => { void load(); }, [spaceId]); // eslint-disable-line react-hooks/exhaustive-deps
   const count = (list: DuplicateGroup[]) => new Set(list.flatMap((g) => g.remove)).size;
-  const strict = (groups ?? []).filter((g) => g.match === 'strict');
-  const shown = level === 'strict' ? strict : groups ?? [];
+  // No tab is ever in two rows, so a row left unticked spares every tab in it.
+  const strict = duplicateRows(groups ?? [], 'strict');
+  const loose = duplicateRows(groups ?? [], 'loose');
+  const shown = level === 'strict' ? strict : loose;
   const key = (g: DuplicateGroup) => `${g.spaceId}/${g.match}/${g.key}`;
   // Only groups that are on screen can be closed: nothing is removed that could not be reviewed.
   const PAGE = 300;
   const removals = [...new Set(shown.slice(0, PAGE).filter((g) => !off.has(key(g))).flatMap((g) => g.remove))];
   const close = () => { ui.open(null); onDone?.(); };
-  const apply = async () => { try { await rpc({ type: 'APPLY_DUPLICATE_CLEANUP', removals, match: level }); } finally { close(); } };
+  const apply = async () => {
+    try { await rpc({ type: 'APPLY_DUPLICATE_CLEANUP', removals, match: level, expectedLibraryHlc: hlc }, { quiet: true }); close(); } catch (err) {
+      // Something changed since the list was made: show the list as it is now and ask again.
+      if (err instanceof RpcFailure && err.code === 'STALE') { setStale(true); await load(); } else { showToast({ message: (err as Error).message, error: true }); close(); }
+    }
+  };
   return (
     <Modal label="Close duplicates" onClose={close} style={{ gridTemplateColumns: '1fr', width: 680, height: 'auto', maxHeight: '80vh' }}>
       <div className="mbody">
         <div style={{ display: 'flex', alignItems: 'center' }}><h3 style={{ flex: 1 }}>Close {plural(removals.length, 'duplicate tab')}</h3><button className="ib" aria-label="Close" onClick={close}><Icon name="x" /></button></div>
-        <Seg label="Match level" value={level} onChange={setLevel} options={[{ value: 'strict', label: `Exact address (${count(strict)})` }, { value: 'loose', label: `Same page (${count(groups ?? [])})` }]} />
+        <Seg label="Match level" value={level} onChange={setLevel} options={[{ value: 'strict', label: `Exact address (${count(strict)})` }, { value: 'loose', label: `Same page (${count(loose)})` }]} />
         <p className="hint">{level === 'strict' ? 'Tabs with exactly the same address in one space.' : 'Also counts copies that differ only by http/https, www, tracking parameters or an in-page anchor.'} The first copy in each space is kept.</p>
+        {stale && <p className="err-text" role="alert">Your tabs changed while this was open. The list below is up to date: check it, then close the duplicates.</p>}
         <div style={{ overflowY: 'auto', minHeight: 0 }}>
           <table className="tbl">
             <thead><tr><th style={{ width: 30 }} /><th>Tab</th><th className="hide-390">Address</th><th>Match</th><th>Copies</th></tr></thead>

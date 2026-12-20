@@ -13,8 +13,9 @@ export default defineConfig({
     key: MANIFEST_KEY,
     minimum_chrome_version: '130',
     action: { default_title: 'Tabla - Tab Manager' },
-    permissions: ['sidePanel', 'tabs', 'tabGroups', 'storage', 'unlimitedStorage', 'downloads', 'downloads.ui', 'offscreen', 'alarms', 'favicon'],
-    optional_permissions: ['history'],
+    // `downloads` writes the local backup files. Tabla does not ask for `downloads.ui` (it never
+    // changes Chrome's download UI) or for `history`.
+    permissions: ['sidePanel', 'tabs', 'tabGroups', 'storage', 'unlimitedStorage', 'downloads', 'offscreen', 'alarms', 'favicon'],
     commands: {
       'universal-search': { suggested_key: { default: 'Alt+S' }, description: 'Search tabs and spaces' },
       'quick-switcher': { suggested_key: { default: 'Alt+A' }, description: 'Switch space' },

@@ -93,7 +93,7 @@ test('keyboard: the > palette, search, Option keys by event.code, IME guard and 
   await pal.getByRole('combobox').fill('note');
   await pal.getByRole('button', { name: 'Work' }).click();
   await expect(pal.locator('.spill').first()).toBeVisible();
-  for (const pill of await pal.locator('.spill').allTextContents()) expect(['Infra on-call', 'Design reviews', 'Q1 hiring']).toContain(pill);
+  for (const pill of await pal.locator('.spill').allTextContents()) expect(['Infra on-call', 'Design reviews', 'Q1 hiring', 'Vendor evaluation']).toContain(pill);
   await home.keyboard.press('Escape');
 
   // macOS Option+W reports key "∑": matching is on event.code, so it still closes the space. Rebind it first to prove rebinding.
@@ -210,7 +210,7 @@ test('themes: six presets, Dark and Light, a custom theme file, bad files refuse
   // A custom theme arrives through the same validated path as the file import.
   await tabla.rpc({ type: 'UPDATE_THEME', customTheme: { ...golden, id: 'mine', name: 'Mine', variants: { ...golden.variants, dark: { ...golden.variants.dark, sidebar: '#102030' } } } });
   await expect.poll(sidebarColor).toBe('#102030');
-  const bad = await home.evaluate((theme) => chrome.runtime.sendMessage({ type: 'UPDATE_THEME', customTheme: theme }), { ...golden, colors: { ...golden.colors, accent: 'red;background:url(https://example.com/x)' } });
+  const bad = await home.evaluate((theme) => chrome.runtime.sendMessage({ type: 'UPDATE_THEME', customTheme: theme }), { ...golden, variants: { ...golden.variants, dark: { ...golden.variants.dark, accent: 'red;background:url(https://example.com/x)' } } });
   expect(bad.ok).toBe(false);
   expect(await sidebarColor()).toBe('#102030');
   await home.keyboard.press('Escape');

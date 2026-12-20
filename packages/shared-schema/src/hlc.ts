@@ -1,3 +1,5 @@
+import { LOCAL_ONLY_FIELD_NAMES } from './constants';
+
 // Hybrid logical clock: "<epochMs_13>:<counter_4hex>:<deviceId_8>". Fixed width, so plain string
 // comparison orders timestamps by time, then counter, then device (the deterministic tie-break).
 
@@ -82,51 +84,63 @@ export interface HlcEntity {
 }
 
 const META_FIELDS = new Set(['id', 'hlc', 'fieldHlcs', 'pushedHlcByBackend']);
+/** Local-only fields are stored on the entity but take no part in clocks or merging. */
+const isLocalOnly = (key: string) => LOCAL_ONLY_FIELD_NAMES.has(key);
 
 function sameValue(a: unknown, b: unknown): boolean {
   return a === b || JSON.stringify(a) === JSON.stringify(b);
 }
 
-/**
- * Apply a local edit: only fields whose value actually changes get a fresh field clock, so an
- * untouched field keeps losing to a newer remote edit of that field.
- */
-/** True when applying `patch` would change at least one field. Lets a writer skip minting a clock for a no-op. */
+/** True when applying `patch` would change at least one field. Lets a writer skip a no-op. */
 export function patchChanges<T extends HlcEntity>(entity: T, patch: Partial<T>): boolean {
   return Object.entries(patch).some(([key, value]) => !META_FIELDS.has(key) && !sameValue((entity as Record<string, unknown>)[key], value));
 }
 
+/** True when `patch` would change a synced field, which is the only kind of change that needs a new clock. */
+export function patchChangesSynced<T extends HlcEntity>(entity: T, patch: Partial<T>): boolean {
+  return Object.entries(patch).some(([key, value]) => !META_FIELDS.has(key) && !isLocalOnly(key) && !sameValue((entity as Record<string, unknown>)[key], value));
+}
+
+/**
+ * Apply a local edit: only fields whose value actually changes get a fresh field clock, so an
+ * untouched field keeps losing to a newer remote edit of that field. A local-only field is written
+ * without a clock; `hlc` is only used (and must be fresh) when a synced field changes.
+ */
 export function stampPatch<T extends HlcEntity>(entity: T, patch: Partial<T>, hlc: HlcTimestamp): T {
   const next = { ...entity, fieldHlcs: { ...entity.fieldHlcs } } as T;
   let changed = false;
+  let synced = false;
   for (const [key, value] of Object.entries(patch)) {
     if (META_FIELDS.has(key)) continue;
     if (sameValue((entity as Record<string, unknown>)[key], value)) continue;
     (next as Record<string, unknown>)[key] = value;
-    next.fieldHlcs[key] = hlc;
     changed = true;
+    if (isLocalOnly(key)) continue;
+    next.fieldHlcs[key] = hlc;
+    synced = true;
   }
-  if (changed) next.hlc = hlc;
+  if (synced) next.hlc = hlc;
   return changed ? next : entity;
 }
 
-/** A brand-new entity: every field starts at the same clock. */
+/** A brand-new entity: every synced field starts at the same clock. */
 export function stampNew<T extends HlcEntity>(fields: Omit<T, 'hlc' | 'fieldHlcs'>, hlc: HlcTimestamp): T {
   const fieldHlcs: Record<string, HlcTimestamp> = {};
-  for (const key of Object.keys(fields)) if (!META_FIELDS.has(key)) fieldHlcs[key] = hlc;
+  for (const key of Object.keys(fields)) if (!META_FIELDS.has(key) && !isLocalOnly(key)) fieldHlcs[key] = hlc;
   return { ...fields, hlc, fieldHlcs } as T;
 }
 
 /**
  * Deterministic field-level merge. For each field the higher field clock wins. `state` moves only
  * through `fieldHlcs.state`, so a late title edit can never bring back a deleted entity. Fields
- * this version does not know are carried through untouched.
+ * this version does not know are carried through untouched. Local-only fields always stay as they
+ * are on this side.
  */
 export function mergeEntity<T extends HlcEntity>(local: T, incoming: T): T {
   const out = { ...local, fieldHlcs: { ...local.fieldHlcs } } as T;
   const keys = new Set([...Object.keys(local), ...Object.keys(incoming)]);
   for (const key of keys) {
-    if (META_FIELDS.has(key)) continue;
+    if (META_FIELDS.has(key) || isLocalOnly(key)) continue;
     const l = local.fieldHlcs[key];
     const r = incoming.fieldHlcs[key];
     const cmp = compareHlc(r, l);
