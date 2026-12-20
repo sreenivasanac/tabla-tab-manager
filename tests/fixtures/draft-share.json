@@ -1,0 +1,4 @@
+{
+  "schemaVersion": 1, "shareId": "sh_golden_1", "title": "Reading list", "createdAt": 1766000000000, "expiresAt": 1768592000000,
+  "spaces": [ { "title": "Reading list", "color": "blue", "tabs": [ { "title": "Example paper", "url": "https://papers.example.org/hlc.pdf" } ] } ]
+}

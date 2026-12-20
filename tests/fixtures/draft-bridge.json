@@ -1,0 +1,10 @@
+[
+  { "protocolVersion": 1, "type": "hello", "deviceId": "01JFGOLDENDEVICE0000000001", "profileLabel": "Chromium",
+    "capabilities": { "foundationModels": true, "localEmbeddings": true, "jevConfigured": false, "byoLlmConfigured": false, "icloudAvailable": true } },
+  { "type": "chunk.begin", "transferId": "t1", "messageType": "library.syncSnapshot", "totalBytes": 524288, "totalChunks": 2, "sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08" },
+  { "type": "chunk.data", "transferId": "t1", "index": 0, "dataB64": "AAAA" },
+  { "type": "chunk.commit", "transferId": "t1" },
+  { "type": "chunk.ack", "transferId": "t1" },
+  { "type": "ai.classifySpace", "id": "req-1", "payload": { "spaceId": "01JFGOLDENSPACE00000000001" } },
+  { "type": "error", "id": "req-2", "code": "ERR_TIMEOUT", "message": "Companion did not answer" }
+]

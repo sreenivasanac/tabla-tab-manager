@@ -1,0 +1,13 @@
+{
+  "name": "tabla-tab-manager",
+  "private": true,
+  "version": "0.1.0",
+  "license": "MIT",
+  "packageManager": "pnpm@12.18.0",
+  "scripts": {
+    "test": "pnpm -r test",
+    "typecheck": "pnpm -r typecheck",
+    "build": "pnpm --filter extension build",
+    "test:e2e": "pnpm --filter extension test:e2e"
+  }
+}

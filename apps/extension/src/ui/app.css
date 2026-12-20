@@ -1,0 +1,128 @@
+/* Additions on top of base.css for the live app: real hover/focus states, inputs in place of the
+   mockups' static carets, density, scrollbars and motion. Tokens only; no text-transform. */
+html{font-size:var(--font-size,14px)}
+#root{height:100%}
+a{color:inherit;text-decoration:none}
+input,select,textarea{font:inherit;color:inherit}
+:focus{outline:none}
+:focus-visible{outline:2px solid var(--accent);outline-offset:1px;border-radius:4px}
+button:disabled{cursor:not-allowed}
+.row,.tr,.mi,.pi,.pr,.ib,.btn,.chip,.chipbtn,.pill,.kfilter button,.seg button,.seg3 button,.tcard,.search,.sb-search{transition:background-color 140ms ease-out,color 140ms ease-out,border-color 140ms ease-out}
+.menu,.pop,.peek,.pal,.modal,.drawer,.toast{animation:pop-in 180ms ease-out}
+@keyframes pop-in{from{opacity:0}to{opacity:1}}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{transition:none!important;animation:none!important}}
+
+/* hover = the mockups' .hover / .hov / .on states */
+.row{cursor:pointer;width:100%;text-align:left}
+.row:hover,.row:focus-within{background:var(--hover)}
+.row.active:hover{background:var(--sb-active)}
+.row:hover::before,.row:focus-within::before{content:"";position:absolute;left:0;top:0;bottom:0;width:4px;background:var(--c)}
+.row:hover .ex,.row:focus-within .ex{display:flex}
+.row:hover .ct,.row:hover .cue.auto,.row:focus-within .ct{display:none}
+.row .ex .ib:hover,.ib:hover{background:color-mix(in oklab,var(--text) 10%,transparent);color:var(--text)}
+.row .nm{min-width:0}
+.sec-h{width:100%}
+.sec-h button.lb{text-align:left;display:flex;align-items:center;gap:10px}
+.sec-h.sub button.lb{gap:6px}
+.tr{cursor:default}
+.tr:hover,.tr:focus-within{background:var(--row-hover)}
+.tr.sel:hover{background:var(--sel)}
+.tr:hover .acts,.tr:focus-within .acts{display:flex}
+.tr:hover .cues,.tr:focus-within .cues{display:none}
+.tr .tt{cursor:pointer;background:none;border:0;text-align:left;color:inherit;font:inherit;padding:0}
+.tr.cur .tt{font-weight:600}
+.tr .sub{color:var(--text-muted);font-size:12px;white-space:nowrap;max-width:28%;overflow:hidden;text-overflow:ellipsis;flex:none}
+.mi{width:100%;text-align:left}
+.pi{width:100%;text-align:left;cursor:pointer}
+.pi:hover,.pr:hover{background:var(--hover)}
+.pr{width:100%;text-align:left}
+.pr .x{display:none}
+.pr:hover .x,.pr:focus-within .x{display:grid}
+.btn:hover:not(:disabled){border-color:color-mix(in oklab,var(--text) 30%,var(--border))}
+.btn.primary:hover:not(:disabled){filter:brightness(1.08)}
+.btn.ghost:hover:not(:disabled){background:var(--chip);border-color:transparent}
+.chip{cursor:pointer;background:none}
+.chipbtn:hover,.chip:hover{color:var(--text);background:color-mix(in oklab,var(--text) 12%,var(--canvas))}
+.pill:not(:disabled){cursor:pointer;background:none}
+.pill:not(:disabled):hover{border-color:color-mix(in oklab,var(--text) 35%,var(--border));color:var(--text)}
+.tcard{cursor:pointer;background:none;text-align:left;color:inherit}
+.tcard:hover{border-color:color-mix(in oklab,var(--text) 35%,var(--border))}
+.avatar:hover{box-shadow:0 0 0 2px color-mix(in oklab,var(--text) 30%,transparent)}
+.titlerow h1{cursor:default}
+
+/* header search pill: one pill, two hit areas (search, and the command palette hint) */
+.search{cursor:text;padding:0 6px 0 14px}
+.search:hover{background:color-mix(in oklab,var(--text) 11%,var(--canvas))}
+.search .open{flex:1;display:flex;align-items:center;gap:10px;height:100%;color:inherit;text-align:left}
+.search .hints{display:flex;align-items:center;gap:2px}
+.search .hints button{height:24px;padding:0 6px;border-radius:6px;display:flex;align-items:center}
+.search .hints button:hover{background:color-mix(in oklab,var(--text) 10%,transparent)}
+.search .hints .kbd{opacity:.8}
+.search .hints .sepdot{width:3px;height:3px;border-radius:50%;background:color-mix(in oklab,var(--text-muted) 50%,transparent)}
+
+/* real inputs where the mockups drew a caret */
+input.ed{outline:none;width:100%}
+.row input.ed{height:24px;border:1px solid var(--accent);border-radius:5px;background:var(--surface);padding:0 7px;font-style:normal;font-size:inherit}
+.titlerow input.ed{background:none;border:0;border-bottom:2px solid var(--accent);font-size:27px;font-weight:600;letter-spacing:-.015em;padding:0 2px;min-width:0;flex:1}
+.pal-in input{flex:1;background:none;border:0;outline:none;font-size:inherit;min-width:0}
+.inp input,.inp select{flex:1;background:none;border:0;outline:none;min-width:0;height:100%}
+.inp:focus-within{border-color:var(--accent)}
+.fav.img{background:none;border-radius:4px;object-fit:contain}
+.swt{cursor:pointer;position:relative}
+.swt input[type=color]{position:absolute;inset:0;opacity:0;cursor:pointer;width:100%;height:100%}
+/* the colour input itself is invisible, so its swatch shows keyboard focus */
+.swt:has(input:focus-visible){outline:2px solid var(--accent);outline-offset:2px}
+.tbl td .cb,.hr .cb,.tr .cb{cursor:pointer}
+.cb{background:none;padding:0}
+
+/* virtual lists */
+.vlist{position:relative;width:100%}
+.vlist > .vrow{position:absolute;left:0;right:0;top:0}
+.vlist .tr{border-top:1px solid var(--line)}
+.vlist > .vrow:first-child .tr{border-top-color:transparent}
+.card.scroll{max-height:calc(100vh - 250px);overflow-y:auto}
+.sb-scroll,.work,.card.scroll,.hl,.mbody,.pal-list{scrollbar-width:thin;scrollbar-color:color-mix(in oklab,var(--text) 22%,transparent) transparent}
+.pal-list{max-height:min(52vh,440px);overflow-y:auto}
+
+/* dragging tabs: the handle, where a row will land, and what a drop will go into */
+.tr .grip{position:static;flex:none;width:16px;height:24px;margin:0 -6px 0 -8px;border-radius:4px;background:none;border:0;padding:0;cursor:grab;opacity:0;display:grid;place-items:center}
+.tr:hover .grip,.tr .grip:focus-visible{opacity:1}
+.tr .grip:active{cursor:grabbing}
+.tr.dragging{opacity:.45}
+.tr.drop-before::after,.tr.drop-after::after{content:"";position:absolute;left:8px;right:8px;height:2px;border-radius:1px;background:var(--accent);pointer-events:none}
+.tr.drop-before::after{top:-1px}
+.tr.drop-after::after{bottom:-1px}
+.row.drop{background:var(--accent-soft);outline:1.5px solid var(--accent);outline-offset:-1.5px}
+.sec-h .ib.plus.drop{background:var(--accent);color:var(--accent-ink)}
+/* a type nobody has chosen yet reads as a quiet default */
+.pill.kind-default{color:var(--text-muted);border-style:dashed}
+
+/* density */
+:root[data-density=compact] .tr{height:34px}
+:root[data-density=compact] .row{height:28px}
+:root[data-density=compact] .sec-h{height:34px}
+
+/* overlays sit above the app, positioned against the viewport */
+.toast{position:fixed;left:calc(var(--sb-w) + 20px)!important}
+.sec-h.sub .ib{opacity:0}
+.sec-h.sub:hover .ib,.sec-h.sub:focus-within .ib{opacity:1}
+.toast.err{background:var(--status-danger);color:#fff}
+.peek{position:fixed}
+.pop{position:fixed}
+.unbound{max-width:560px;margin:8vh auto 0;display:flex;flex-direction:column;gap:14px;align-items:flex-start}
+.unbound h1{font-size:22px;font-weight:600}
+.unbound p{color:var(--text-muted)}
+.shortcut-cap{min-width:92px;justify-content:center}
+.shortcut-cap.rec{border-color:var(--accent);color:var(--accent)}
+.err-text{color:var(--status-danger);font-size:12.5px}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+
+@media (max-width:640px){
+  .card.scroll{max-height:none}
+  .search{padding:0 10px}
+  .toast{left:10px!important}
+  .sec-h.sub .ib{opacity:1}
+  .titlerow input.ed{font-size:22px}
+  .unbound{margin:16px 6px 0}
+  .app.drawer-open .drawer-scrim{position:absolute;inset:0;background:var(--scrim);z-index:25}
+}

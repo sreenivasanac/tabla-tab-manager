@@ -11,3 +11,9 @@ target/
 *.zip
 .t3/harness/runs/
 .t3/harness/follow-ups.json
+!.env.example
+.output/
+.wxt/
+test-results/
+playwright-report/
+*.pem

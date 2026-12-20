@@ -1,0 +1,126 @@
+{
+  "User": {
+    "uploadedAvatar": null,
+    "firstName": "Test",
+    "domain": "example.com",
+    "lastName": "User",
+    "id": "TESTUSERID000000000000000001",
+    "updatedAt": 1700000000000,
+    "createdAt": 1600000000000,
+    "email": "test.user@example.com",
+    "avatar": "https://example.com/avatar.png",
+    "lastActive": 1700000500000
+  },
+  "Workspaces": [
+    {
+      "title": "Work",
+      "workspaces": [
+        {
+          "title": "Project Alpha",
+          "color": "red",
+          "tabs": [
+            { "title": "Alpha spec", "url": "https://example.com/alpha/spec" },
+            { "title": "Alpha spec", "url": "https://example.com/alpha/spec" },
+            { "title": "Alpha spec (section)", "url": "https://example.com/alpha/spec#section-2" },
+            { "title": "Shared dashboard", "url": "https://dashboard.example.org/home" },
+            { "title": "Local dev server", "url": "http://localhost:3000/" },
+            { "title": "Workona", "url": "https://workona.com/0/" },
+            { "title": "🚀 Launch checklist — 発売リスト", "url": "https://example.net/launch?step=1" }
+          ],
+          "resources": [
+            {
+              "title": "Resources",
+              "resources": [
+                { "title": "Alpha spec", "url": "https://example.com/alpha/spec" },
+                { "title": "Design board", "url": "https://design.example.com/board/42" }
+              ]
+            }
+          ],
+          "notes": [{ "title": "Notes", "notes": [{ "title": "", "description": null, "attachments": [] }] }],
+          "tasks": [
+            {
+              "title": "Tasks",
+              "tasks": [{ "title": "Review spec", "description": null, "attachments": [] }]
+            }
+          ]
+        },
+        {
+          "title": "Project Beta",
+          "color": "teal",
+          "tabs": [
+            { "title": "Shared dashboard", "url": "https://www.dashboard.example.org/home/" },
+            { "title": "Old intranet page", "url": "http://intranet.example.com/page" },
+            { "title": "Local PDF", "url": "file:///Users/test/Documents/example.pdf" }
+          ],
+          "resources": [{ "title": "Resources", "resources": [] }],
+          "notes": [{ "title": "Notes", "notes": [{ "title": "", "description": null, "attachments": [] }] }],
+          "tasks": []
+        }
+      ]
+    },
+    {
+      "title": "Personal",
+      "workspaces": [
+        {
+          "title": "Empty Space",
+          "color": "purple",
+          "tabs": [],
+          "resources": [{ "title": "Resources", "resources": [] }],
+          "notes": [{ "title": "Notes", "notes": [] }],
+          "tasks": []
+        },
+        {
+          "title": "Project Alpha",
+          "color": "chartreuse",
+          "tabs": [
+            { "title": "Extensions", "url": "chrome://extensions/" },
+            {
+              "title": "A very long page title that keeps going and going to test truncation in list rows, tooltips, search results and exported files without ever being cut in storage",
+              "url": "https://example.com/long"
+            }
+          ],
+          "resources": [{ "title": "Resources", "resources": [] }],
+          "notes": [{ "title": "Notes", "notes": [{ "title": "", "description": null, "attachments": [] }] }],
+          "tasks": []
+        }
+      ]
+    }
+  ],
+  "Archived Workspaces": [
+    {
+      "title": "Old Research",
+      "tabs": [
+        { "title": "Shared dashboard", "url": "https://dashboard.example.org/home" },
+        { "title": "History", "url": "chrome://history/" }
+      ],
+      "resources": [
+        {
+          "title": "Resources",
+          "resources": [
+            { "title": "https://example.org/paper.pdf", "url": "https://example.org/paper.pdf" },
+            { "title": "New Tab", "url": "chrome://newtab/" }
+          ]
+        }
+      ],
+      "notes": [{ "title": "Notes", "notes": [{ "title": "", "description": null, "attachments": [] }] }],
+      "tasks": [{ "title": "Tasks", "tasks": [] }]
+    },
+    {
+      "title": "Abandoned",
+      "tabs": [],
+      "resources": [],
+      "notes": [],
+      "tasks": []
+    }
+  ],
+  "My Tasks": {
+    "Today": [
+      {
+        "title": "Book flights",
+        "description": null,
+        "attachments": [{ "title": "Airline", "url": "https://airline.example.com/book" }]
+      }
+    ],
+    "Soon": [{ "title": "Renew license", "description": "Synthetic description", "attachments": [] }]
+  }
+}

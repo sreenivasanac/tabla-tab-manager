@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "id": "workona-slate",
+  "name": "Workona Slate",
+  "fontFamily": "Inter",
+  "fontSizePx": 14,
+  "density": "comfortable",
+  "variants": {
+    "dark": { "sidebar": "#2A2E38", "canvas": "#1F2023", "surface": "#151618", "surfaceRaised": "#25272C", "text": "#ECEDF0", "textMuted": "#A1A6B1", "border": "#33363E", "accent": "#7F8CFF", "accentInk": "#0E1030" },
+    "light": { "sidebar": "#E9ECF2", "canvas": "#F5F6F8", "surface": "#FFFFFF", "surfaceRaised": "#FFFFFF", "text": "#1C1F26", "textMuted": "#525865", "border": "#DFE2E8", "accent": "#4B57D1", "accentInk": "#FFFFFF" }
+  }
+}
