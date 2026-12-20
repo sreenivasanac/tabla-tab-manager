@@ -1,0 +1,229 @@
+import SwiftUI
+import TablaCore
+import TablaIntake
+import TablaSync
+
+struct Settings: View {
+  let phone: Phone
+  @AppStorage("mode") var mode = "Dark"
+  @AppStorage("theme") var theme = 0
+  @State var origin = Tabla.syncDefaultServerUrl
+  @State var token = ""
+  @State var choosing = false
+  @State var shares = [ActiveShare]()
+  @State var error = ""
+  @Environment(\.canvas) var canvas
+  @Environment(\.cell) var cell
+  var body: some View {
+    Form {
+      Section("Tabla server") {
+        TextField("Server URL", text: $origin).textInputAutocapitalization(.never)
+          .autocorrectionDisabled().keyboardType(.URL).accessibilityIdentifier("origin")
+        SecureField("Access token", text: $token).accessibilityIdentifier("token")
+        Button("Save and test") {
+          phone.change {
+            let server = try Server(origin, token: token)
+            try Vault.save(server.origin, Data(token.utf8))
+            try phone.store.configure(server)
+            var hosts = FolderAccess.defaults?.stringArray(forKey: "shareHostHistory") ?? []
+            if let host = URL(string: origin)?.host, !hosts.contains(host) {
+              hosts.append(host)
+              FolderAccess.defaults?.set(hosts, forKey: "shareHostHistory")
+            }
+            token = ""
+          }
+        }.disabled(token.isEmpty || phone.busy)
+        HStack {
+          Button("Sync now") { phone.refresh() }
+          Spacer()
+          Text(phone.status).foregroundStyle(.secondary)
+        }.disabled(phone.busy)
+        if phone.store.blocked > 0 {
+          Button("Retry blocked items") { phone.change { try phone.store.retryBlocked() } }
+        }
+        if let last = phone.last { Text(last, style: .relative).font(.caption) }
+        if !phone.message.isEmpty { Text(phone.message).foregroundStyle(.orange) }
+        if phone.store.origin != nil {
+          Button("Disconnect server") {
+            phone.change {
+              try phone.store.configure(nil)
+              shares = []
+            }
+          }
+        }
+      }.listRowBackground(cell)
+      Section("iCloud Drive folder") {
+        Button("Choose folder…") { choosing = true }
+        if !phone.folder.isEmpty {
+          Text(phone.folder)
+          Button("Disconnect folder") {
+            FolderAccess.defaults?.removeObject(forKey: FolderAccess.name)
+            phone.folder = ""
+          }
+        }
+      }.listRowBackground(cell)
+      Section("End-to-end encryption") {
+        Text(phone.store.locked ? "Locked" : phone.store.encrypted ? "Unlocked" : "Off")
+        if phone.store.locked { Button("Unlock…") { phone.showUnlock = true } }
+      }.listRowBackground(cell)
+      Section("Share links") {
+        Button("Open share link") { phone.showPreview = true }
+        if phone.store.origin != nil { Button("Refresh active links") { fetch() } }
+        ForEach(shares) { share in
+          HStack {
+            VStack(alignment: .leading) {
+              Text(String(share.token.prefix(8)))
+              if let expiry = share.expiresAt {
+                Text("Expires \(Date(timeIntervalSince1970:Double(expiry)/1000),style:.date)").font(
+                  .caption)
+              }
+            }
+            Spacer()
+            Button("Revoke", role: .destructive) {
+              Task {
+                do {
+                  try await phone.server().revoke(share.token)
+                  fetch()
+                } catch { self.error = error.localizedDescription }
+              }
+            }
+          }
+        }
+        if !error.isEmpty { Text(error).foregroundStyle(.red) }
+      }.listRowBackground(cell)
+      Section("Appearance") {
+        Picker("Mode", selection: $mode) {
+          ForEach(["Dark", "Light", "System"], id: \.self) { Text($0) }
+        }.pickerStyle(.segmented)
+        Picker("Theme", selection: $theme) {
+          ForEach(Palette.presets.indices, id: \.self) { i in Text(Palette.presets[i].name).tag(i) }
+        }
+      }.listRowBackground(cell)
+    }.textCase(nil).navigationTitle("Settings").scrollContentBackground(.hidden).background(canvas)
+      .onAppear {
+        if let saved = phone.store.origin {
+          origin = saved
+          fetch()
+        }
+      }
+      .sheet(isPresented: $choosing) {
+        FolderPicker { url in phone.change { try FolderAccess.save(url) } }
+      }
+  }
+  func fetch() {
+    Task {
+      do {
+        shares = try await phone.server().shares()
+        error = ""
+      } catch { self.error = error.localizedDescription }
+    }
+  }
+}
+struct Unlock: View {
+  let phone: Phone
+  @Environment(\.dismiss) var dismiss
+  @State var secret = ""
+  @State var error = ""
+  @State var busy = false
+  @FocusState var focused: Bool
+  var body: some View {
+    NavigationStack {
+      Form {
+        SecureField("Passphrase or recovery key", text: $secret).focused($focused)
+        if !error.isEmpty { Text(error).foregroundStyle(.red) }
+        if busy { ProgressView() }
+        Button("Unlock") {
+          busy = true
+          Task {
+            defer { busy = false }
+            do {
+              let key = try await phone.store.unlock(secret)
+              try Vault.save("library-key", key)
+              secret = ""
+              dismiss()
+              phone.refresh()
+            } catch {
+              self.error = "Couldn’t unlock this library. Check your passphrase or recovery key."
+            }
+          }
+        }.disabled(secret.isEmpty || busy)
+      }.navigationTitle("Unlock sync").toolbar { Button("Cancel") { dismiss() } }
+    }.onAppear { focused = true }
+  }
+}
+struct ShareView: View {
+  let phone: Phone
+  var space: Space?
+  @State var days = Tabla.shareDefaultTtlDays
+  @State var code = ""
+  @State var link = ""
+  @State var busy = false
+  @State var error = ""
+  @State var needsCode = false
+  @State var preview: TablaSync.Preview?
+  @Environment(\.dismiss) var dismiss
+  var body: some View {
+    NavigationStack {
+      Form {
+        if let space {
+          if link.isEmpty {
+            Text(space.title)
+            Picker("Expires in", selection: $days) {
+              ForEach([1, 7, 30, 90, 365], id: \.self) { day in Text("\(day) days").tag(day) }
+            }
+            SecureField("Optional passcode (6+ characters)", text: $code)
+            Button("Create link") { run() }.disabled(
+              busy || (!code.isEmpty && code.count < Tabla.sharePasscodeMin))
+          } else {
+            Button("Copy link") { UIPasteboard.general.string = link }
+            ShareLink(item: link)
+          }
+        } else if let preview {
+          Text(preview.title).font(.headline)
+          Button("Import into Tabla") {
+            phone.change {
+              try phone.store.create(preview.title, color: preview.color, links: preview.links)
+              dismiss()
+            }
+          }
+          ForEach(preview.links.indices, id: \.self) { index in
+            Text(preview.links[index].1).lineLimit(1)
+          }
+        } else {
+          if needsCode {
+            SecureField("Passcode", text: $code)
+          } else {
+            SecureField("Paste a Tabla link", text: $link).textInputAutocapitalization(.never)
+          }
+          Button(needsCode ? "Unlock" : "Open") { run() }.disabled(
+            busy || link.isEmpty || (needsCode && code.isEmpty))
+        }
+        if busy { ProgressView() }
+        if !error.isEmpty { Text(error).foregroundStyle(.red) }
+      }.navigationTitle(space == nil ? "Shared Space" : "Share space").toolbar {
+        Button("Done") { dismiss() }
+      }
+    }.onAppear {
+      if space == nil && !phone.shareLink.isEmpty {
+        link = phone.shareLink
+        run()
+      }
+    }
+  }
+  func run() {
+    busy = true
+    error = ""
+    Task {
+      defer { busy = false }
+      do {
+        if let space {
+          link = try await phone.server().share(
+            space, tabs: phone.library.tabs(of: space.id), days: days, passcode: code)
+        } else {
+          preview = try await Server.preview(link, passcode: code)
+          needsCode = preview == nil
+        }
+      } catch { self.error = error.localizedDescription }
+    }
+  }
+}

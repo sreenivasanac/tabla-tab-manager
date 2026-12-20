@@ -1,0 +1,332 @@
+import SafariServices
+import SwiftUI
+import TablaCore
+import TablaIntake
+import TablaSync
+
+struct Spaces: View {
+  let phone: Phone
+  @State var filter = "All"
+  @State var adding = false
+  @State var collapsed = Set<String>()
+  @Environment(\.canvas) var canvas
+  @Environment(\.cell) var cell
+  var body: some View {
+    let index = SpacesIndex(phone.library)
+    let rows = index.spaces.filter {
+      !$0.archived && (filter == "All" || $0.spaceKind == filter.lowercased())
+    }
+    let groups = Dictionary(grouping: rows, by: { $0.groupTitle ?? "Spaces" })
+    List {
+      Picker("Filter", selection: $filter) {
+        ForEach(["All", "Work", "Knowledge"], id: \.self) { Text($0) }
+      }.pickerStyle(.segmented).listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
+      if !phone.message.isEmpty {
+        Button {
+          if phone.store.locked { phone.showUnlock = true } else { phone.refresh() }
+        } label: {
+          Label(phone.message, systemImage: phone.store.locked ? "lock" : "arrow.clockwise")
+        }.listRowBackground(cell)
+      }
+      ForEach(phone.failed) { item in
+        Section {
+          Text(item.lastError ?? "Couldn’t save this link.")
+          Button("Retry") { retry(item, item.targetSpaceId) }
+          Menu("Pick another Space") {
+            ForEach(index.spaces) { s in Button(s.title) { retry(item, s.id) } }
+          }
+          Button("Dismiss", role: .destructive) {
+            phone.change { try phone.queue.remove(item, failed: true) }
+          }
+        }.listRowBackground(cell)
+      }
+      if rows.isEmpty {
+        ContentUnavailableView(
+          "No spaces yet", systemImage: "square.grid.2x2",
+          description: Text("Tap + to create a Space.")
+        ).listRowBackground(Color.clear)
+      }
+      ForEach(groups.keys.sorted(), id: \.self) { name in
+        let list = groups[name] ?? []
+        Section {
+          if !collapsed.contains(name) { ForEach(list) { s in SpaceRow(phone: phone, s: s) } }
+        } header: {
+          Button {
+            if !collapsed.insert(name).inserted { collapsed.remove(name) }
+          } label: {
+            HStack {
+              Text(name).bold()
+              Text("\(list.count)").foregroundStyle(.secondary)
+              Spacer()
+              Image(systemName: collapsed.contains(name) ? "chevron.right" : "chevron.down")
+            }.foregroundStyle(.primary)
+          }.buttonStyle(.plain)
+        }.listRowBackground(cell)
+      }
+    }.textCase(nil).scrollContentBackground(.hidden).background(canvas).navigationTitle("Spaces")
+      .refreshable { phone.refresh() }
+      .toolbar {
+        ToolbarItem(placement: .topBarLeading) {
+          Button {
+            if phone.store.locked { phone.showUnlock = true } else { phone.refresh() }
+          } label: {
+            HStack {
+              Circle().fill(phone.status == "Synced" ? .green : .orange).frame(width: 9)
+              Text(phone.status).font(.subheadline)
+            }
+          }
+        }
+        ToolbarItem(placement: .primaryAction) {
+          Button("New Space", systemImage: "plus") { adding = true }
+        }
+      }.sheet(isPresented: $adding) { EditSpace(phone: phone) }
+  }
+  func retry(_ item: ShareIntakeItem, _ target: String) {
+    phone.change {
+      var copy = item
+      copy.targetSpaceId = target
+      try phone.store.accept(copy)
+      try phone.queue.remove(item, failed: true)
+    }
+  }
+}
+struct SpaceRow: View {
+  let phone: Phone, s: Destination
+  @Environment(\.colorScheme) var scheme
+  var body: some View {
+    NavigationLink {
+      Detail(phone: phone, id: s.id)
+    } label: {
+      HStack(spacing: 12) {
+        Capsule().fill(Palette.space(s.color, dark: scheme == .dark)).frame(width: 5, height: 24)
+          .accessibilityLabel(s.color)
+        Text(s.title).lineLimit(1)
+        Spacer()
+        if s.spaceKind == "knowledge" {
+          Text("Knowledge").font(.caption).padding(5).background(.tint.opacity(0.18), in: Capsule())
+        }
+        Text("\(s.tabCount)").foregroundStyle(.secondary)
+      }
+    }.swipeActions { if !s.archived { Button("Archive") { phone.remove(.spaces, s.id) } } }
+  }
+}
+struct EditSpace: View {
+  let phone: Phone
+  var space: Space?
+  @State var name = ""
+  @State var kind = "work"
+  @State var color = "blue"
+  @Environment(\.dismiss) var dismiss
+  var body: some View {
+    NavigationStack {
+      Form {
+        TextField("Space name", text: $name)
+        Picker("Space type", selection: $kind) {
+          Text("Work").tag("work")
+          Text("Knowledge").tag("knowledge")
+        }
+        Picker("Colour", selection: $color) {
+          ForEach(Palette.colors, id: \.self) { Text($0.capitalized) }
+        }
+      }.navigationTitle(space == nil ? "New Space" : "Edit Space").navigationBarTitleDisplayMode(
+        .inline
+      )
+      .toolbar {
+        ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+        ToolbarItem(placement: .confirmationAction) {
+          Button("Save") {
+            phone.change {
+              if let space {
+                try phone.store.patch(
+                  .spaces, space.id,
+                  [
+                    "title": .string(name), "color": .string(color), "spaceKind": .string(kind),
+                    "spaceKindSource": "user",
+                  ])
+              } else {
+                try phone.store.create(name, color: color, kind: kind)
+              }
+              dismiss()
+            }
+          }.disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        }
+      }
+    }.onAppear {
+      if let space {
+        name = space.title
+        kind = space.spaceKind
+        color = space.color
+      }
+    }
+  }
+}
+struct Detail: View {
+  let phone: Phone, id: String
+  @Environment(\.colorScheme) var scheme
+  @Environment(\.canvas) var canvas
+  @Environment(\.cell) var cell
+  @Environment(\.dismiss) var dismiss
+  @State var editing = false
+  @State var sharing = false
+  @State var adding = false
+  @State var address = ""
+  @State var title = ""
+  var body: some View {
+    if let space = phone.library.spaces().first(where: { $0.id == id }) {
+      let tabs = phone.library.tabs(of: id)
+      List {
+        Section {
+          ForEach(tabs, id: \.id) { tab in LinkRow(phone: phone, tab: tab) }
+            .onMove { from, to in
+              var ids = tabs.map(\.id)
+              ids.move(fromOffsets: from, toOffset: to)
+              phone.change { try phone.store.reorder(ids) }
+            }
+        } header: {
+          HStack {
+            Text(space.spaceKind.capitalized).padding(6).background(
+              .tint.opacity(0.18), in: Capsule())
+            Spacer()
+            Text("\(tabs.count) tabs")
+          }
+        }
+        .listRowBackground(cell)
+        if tabs.isEmpty {
+          ContentUnavailableView("No links yet", systemImage: "link").listRowBackground(Color.clear)
+        }
+      }.textCase(nil).scrollContentBackground(.hidden).background(canvas)
+        .safeAreaInset(edge: .top) {
+          Palette.space(space.color, dark: scheme == .dark).frame(height: 3)
+        }
+        .navigationTitle(space.title).toolbar {
+          EditButton()
+          Button("Add link", systemImage: "plus") { adding = true }
+          Menu("Space options", systemImage: "ellipsis") {
+            Button("Edit Space") { editing = true }
+            Button("Share space…") { sharing = true }.disabled(phone.store.origin == nil)
+            if space.state == 1 {
+              Button("Unarchive") {
+                phone.change { try phone.store.patch(.spaces, id, ["state": 0]) }
+              }
+            } else {
+              Button("Archive Space") {
+                phone.remove(.spaces, id)
+                dismiss()
+              }
+            }
+          }
+        }.sheet(isPresented: $editing) { EditSpace(phone: phone, space: space) }
+        .sheet(isPresented: $sharing) { ShareView(phone: phone, space: space) }
+        .sheet(isPresented: $adding) {
+          NavigationStack {
+            Form {
+              TextField("URL", text: $address).keyboardType(.URL).textInputAutocapitalization(
+                .never
+              ).autocorrectionDisabled()
+              TextField("Title", text: $title)
+            }
+            .navigationTitle("Add link").toolbar {
+              ToolbarItem(placement: .cancellationAction) { Button("Cancel") { adding = false } }
+              ToolbarItem(placement: .confirmationAction) {
+                Button("Save") {
+                  phone.change {
+                    try phone.store.accept(ShareIntakeItem(url: address, title: title, target: id))
+                    adding = false
+                    address = ""
+                    title = ""
+                  }
+                }.disabled(!URLKeys.canOpenOnPhone(address))
+              }
+            }
+          }
+        }
+    } else {
+      ContentUnavailableView("Space unavailable", systemImage: "folder")
+    }
+  }
+}
+struct LinkRow: View {
+  let phone: Phone, tab: TabRecord
+  @State var open = false
+  var body: some View {
+    let web = URLKeys.canOpenOnPhone(tab.url)
+    let domain = URLKeys.domainOf(tab.url)
+    let title = URLKeys.displayTitle(tab.title, tab.url)
+    HStack {
+      Button {
+        if web { open = true } else { UIPasteboard.general.string = tab.url }
+      } label: {
+        HStack {
+          Text(String(domain.prefix(1)).uppercased()).frame(width: 32, height: 32).background(
+            .tint.opacity(0.14), in: RoundedRectangle(cornerRadius: 8))
+          VStack(alignment: .leading) {
+            Text(title).lineLimit(1)
+            Text(web ? domain : "Opens on desktop only").font(.subheadline).foregroundStyle(
+              .secondary
+            ).lineLimit(1)
+          }
+          Spacer()
+        }
+      }.buttonStyle(.plain)
+      Menu("Link actions", systemImage: "ellipsis") {
+        Button("Copy link") { UIPasteboard.general.string = tab.url }
+        Menu("Move to") {
+          ForEach(phone.library.spaces(includeArchived: false), id: \.id) { s in
+            Button(s.title) {
+              phone.change {
+                try phone.store.patch(
+                  .tabs, tab.id,
+                  ["spaceId": .string(s.id), "tabGroupId": .null, "splitViewPairId": .null])
+              }
+            }
+          }
+        }
+        Button("Delete", role: .destructive) { phone.remove(.tabs, tab.id) }
+      }.labelStyle(.iconOnly).frame(minWidth: 44, minHeight: 44)
+    }.frame(minHeight: 48).swipeActions {
+      Button("Delete", role: .destructive) { phone.remove(.tabs, tab.id) }
+    }
+    .sheet(isPresented: $open) {
+      if web, let url = URL(string: tab.url) { Safari(url: url).ignoresSafeArea() }
+    }
+  }
+}
+struct Safari: UIViewControllerRepresentable {
+  let url: URL
+  func makeUIViewController(context: Context) -> SFSafariViewController {
+    SFSafariViewController(url: url)
+  }
+  func updateUIViewController(_ controller: SFSafariViewController, context: Context) {}
+}
+struct Search: View {
+  let phone: Phone
+  @State var query = ""
+  @State var filter = "All"
+  @Environment(\.canvas) var canvas
+  @Environment(\.cell) var cell
+  var body: some View {
+    let spaces = SpacesIndex(phone.library).spaces.filter {
+      filter == "Archived"
+        ? $0.archived : (!$0.archived && (filter == "All" || filter.lowercased() == $0.spaceKind))
+    }
+    let ids = Set(spaces.map(\.id))
+    let results = spaces.filter {
+      query.isEmpty || $0.title.localizedCaseInsensitiveContains(query)
+    }
+    let links = phone.library.liveTabs(includeArchived: true).filter {
+      ids.contains($0.spaceId) && !query.isEmpty
+        && ($0.title + " " + $0.url).localizedCaseInsensitiveContains(query)
+    }
+    List {
+      Picker("Filter", selection: $filter) {
+        ForEach(["All", "Work", "Knowledge", "Archived"], id: \.self) { Text($0) }
+      }.pickerStyle(.segmented).listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
+      if results.isEmpty && links.isEmpty { ContentUnavailableView.search(text: query) }
+      Section("Spaces") { ForEach(results) { s in SpaceRow(phone: phone, s: s) } }
+        .listRowBackground(cell)
+      Section("Tabs") { ForEach(links, id: \.id) { tab in LinkRow(phone: phone, tab: tab) } }
+        .listRowBackground(cell)
+    }.textCase(nil).scrollContentBackground(.hidden).background(canvas).navigationTitle("Search")
+      .searchable(text: $query, prompt: "Spaces and tabs")
+  }
+}
