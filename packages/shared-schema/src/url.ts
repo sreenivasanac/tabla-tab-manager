@@ -54,11 +54,29 @@ export function looseUrlKey(raw: string): string {
   return `${host}${port}${trimPath(u.pathname)}${query}${keepsFragment(u) ? u.hash : ''}`;
 }
 
+// One list for every caller: the built-in host plus the person's own server. Callers do not pass
+// hosts themselves, so a new place that saves or sends an address cannot forget the custom one.
+let shareLinkHosts: readonly string[] = SHARE_LINK_HOSTS;
+
+/** The host of a share server address (`tabla.example.com`), or undefined when it is not an address. */
+export function shareHostOf(serverUrl: string): string | undefined {
+  const u = tryParse(serverUrl);
+  return u && (u.protocol === 'https:' || u.protocol === 'http:') && u.hostname ? u.hostname.toLowerCase() : undefined;
+}
+
+/** Sets the hosts whose `/s/...#key` links lose their key, on top of the built-in ones. Returns the hosts that are new. */
+export function setShareLinkHosts(extra: readonly string[]): string[] {
+  const before = new Set(shareLinkHosts);
+  shareLinkHosts = [...new Set([...SHARE_LINK_HOSTS, ...extra.map((h) => h.trim().toLowerCase()).filter(Boolean)])];
+  return shareLinkHosts.filter((h) => !before.has(h));
+}
+export function getShareLinkHosts(): readonly string[] { return shareLinkHosts; }
+
 /**
  * A Tabla share link carries its decryption key after `#`. The key must never reach storage,
  * snapshots or backups, so it is cut off before an address (or a title that repeats it) is saved.
  */
-export function redactShareKey(raw: string, hosts: readonly string[] = SHARE_LINK_HOSTS): string {
+export function redactShareKey(raw: string, hosts: readonly string[] = shareLinkHosts): string {
   if (!raw.includes('#')) return raw;
   let out = raw;
   // Found anywhere in the text, with or without a scheme: a tab title is often "host/s/id#k=..."
@@ -72,7 +90,7 @@ export function redactShareKey(raw: string, hosts: readonly string[] = SHARE_LIN
 }
 
 /** True when the text still carries a Tabla share key: the check every outgoing payload must pass. */
-export function hasShareKey(raw: string, hosts: readonly string[] = SHARE_LINK_HOSTS): boolean {
+export function hasShareKey(raw: string, hosts: readonly string[] = shareLinkHosts): boolean {
   return redactShareKey(raw, hosts) !== raw;
 }
 

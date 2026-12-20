@@ -1,0 +1,22 @@
+{
+  "note": "Inputs that reproduce golden-encrypted.json (a passphrase key) and a share payload (a random key). Test values only.",
+  "sync": {
+    "passphrase": "correct horse battery staple",
+    "iterations": 600000,
+    "keyB64": "cf9j41mKyTk5PSRMV06UqOU0035a539gO45LyyposRA=",
+    "plaintext": "{\"title\":\"Reading list\",\"color\":\"blue\",\"spaceKind\":\"knowledge\",\"fieldHlcs\":{\"title\":\"1766000000000:0000:dev00001\"}}"
+  },
+  "share": {
+    "keyB64Url": "AwoRGB8mLTQ7QklQV15lbHN6gYiPlp2kq7K5wMfO1dw",
+    "plaintext": "{\"schemaVersion\":1,\"shareId\":\"sh_golden_1\",\"title\":\"Reading list\",\"createdAt\":1766000000000,\"expiresAt\":1768592000000,\"spaces\":[{\"title\":\"Reading list\",\"color\":\"blue\",\"tabs\":[{\"title\":\"Example paper\",\"url\":\"https://papers.example.org/hlc.pdf\"}]}]}",
+    "payload": {
+      "v": 1,
+      "alg": "AES-256-GCM",
+      "kdf": "none",
+      "saltB64": "",
+      "ivB64": "c2hhcmUtaXYtMDEy",
+      "aad": "tabla-share:v1:sh_golden_1",
+      "ctB64": "FUoG4PAiQlVAbu6lA7DMJhTnzwlDsuKLDT9xEEVv68Rt4fjoNQXcruZkWvuVIUsRwMO6Em5FZ/3sFLuKE7OdwtuUijfMRH7Zs3EKRVi9TUaCLzFF9rFGlmjVidbCaPqpT/ILnevAS0S7cy4zIVp+6AuXs1xD8FaasjWun+iWTc2w1W7e05Ym95dnOrJ2zRM21Ie4WNtwM72MoPQUs582xu3wuwaUHxEzsFhlI86dpY68TTuhVnMqf+151VxTmsV5Zv2ZYLmhtWb+7SNVqt8Mhbk77olKzKhuHqk2WpnPFQbGE9t3cK5b+3U2u7OtLI6XXNU5Lacu8E/DYgUwfdG4nN5DoxhMCac="
+    }
+  }
+}

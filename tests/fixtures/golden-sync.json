@@ -4,6 +4,7 @@
     "schemaVersion": 1,
     "deviceId": "01JFGOLDENDEVICE0000000001",
     "batchId": "01JFGOLDENBATCH00000000001",
+    "baseServerCursor": "41",
     "items": [
       { "entityType": "space", "entityId": "01JFGOLDENSPACE00000000001", "hlc": "1766000000000:0000:dev00001", "state": 0, "encrypted": false,
         "payload": { "title": "Reading list", "color": "blue", "spaceKind": "knowledge", "futureField": { "kept": true } } },
