@@ -130,10 +130,10 @@ export class BridgeClient {
   }
 
   /** Sends one message, in chunks when its JSON is large. Deltas and snapshots stay in order across async chunk prep. */
-  private send(message: NativeBridgeMessage): Promise<boolean> {
+  private send(message: NativeBridgeMessage, stillWanted?: () => boolean): Promise<boolean> {
     const gen = this.generation;
     const run = async (): Promise<boolean> => {
-      if (gen !== this.generation) return false;
+      if (gen !== this.generation || (stillWanted && !stillWanted())) return false;
       // The one place a request or an answer becomes bytes. A share link's key is cut from every text
       // in it here, whatever built the message: no key ever crosses to the Mac app.
       const text = JSON.stringify(message, (_key, value: unknown) => (typeof value === 'string' ? redactShareKey(value) : value));
@@ -141,7 +141,7 @@ export class BridgeClient {
       if (!needsChunking(bytes.length)) return this.post(JSON.parse(text) as NativeBridgeMessage);
       const transferId = `x${++this.seq}-${this.host.clock.now()}`;
       const frames = await chunkFrames(bytes, message.type, transferId);
-      if (gen !== this.generation) return false;
+      if (gen !== this.generation || (stillWanted && !stillWanted())) return false;
       this.unacked.set(transferId, { frames, attempts: 0 });
       this.lastChunked = { type: message.type, bytes: bytes.length, sha256: (frames[0] as { sha256: string }).sha256 };
       return frames.every((f) => this.post(f));
@@ -160,10 +160,18 @@ export class BridgeClient {
       const timer = this.host.clock.setTimeout(() => { this.pending.delete(id); reject(new BridgeError('ERR_TIMEOUT', 'The Tabla Mac app did not answer in time.')); }, timeoutMs);
       this.pending.set(id, { resolve, reject, timer });
     });
-    if (!(await this.send({ type, id, payload } as NativeBridgeMessage))) {
-      const p = this.pending.get(id);
-      if (p) { this.pending.delete(id); this.host.clock.clearTimeout(p.timer); p.reject(new BridgeError('ERR_DISCONNECTED', 'The Tabla Mac app is not connected.')); }
-    }
+    // Observe `answer` immediately so queued sends cannot delay `timeoutMs` or leave unhandled rejections.
+    void this.send({ type, id, payload } as NativeBridgeMessage, () => this.pending.has(id)).then(
+      (ok) => {
+        if (ok) return;
+        const p = this.pending.get(id);
+        if (p) { this.pending.delete(id); this.host.clock.clearTimeout(p.timer); p.reject(new BridgeError('ERR_DISCONNECTED', 'The Tabla Mac app is not connected.')); }
+      },
+      () => {
+        const p = this.pending.get(id);
+        if (p) { this.pending.delete(id); this.host.clock.clearTimeout(p.timer); p.reject(new BridgeError('ERR_DISCONNECTED', 'The Tabla Mac app is not connected.')); }
+      },
+    );
     return answer as Promise<BridgePayloads[T]['res']>;
   }
 

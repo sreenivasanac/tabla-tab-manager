@@ -87,6 +87,8 @@ public actor CompanionCore {
         /// whose records arrive with the next delta; it is never written into `library`, so a revision
         /// read from there always belongs to the records beside it.
         var browserRevision: String?
+        /// Incremented on every snapshot replacement or applied/accepted record change so stale approvals are refused even when libraryHlc does not move.
+        var mutationEpoch: UInt64 = 0
         var reindex: Task<Void, Never>?
         var save: Task<Void, Never>?
     }
@@ -262,6 +264,7 @@ public actor CompanionCore {
             let hlc = payload["libraryHlc"]?.stringValue ?? ""
             let before = profiles[deviceId]!.library
             profiles[deviceId]!.library.replace(withBackup: backup, libraryHlc: hlc)
+            profiles[deviceId]!.mutationEpoch &+= 1
             profiles[deviceId]!.lastSnapshotSha256 = sha256
             profiles[deviceId]!.state.lastSnapshotSha256 = sha256
             // What this snapshot changed goes out to the sync folder, as the extension's own edits.
@@ -276,6 +279,7 @@ public actor CompanionCore {
         case "library.delta":
             let items = try (payload["items"]?.arrayValue ?? []).map { try JSON.decode(SyncItem.self, from: JSON.encode($0)) }
             let changed = profiles[deviceId]!.library.apply(items)
+            if !changed.isEmpty { profiles[deviceId]!.mutationEpoch &+= 1 }
             if let hlc = payload["libraryHlc"]?.stringValue, !hlc.isEmpty,
                HLC.compare(hlc, profiles[deviceId]!.library.libraryHlc.isEmpty ? nil : profiles[deviceId]!.library.libraryHlc) > 0 {
                 profiles[deviceId]!.library.libraryHlc = hlc
@@ -520,7 +524,10 @@ public actor CompanionCore {
         }
         let accepted = items.filter { acceptedKeys.contains("\($0.entityType)/\($0.entityId)") }
         // The library may have moved while the extension answered: merge into what it is now.
-        if !accepted.isEmpty { profiles[deviceId]?.library.apply(accepted) }
+        if !accepted.isEmpty {
+            profiles[deviceId]?.library.apply(accepted)
+            profiles[deviceId]?.mutationEpoch &+= 1
+        }
         // The browser's revision after the merge. It moves on every accepted change, also one older
         // than its newest clock, so an approval given before this merge no longer matches. It only
         // ever moves forward here: a newer one may have arrived from the browser while this answer was on its way.
@@ -673,7 +680,7 @@ public actor CompanionCore {
 
     /// True when the library a waiting proposal was made against has changed (the window shows a banner).
     public func proposalIsStale(_ id: String) -> Bool {
-        guard let p = gate.proposal(id) else { return false }
-        return profiles[p.deviceId]?.library.libraryHlc != p.expectedLibraryHlc
+        guard let p = gate.proposal(id), let profile = profiles[p.deviceId] else { return false }
+        return profile.library.libraryHlc != p.expectedLibraryHlc || profile.mutationEpoch != p.expectedMutationEpoch
     }
 }

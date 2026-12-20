@@ -100,6 +100,8 @@ public struct ApprovalGate: Sendable {
         public var diffHash: String
         /// The library revision the proposal was made at. A library that has moved on refuses it.
         public var expectedLibraryHlc: String
+        /// Monotonic mutation counter captured alongside the revision so older deltas that change records still invalidate approvals.
+        public var expectedMutationEpoch: UInt64
         public var summary: [String]
         /// What is sent to the extension once approved.
         public var request: JSONValue
@@ -107,8 +109,8 @@ public struct ApprovalGate: Sendable {
         public var expiresAt: Int64
         public var state: State
 
-        public init(id: String, deviceId: String, profileLabel: String, tool: String, diffHash: String, expectedLibraryHlc: String, summary: [String], request: JSONValue, createdAt: Int64, expiresAt: Int64, state: State) {
-            self.id = id; self.deviceId = deviceId; self.profileLabel = profileLabel; self.tool = tool; self.diffHash = diffHash; self.expectedLibraryHlc = expectedLibraryHlc
+        public init(id: String, deviceId: String, profileLabel: String, tool: String, diffHash: String, expectedLibraryHlc: String, expectedMutationEpoch: UInt64 = 0, summary: [String], request: JSONValue, createdAt: Int64, expiresAt: Int64, state: State) {
+            self.id = id; self.deviceId = deviceId; self.profileLabel = profileLabel; self.tool = tool; self.diffHash = diffHash; self.expectedLibraryHlc = expectedLibraryHlc; self.expectedMutationEpoch = expectedMutationEpoch
             self.summary = summary; self.request = request; self.createdAt = createdAt; self.expiresAt = expiresAt; self.state = state
         }
     }
@@ -129,8 +131,8 @@ public struct ApprovalGate: Sendable {
         proposals.values.filter { $0.state == .awaitingUser && now <= $0.expiresAt }.sorted { $0.createdAt < $1.createdAt }
     }
 
-    public mutating func propose(id: String = UUID().uuidString, deviceId: String, profileLabel: String, tool: String, diffHash: String, expectedLibraryHlc: String, summary: [String], request: JSONValue, now: Int64) -> Proposal {
-        let proposal = Proposal(id: id, deviceId: deviceId, profileLabel: profileLabel, tool: tool, diffHash: diffHash, expectedLibraryHlc: expectedLibraryHlc, summary: summary, request: request,
+    public mutating func propose(id: String = UUID().uuidString, deviceId: String, profileLabel: String, tool: String, diffHash: String, expectedLibraryHlc: String, expectedMutationEpoch: UInt64 = 0, summary: [String], request: JSONValue, now: Int64) -> Proposal {
+        let proposal = Proposal(id: id, deviceId: deviceId, profileLabel: profileLabel, tool: tool, diffHash: diffHash, expectedLibraryHlc: expectedLibraryHlc, expectedMutationEpoch: expectedMutationEpoch, summary: summary, request: request,
                                 createdAt: now, expiresAt: now + Int64(Tabla.mcpProposalTtlMs), state: .awaitingUser)
         proposals[id] = proposal
         // Old, finished proposals are dropped so the table stays small.
@@ -153,7 +155,7 @@ public struct ApprovalGate: Sendable {
 
     /// Uses an approved proposal, once. Refused when it was not approved, has expired, was used
     /// before, or the library has changed since it was made.
-    public mutating func redeem(_ id: String, currentLibraryHlc: String, now: Int64) -> Redeemed {
+    public mutating func redeem(_ id: String, currentLibraryHlc: String, currentMutationEpoch: UInt64 = 0, now: Int64) -> Redeemed {
         guard var p = proposals[id] else { return .refused(status: "unknown_proposal", message: "No such proposal. Ask again without a proposal id.") }
         switch p.state {
         case .declined: return .refused(status: "declined", message: "The change was declined in the Tabla Mac app.")
@@ -164,7 +166,7 @@ public struct ApprovalGate: Sendable {
         }
         if now > p.expiresAt { return .refused(status: "expired", message: "The approval expired after 5 minutes. Ask again.") }
         if p.state == .awaitingUser { return .refused(status: "awaiting_user", message: "Waiting for approval in the Tabla Mac app.") }
-        if p.expectedLibraryHlc != currentLibraryHlc {
+        if p.expectedLibraryHlc != currentLibraryHlc || p.expectedMutationEpoch != currentMutationEpoch {
             p.state = .stale
             proposals[id] = p
             return .refused(status: "stale_hlc", message: "The spaces changed after this was approved. Ask again so the change is reviewed against the current spaces.")

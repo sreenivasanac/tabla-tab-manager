@@ -140,6 +140,7 @@ extension CompanionCore {
             try requireConnected(deviceId)
             // An undo is a change like any other: undoing a 6-tab move moves 6 tabs, undoing a "create"
             // deletes. The browser says what this one would do, and the same rule decides whether to ask.
+            let epochBefore = profiles[deviceId]!.mutationEpoch
             let what = try await forward(["action": "describe_undo", "batchId": .string(batchId)], deviceId: deviceId)
             // An answer that cannot be read is treated as the kind that needs approval.
             let tabs = what["tabs"]?.intValue
@@ -156,7 +157,7 @@ extension CompanionCore {
                 return out
             }
             let label = what["label"]?.stringValue ?? "a change"
-            return propose(tool: tool, deviceId: deviceId, diff: ["undo": .string(batchId)], expectedLibraryHlc: described, summary: ["Undo “\(label)” (\(tabs.map { "\($0) tab\($0 == 1 ? "" : "s")" } ?? "tabs not counted")\(destructive ? ", removes or archives something" : ""))"], request: request)
+            return propose(tool: tool, deviceId: deviceId, diff: ["undo": .string(batchId)], expectedLibraryHlc: described, expectedMutationEpoch: epochBefore, summary: ["Undo “\(label)” (\(tabs.map { "\($0) tab\($0 == 1 ? "" : "s")" } ?? "tabs not counted")\(destructive ? ", removes or archives something" : ""))"], request: request)
 
         case "tabla_get_theme":
             try requireConnected(deviceId)
@@ -207,10 +208,10 @@ extension CompanionCore {
         HLC.max(library.libraryHlc.isEmpty ? nil : library.libraryHlc, profiles[deviceId]?.browserRevision) ?? library.libraryHlc
     }
 
-    private func propose(tool: String, deviceId: String, diff: JSONValue, expectedLibraryHlc: String? = nil, summary: [String], request: JSONValue) -> [String: JSONValue] {
+    private func propose(tool: String, deviceId: String, diff: JSONValue, expectedLibraryHlc: String? = nil, expectedMutationEpoch: UInt64? = nil, summary: [String], request: JSONValue) -> [String: JSONValue] {
         let library = profiles[deviceId]!.library
         let diffHash = JSON.sha256Hex((try? JSON.canonical(diff)) ?? Data())
-        let proposal = gate.propose(deviceId: deviceId, profileLabel: library.profileLabel, tool: tool, diffHash: diffHash, expectedLibraryHlc: expectedLibraryHlc ?? library.libraryHlc, summary: summary, request: request, now: options.now())
+        let proposal = gate.propose(deviceId: deviceId, profileLabel: library.profileLabel, tool: tool, diffHash: diffHash, expectedLibraryHlc: expectedLibraryHlc ?? library.libraryHlc, expectedMutationEpoch: expectedMutationEpoch ?? profiles[deviceId]!.mutationEpoch, summary: summary, request: request, now: options.now())
         proposalHandler?(proposal)
         changeHandler?()
         return [
@@ -225,7 +226,7 @@ extension CompanionCore {
         guard proposal.tool == tool else { throw ToolFailure(status: "bad_request", message: "That proposal was made by \(proposal.tool)") }
         // Checked before the approval is spent: a closed browser must not burn it.
         try requireConnected(deviceId)
-        switch gate.redeem(proposalId, currentLibraryHlc: profiles[deviceId]!.library.libraryHlc, now: options.now()) {
+        switch gate.redeem(proposalId, currentLibraryHlc: profiles[deviceId]!.library.libraryHlc, currentMutationEpoch: profiles[deviceId]!.mutationEpoch, now: options.now()) {
         case .refused(let status, let message): throw ToolFailure(status: status, message: message)
         case .ok(let approved): return try await forward(approved.request, deviceId: deviceId)
         }

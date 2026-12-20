@@ -261,9 +261,9 @@ private func move(_ n: Int) -> JSONValue { ["op": "move_tabs", "tabIds": .array(
         defer { peer.close(); rig.cleanUp() }
         // While the browser is describing the undo, an edit arrives from it and moves the revision.
         let edit = try JSON.value(from: JSON.encode(try SyncItem(store: .tabs, fields: Synthetic.tab("T9", space: "S1", title: "Opened meanwhile", n: 500).objectValue!)))
-        for what: JSONValue in [["label": "Renamed", "tabs": 1, "destructive": false], ["label": "Moved 6 tabs", "tabs": 6, "destructive": false]] {
+        for (step, what) in ([["label": "Renamed", "tabs": 1, "destructive": false], ["label": "Moved 6 tabs", "tabs": 6, "destructive": false]] as [JSONValue]).enumerated() {
             let before = try #require(await rig.core.snapshot().profiles.first?.libraryHlc)
-            let moved = Synthetic.hlc(Int.random(in: 600...900_000))
+            let moved = Synthetic.hlc(600 + step * 100)
             peer.autoReplies["mcp.request"] = { payload in
                 if payload["action"] == "describe_undo" {
                     peer.send(.domain(type: "library.delta", id: "edit-\(moved)", payload: ["items": [edit], "libraryHlc": .string(moved)]))
@@ -358,6 +358,26 @@ private func move(_ n: Int) -> JSONValue { ["op": "move_tabs", "tabIds": .array(
         // The browser refusing a change (its own stale check) comes back as stale_hlc, not as success.
         peer.autoReplies["mcp.request"] = { _ in .domain(type: "mcp.response", id: "", payload: ["ok": false, "code": "STALE", "message": "Your spaces changed"]) }
         #expect(await rig.core.callTool("tabla_apply_changes", arguments: ["ops": [move(1)]])["status"] == "stale_hlc")
+    }
+
+    /// An older delta that still mutates a record leaves `libraryHlc` unchanged, yet must invalidate pending approvals.
+    @Test func olderDeltaChangingRecordsMarksPendingProposalStale() async throws {
+        let (rig, peer) = try await connected()
+        defer { peer.close(); rig.cleanUp() }
+        let high = Synthetic.hlc(10_000)
+        let highTab = try JSON.value(from: JSON.encode(try SyncItem(store: .tabs, fields: Synthetic.tab("T_HIGH", space: "S1", title: "Latest", n: 10_000).objectValue!)))
+        #expect(peer.request("library.delta", ["items": [highTab], "libraryHlc": .string(high)]) != nil)
+        #expect(await rig.core.snapshot().profiles.first?.libraryHlc == high)
+        let asked = await rig.core.callTool("tabla_apply_changes", arguments: ["ops": [move(6)]])
+        let proposalId = try #require(asked["proposalId"]?.stringValue)
+        #expect(!(await rig.core.proposalIsStale(proposalId)))
+        let olderTab = try JSON.value(from: JSON.encode(try SyncItem(store: .tabs, fields: Synthetic.tab("T_OLD", space: "S1", title: "Arrived late", n: 500).objectValue!)))
+        #expect(peer.request("library.delta", ["items": [olderTab], "libraryHlc": .string(Synthetic.hlc(500))]) != nil)
+        #expect(await rig.core.snapshot().profiles.first?.libraryHlc == high)
+        #expect(await rig.core.proposalIsStale(proposalId))
+        await rig.core.resolveProposal(proposalId, .approve)
+        let redeemed = await rig.core.callTool("tabla_apply_changes", arguments: ["proposalId": .string(proposalId)])
+        #expect(redeemed["status"] == "stale_hlc")
     }
 
     @Test func readToolsAndProposalsDescribeTheLibraryWithoutChangingIt() async throws {

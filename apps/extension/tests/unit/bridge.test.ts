@@ -320,6 +320,25 @@ describe('BridgeClient', () => {
     await Promise.all([delta, snap]);
   });
 
+  it('rejects a queued library.syncSnapshot on timeout without waiting for the delta ahead of it', async () => {
+    const r = rig();
+    r.client.start();
+    const port = r.ports[0]!;
+    port.deliver(r.companionHello);
+    await r.client.idle();
+    const delta = r.client.request('library.delta', { libraryHlc: 'slow', items: [{ pad: 'z'.repeat(300_000) }] }, 10_000).catch(() => undefined);
+    const snap = r.client.request('library.syncSnapshot', {
+      libraryHlc: 's-timeout',
+      backup: { schemaVersion: 1, app: 'tabla', exportedAt: 1, deviceId8: 'dev00001', profileLabel: 'Default', spaceGroups: [], spaces: [], tabGroups: [], tabs: [] },
+    }, 50);
+    const resultPromise = snap.then(() => 'resolved', (err: unknown) => err);
+    await r.tick(50);
+    const err = await resultPromise;
+    expect(err).toMatchObject({ code: 'ERR_TIMEOUT' });
+    r.client.stop();
+    await delta;
+  });
+
   it('ignores frames that do not match the schema instead of acting on them', async () => {
     const r = rig();
     r.client.start();
