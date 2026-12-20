@@ -97,15 +97,14 @@ public enum UnixSocket {
         unlink(path)
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
-        let previous = umask(0o177) // the socket file is created 0600
+        // The file is made owner-only before anyone can be accepted: bind, restrict, and only then listen.
+        // (umask would do it in one step, but it is process-wide and would leak into files other threads create.)
         let bound = withUnsafePointer(to: &addr) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) } }
-        umask(previous)
-        guard bound == 0, Foundation.listen(fd, 16) == 0 else {
+        guard bound == 0, chmod(path, 0o600) == 0, Foundation.listen(fd, 16) == 0 else {
             let code = errno
             close(fd)
             throw POSIXError(.init(rawValue: code) ?? .EIO)
         }
-        chmod(path, 0o600)
         return fd
     }
 

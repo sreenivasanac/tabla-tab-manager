@@ -29,9 +29,11 @@ let package = Package(
             dependencies: ["TablaCore", .product(name: "MCP", package: "swift-sdk")],
             path: "Sources/tabla-mcp"
         ),
+        // A stand-in extension and a stand-in AI, shared by the bridge and MCP tests. Never shipped.
+        .target(name: "TablaTestSupport", dependencies: ["TablaCore", "TablaAI", "TablaRuntime"], path: "Tests/Support"),
         .testTarget(name: "TablaCoreTests", dependencies: ["TablaCore"], path: "Tests/TablaCoreTests"),
         .testTarget(name: "TablaAITests", dependencies: ["TablaAI", "TablaCore"], path: "Tests/TablaAITests"),
-        .testTarget(name: "TablaBridgeTests", dependencies: ["TablaCore", "TablaRuntime"], path: "Tests/TablaBridgeTests"),
-        .testTarget(name: "TablaMCPTests", dependencies: ["TablaCore", "TablaRuntime"], path: "Tests/TablaMCPTests"),
+        .testTarget(name: "TablaBridgeTests", dependencies: ["TablaCore", "TablaRuntime", "TablaTestSupport", "tabla-bridge"], path: "Tests/TablaBridgeTests"),
+        .testTarget(name: "TablaMCPTests", dependencies: ["TablaCore", "TablaRuntime", "TablaTestSupport", "tabla-mcp"], path: "Tests/TablaMCPTests"),
     ]
 )
