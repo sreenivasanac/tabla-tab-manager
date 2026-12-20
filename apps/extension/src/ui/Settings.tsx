@@ -1,14 +1,16 @@
 import { useEffect, useState, type CSSProperties } from 'react';
-import { BUILT_IN_THEMES, THEME_FONTS, themeSpaceColors, type ShortcutBinding, type ThemeMode, type ThemeRole, type ThemeV1 } from '@tabla/shared-schema';
+import { BUILT_IN_THEMES, SHARE_FILE_SUFFIX, THEME_FONTS, themeSpaceColors, type ShortcutBinding, type ThemeMode, type ThemeRole, type ThemeV1 } from '@tabla/shared-schema';
 import { DEFAULT_SHORTCUTS, SHORTCUT_LABELS, bindingsWith, conflictOf, formatShortcut, fromEvent, isModifierOnly, type ShortcutAction } from '../config/shortcuts';
 import { act, useUiCtx } from './context';
 import { Icon, Modal, Seg, Toggle, downloadText, pickTextFile, relativeTime } from './kit';
 import type { IconName } from './icon-paths';
 import { RpcFailure, rpc, showToast, useUi } from './store';
 import { AiIntegrations } from './phase2/Integrations';
+import { SyncSettings } from './phase3/SyncSettings';
+import { ImportShareButton } from './phase3/views';
 import { activeTheme, resolveMode } from './theme';
 
-const TABS: Array<[IconName, string]> = [['window', 'General'], ['palette', 'Appearance'], ['layers', 'Tabs'], ['keyboard', 'Shortcuts'], ['download', 'Backups and import'], ['plug', 'AI & Integrations']];
+const TABS: Array<[IconName, string]> = [['window', 'General'], ['palette', 'Appearance'], ['layers', 'Tabs'], ['keyboard', 'Shortcuts'], ['download', 'Backups and import'], ['plug', 'AI & Integrations'], ['refresh', 'Sync & Sharing']];
 const ROLES: Array<[string, ThemeRole]> = [['Sidebar', 'sidebar'], ['Canvas', 'canvas'], ['Surface', 'surface'], ['Text', 'text'], ['Muted text', 'textMuted'], ['Border', 'border'], ['Accent', 'accent']];
 const mb = (bytes: number) => `${(bytes / 1_048_576).toFixed(1)} MB`;
 
@@ -172,6 +174,17 @@ function Backups() {
     ui.open({ kind: 'confirm', title: 'Restore from this backup?', body: 'The backup is merged into what you have now: newer edits here are kept, and anything missing comes back. You can undo it for 7 days.', confirm: 'Restore',
       run: (expectedLibraryHlc) => rpc({ type: 'RESTORE_BACKUP', rawJson: text, expectedLibraryHlc }, { quiet: true }).catch((err) => { if (err instanceof RpcFailure && err.code === 'STALE') throw err; showToast({ message: (err as Error).message, error: true }); }) });
   };
+  // A share file downloaded from a share page (when Tabla was not installed in that browser). It
+  // goes through the same check as the page's own Import button, and always becomes a new space.
+  const importShare = async () => {
+    setError(null);
+    let text: string | null;
+    try { text = await pickTextFile(`${SHARE_FILE_SUFFIX},application/json,.json`); } catch (err) { setError(`Could not read that file: ${(err as Error).message}`); return; }
+    if (text === null) return;
+    let bundle: unknown;
+    try { bundle = JSON.parse(text); } catch { setError('That file is not a Tabla share. Use the .tabla-share.json file downloaded from a share link. Nothing was changed.'); return; }
+    try { await rpc({ type: 'IMPORT_SHARE', bundle }, { quiet: true }); } catch (err) { setError(`${(err as Error).message} Nothing was changed.`); }
+  };
   return (
     <>
       <h3>Backups and import</h3>
@@ -191,7 +204,9 @@ function Backups() {
         <button className="btn" onClick={() => void exportToFolder()}>Export backup to folder…</button>
         <button className="btn" onClick={() => void restore()}><Icon name="upload" sm />Restore from a Tabla backup…</button>
         <button className="btn" onClick={() => ui.open({ kind: 'import' })}>Import from Workona…</button>
+        <ImportShareButton onClick={() => void importShare()} />
       </div>
+      <span className="hint">Import shared Space… reads a .tabla-share.json downloaded from a share link and adds it as a new space.</span>
       <div className="note"><strong>Uninstalling keeps your backups.</strong> Tabla never deletes {shownPath}/. With the Mac app running, a second copy is written hourly to ~/Library/Application Support/Tabla/backups/.</div>
     </>
   );
@@ -233,6 +248,8 @@ export function Settings({ initialTab, focusLog }: { initialTab?: string; focusL
   const rt = useUi((x) => x.runtime);
   const ui = useUiCtx();
   const [tab, setTab] = useState(initialTab ?? 'General');
+  // Settings can be asked for a section while it is already open (a link from one section to another).
+  useEffect(() => { if (initialTab) setTab(initialTab); }, [initialTab]);
   if (!rt) return null;
   const st = rt.settings;
   const vaultSpaces = Object.keys(rt.vault.spaces).length;
@@ -283,6 +300,7 @@ export function Settings({ initialTab, focusLog }: { initialTab?: string; focusL
         {tab === 'Shortcuts' && <Shortcuts />}
         {tab === 'Backups and import' && <Backups />}
         {tab === 'AI & Integrations' && <AiIntegrations focusLog={focusLog} />}
+        {tab === 'Sync & Sharing' && <SyncSettings />}
       </div>
     </Modal>
   );

@@ -11,6 +11,7 @@ import '@fontsource/jetbrains-mono/600.css';
 import './base.css';
 import './app.css';
 import './phase2.css';
+import './phase3.css';
 import { createRoot } from 'react-dom/client';
 import { BUILT_IN_THEMES } from '@tabla/shared-schema';
 import { TablaApp } from './App';

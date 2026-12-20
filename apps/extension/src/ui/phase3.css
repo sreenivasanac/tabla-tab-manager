@@ -34,20 +34,6 @@
 .shr .tx span{display:block;color:var(--text-muted);font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .shr .cap .i{color:var(--text-muted)}
 
-/* Overview layout: one list of sync destinations, one open */
-.dests{border:1px solid var(--border);border-radius:var(--r);overflow:hidden}
-.dest+.dest{border-top:1px solid var(--border)}
-.dest-h{display:flex;align-items:center;gap:12px;width:100%;min-height:52px;padding:8px 14px;text-align:left}
-.dest-h:hover{background:var(--row-hover)}
-.dest-h>.i:first-child{color:var(--text-muted)}
-.dest-h .tx{flex:1;min-width:0;display:flex;flex-direction:column}
-.dest-h .tx b{font-weight:500}
-.dest-h .tx span{color:var(--text-muted);font-size:12.5px}
-.dest-h .chev{color:var(--text-muted);transition:transform 140ms ease-out}
-.dest.open .chev{transform:rotate(180deg)}
-.dest.open .dest-h{background:color-mix(in oklab,var(--text) 3%,var(--surface-raised))}
-.dest-b{display:flex;flex-direction:column;gap:12px;padding:4px 14px 16px 42px}
-
 /* Share space… dialog */
 .smodal{position:absolute;z-index:30;left:50%;top:50%;transform:translate(-50%,-50%);width:480px;max-width:calc(100vw - 32px);display:flex;flex-direction:column;background:var(--surface-raised);border:1px solid var(--border);border-radius:12px;box-shadow:var(--mode-shadow);overflow:hidden}
 .smodal.inline{position:relative;left:auto;top:auto;transform:none;animation:none}
@@ -73,8 +59,6 @@
   .smodal{inset:auto 0 0 0;transform:none;left:0;top:auto;width:auto;max-width:none;border-radius:12px 12px 0 0}
   .smodal.inline{border-radius:12px}
   .sm-b .btnrow .btn{flex:1;justify-content:center;height:44px}
-  .dest-b{padding-left:14px}
-  .dest-h .statpill{display:none}
   .shr{flex-wrap:wrap}
   .qnote{flex-wrap:wrap}
   .qnote .tx{flex:1 1 calc(100% - 30px)}

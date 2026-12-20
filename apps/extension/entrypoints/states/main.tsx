@@ -13,7 +13,7 @@ import { BUILT_IN_THEMES } from '@tabla/shared-schema';
 import { Icon } from '../../src/ui/kit';
 import type { IconName } from '../../src/ui/icon-paths';
 import { applyTheme } from '../../src/ui/theme';
-import { BackupImportButtons, ShareModalView, SyncCue, SyncSettingsView, type DriveSyncView, type E2eView, type MacFolderView, type ServerSyncView, type ShareRow, type SyncSettingsProps } from '../../src/ui/phase3/views';
+import { ImportShareButton, ShareModalView, SyncCue, SyncSettingsView, type DriveSyncView, type E2eView, type MacFolderView, type ServerSyncView, type ShareRow, type SyncSettingsProps } from '../../src/ui/phase3/views';
 
 // Development-only states page for Phase 3 (wxt.config.ts drops it from production builds).
 // Every option and state side by side, with fixture data and one worst-case row per list.
@@ -40,9 +40,9 @@ const server: Record<string, ServerSyncView> = {
 };
 const REDIRECT = 'https://lpddibbbijjicelbhnfbhaakkpncedjj.chromiumapp.org/';
 const drive: Record<string, DriveSyncView> = {
-  unset: { clientId: '', redirectUri: REDIRECT, state: 'unset' },
-  connected: { clientId: '204981173320-q8u1t7n2mnc3f8v0.apps.googleusercontent.com', redirectUri: REDIRECT, state: 'connected', lastSyncedAt: NOW - 4 * min },
-  signInAgain: { clientId: '204981173320-q8u1t7n2mnc3f8v0.apps.googleusercontent.com', redirectUri: REDIRECT, state: 'signInAgain', lastSyncedAt: NOW - 26 * 60 * min },
+  unset: { clientId: '', redirectUri: REDIRECT, state: 'unset', blocked: 0 },
+  connected: { clientId: '204981173320-q8u1t7n2mnc3f8v0.apps.googleusercontent.com', redirectUri: REDIRECT, state: 'connected', lastSyncedAt: NOW - 4 * min, blocked: 0 },
+  signInAgain: { clientId: '204981173320-q8u1t7n2mnc3f8v0.apps.googleusercontent.com', redirectUri: REDIRECT, state: 'signInAgain', lastSyncedAt: NOW - 26 * 60 * min, blocked: 0 },
 };
 const folder: Record<string, MacFolderView> = {
   off: { mode: 'off', companionRunning: false },
@@ -87,7 +87,7 @@ const LINK = 'https://tabla.pragnyalabs.com/s/7mX2pQ9vLk4R#k=Zt3uQ8bN1rY6wE5cV0a
 
 const groups: Array<{ title: string; note: string; frames: Frame[] }> = [
   {
-    title: 'Settings → Sync & Sharing, direction A: stacked sections (recommended)',
+    title: 'Settings → Sync & Sharing',
     note: 'One section per backend, the same pattern as AI & Integrations.',
     frames: [
       { id: 'sync-settings-unconfigured-stacked', title: 'Unconfigured', node: <SyncSettingsView {...base} server={server.unset!} folder={folder.off!} shares={[]} /> },
@@ -102,20 +102,19 @@ const groups: Array<{ title: string; note: string; frames: Frame[] }> = [
     ].map((f) => ({ ...f, node: <SettingsFrame tab="Sync & Sharing">{f.node}</SettingsFrame> })),
   },
   {
-    title: 'Settings → Sync & Sharing, direction B: destinations list',
-    note: 'One list of where the library syncs; one destination open at a time.',
-    frames: [
-      { id: 'sync-settings-connected-overview', title: 'Connected', node: <SettingsFrame tab="Sync & Sharing"><SyncSettingsView {...base} layout="overview" drive={drive.connected!} e2e={e2e.on!} /></SettingsFrame> },
-    ],
-  },
-  {
     title: 'Settings → Backups and import',
     note: 'Adds Import shared Space… beside the existing imports.',
     frames: [{
       id: 'backups-import-share-stacked', title: 'Import shared Space…', node: (
         <SettingsFrame tab="Backups and import"><h3>Backups and import</h3>
           <div className="fld"><label>Backup folder</label><div className="inp ro"><span className="ell">Downloads/Tabla/Work-3f9a21c0/</span></div><span className="hint num">Last backup 12 min ago · 1,204 KB</span></div>
-          <BackupImportButtons />
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            <button className="btn primary"><Icon name="download" sm />Back up now</button>
+            <button className="btn">Export backup to folder…</button>
+            <button className="btn"><Icon name="upload" sm />Restore from a Tabla backup…</button>
+            <button className="btn">Import from Workona…</button>
+            <ImportShareButton />
+          </div>
           <span className="hint">Import shared Space… reads a .tabla-share.json downloaded from a share link and adds it as a new space.</span>
         </SettingsFrame>),
     }],
@@ -130,7 +129,7 @@ const groups: Array<{ title: string; note: string; frames: Frame[] }> = [
       { id: 'share-modal-created-stacked', title: 'Created link, copied', node: <ShareModalView floating={false} space={space} status="created" expiryDays={30} passcode={false} link={LINK} copied expiresAt={NOW + 30 * day} /> },
       { id: 'share-modal-noserver-stacked', title: 'No sync server (disabled)', node: <ShareModalView floating={false} space={space} status="noServer" expiryDays={30} passcode={false} /> },
       { id: 'share-modal-empty-stacked', title: 'Empty space', node: <ShareModalView floating={false} space={{ ...space, title: 'Scratch', tabCount: 0, color: sp('neutral') }} status="empty" expiryDays={30} passcode={false} /> },
-      { id: 'share-modal-toolarge-stacked', title: 'Too large, long title', node: <ShareModalView floating={false} space={{ title: LONG, color: sp('orange'), tabCount: 7_412 }} status="tooLarge" expiryDays={90} passcode={false} /> },
+      { id: 'share-modal-toolarge-stacked', title: 'Too large, long title', node: <ShareModalView floating={false} space={{ title: LONG, color: sp('orange'), tabCount: 7_412 }} status="tooLarge" expiryDays={90} passcode={false} error="This space is too big to share (5.4 MB; the limit is 5 MB). Close some tabs or share a smaller space." /> },
     ],
   },
   {

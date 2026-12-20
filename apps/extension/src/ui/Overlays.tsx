@@ -8,6 +8,7 @@ import { MOD, act, useUiCtx } from './context';
 import { Check, Favicon, Icon, Kbd, Modal, Seg, Toggle, clockTime, pickTextFile, plural, relativeTime } from './kit';
 import { HybridBadge } from './phase2/views';
 import { ReorganizeModal } from './ReorganizeModal';
+import { ShareModal } from './phase3/ShareModal';
 import { Settings } from './Settings';
 import { RpcFailure, currentSpace, getState, openSpaceIds, prepareSearch, rpc, searchIndex, showToast, tabsBySpace, useUi } from './store';
 
@@ -515,6 +516,7 @@ export function Overlays() {
     case 'history': return <History />;
     case 'settings': return <Settings initialTab={o.tab} focusLog={o.focusLog} />;
     case 'reorganize': return <ReorganizeModal spaceId={o.spaceId} mode={o.mode} />;
+    case 'share': return <ShareModal key={o.spaceId} spaceId={o.spaceId} />;
     case 'import': return <ImportWizard />;
     case 'duplicates': return <Duplicates spaceId={o.spaceId} />;
     case 'shortcuts': return <ShortcutsSheet />;
