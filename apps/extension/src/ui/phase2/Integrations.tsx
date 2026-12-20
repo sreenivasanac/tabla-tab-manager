@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import { ANTHROPIC_MODELS, type KoshaTestResult, type KoshaView, type SecretName } from '@tabla/shared-schema';
+import { ANTHROPIC_MODELS, originPattern, type KoshaTestResult, type KoshaView, type SecretName } from '@tabla/shared-schema';
 import { act } from '../context';
 import { Icon, Toggle, clockTime, plural, relativeTime } from '../kit';
 import { getState, rpc, showToast, useUi } from '../store';
@@ -54,8 +54,9 @@ export function AiIntegrations({ focusLog }: { focusLog?: boolean }) {
     void saving.then((r) => { setBusy(null); if (r.ok) { clear(); showToast({ message: name === 'anthropic' ? 'Claude key saved' : 'Jev key saved' }); } else setErrors((e) => ({ ...e, [name]: r.message })); });
   };
   const onSaveKosha = () => {
-    // A token already saved is kept when only the address changes: the service worker is told the address alone.
-    const saving = koshaToken.trim() || !rt.kosha.tokenSaved
+    // A saved token is kept only while the address still names the same server. For another server a new token must be typed:
+    // the old one is never sent there.
+    const saving = koshaToken.trim() || needsToken
       ? saveSecret(deps, 'kosha', koshaToken.trim(), koshaUrl)
       : saveSecret({ ...deps, send: () => rpc({ type: 'UPDATE_SETTINGS', patch: { koshaUrl: koshaUrl.trim() } }, { quiet: true }) }, 'kosha', 'unchanged', koshaUrl);
     setBusy('kosha');
@@ -71,6 +72,7 @@ export function AiIntegrations({ focusLog }: { focusLog?: boolean }) {
   const remove = (name: SecretName) => void rpc({ type: 'SAVE_SECRET_CONFIG', name, value: null }).catch(() => undefined);
   const folder = async (mode: 'off' | 'icloud' | 'choose') => { setBusy('folder'); try { await rpc({ type: 'CONFIGURE_FOLDER_SYNC', mode }); } catch { /* shown as a toast */ } setBusy(null); };
 
+  const needsToken = !rt.kosha.tokenSaved || originPattern(koshaUrl.trim()) !== originPattern(rt.kosha.url);
   const koshaState: KoshaView['state'] | 'testing' = busy === 'kosha' ? 'testing' : rt.kosha.state;
   const [koshaLabel, koshaTone] = KOSHA_STATUS[koshaState];
   const koshaHost = rt.kosha.url.replace(/^https?:\/\//, '') || 'the server';
@@ -121,11 +123,11 @@ export function AiIntegrations({ focusLog }: { focusLog?: boolean }) {
         <div className="isec-h"><h4 id="sec-kosha"><Icon name="library" />Kosha knowledge library</h4><StatusPill tone={koshaTone}>{koshaLabel}</StatusPill></div>
         <div className="row2">
           <div className="fld"><label htmlFor="kurl">Server address</label><div className="inp"><input id="kurl" value={koshaUrl} placeholder="https://kosha.example.com" spellCheck={false} autoComplete="off" onChange={(e) => setKoshaUrl(e.target.value)} /></div></div>
-          <KeyField id="ktok" label="Access token" saved={rt.kosha.tokenSaved} placeholder="Paste your Kosha token" value={koshaToken} onChange={setKoshaToken} />
+          <KeyField id="ktok" label="Access token" saved={rt.kosha.tokenSaved && !needsToken} placeholder="Paste your Kosha token" value={koshaToken} onChange={setKoshaToken} />
         </div>
         {errors.kosha ? <ErrText>{errors.kosha}</ErrText> : koshaNote[koshaState] ? <ErrText>{koshaNote[koshaState]}</ErrText> : tested?.state === 'connected' ? <p className="hint">Connected. Knowledge spaces will be mirrored.</p> : null}
         <div className="btnrow">
-          <button className="btn primary" disabled={busy === 'kosha' || !koshaUrl.trim() || (!koshaToken.trim() && !rt.kosha.tokenSaved)} onClick={onSaveKosha}>{busy === 'kosha' ? <><span className="spin" />Testing connection…</> : 'Save and test'}</button>
+          <button className="btn primary" disabled={busy === 'kosha' || !koshaUrl.trim() || (!koshaToken.trim() && needsToken)} onClick={onSaveKosha}>{busy === 'kosha' ? <><span className="spin" />Testing connection…</> : 'Save and test'}</button>
           {rt.kosha.tokenSaved && <button className="btn ghost" onClick={() => remove('kosha')}>Remove token</button>}
         </div>
         <div className="line" style={{ borderBottom: 0, paddingBottom: 0 }}>

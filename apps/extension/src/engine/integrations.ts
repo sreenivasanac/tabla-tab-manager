@@ -14,7 +14,13 @@ import type { CommitEvent } from '../storage/library';
 import { RpcError } from './core';
 import type { Engine } from './engine';
 
-interface Secrets { anthropicKey?: string; jevKey?: string; koshaToken?: string }
+interface Secrets { anthropicKey?: string; jevKey?: string; koshaToken?: string; /** The origin the Kosha token was saved for. It is never sent anywhere else. */ koshaTokenOrigin?: string }
+/** `https://host:port` of an address, or undefined when it is not one. */
+const originOf = (url: string): string | undefined => { try { return new URL(url).origin; } catch { return undefined; } };
+/** After a delta the Mac app did not take, the whole library is sent again this much later. */
+const RESYNC_MS = 5_000;
+const STATUS_REFRESH_MS = 60_000;
+const PROVIDER_LABEL: Record<string, string> = { 'apple-intelligence': 'Apple Intelligence', anthropic: 'Claude', jev: 'Jev' };
 const SECRET_FIELD: Record<SecretName, keyof Secrets> = { anthropic: 'anthropicKey', jev: 'jevKey', kosha: 'koshaToken' };
 const FIXED_ORIGIN: Partial<Record<SecretName, string>> = { anthropic: 'https://api.anthropic.com/*', jev: 'https://api.typesafe.ai/*' };
 /** Edits are gathered for this long before they are sent to the Mac app as one delta. */
@@ -38,6 +44,8 @@ export class Integrations {
   private permissionRemoved: SecretName[] = [];
   private outbox = new Map<string, unknown>();
   private outboxTimer: unknown;
+  private resyncTimer: unknown;
+  private statusAt = 0;
   /** Reorganize previews open in Tabla pages: background classification waits while any is. */
   private previewsOpen = 0;
   private classifyTimer: unknown;
@@ -58,16 +66,24 @@ export class Integrations {
     });
     this.kosha = new KoshaMirror(e.p, e.lib, {
       settings: () => e.settings,
-      token: () => this.secrets.koshaToken,
+      token: () => this.koshaToken(),
       changed: () => e.scheduleEmit(),
       synced: (count) => { void e.emit({ message: `${count} space${count === 1 ? '' : 's'} synced to Kosha`, action: 'kosha-log' }); },
       random: () => Math.random(),
     });
   }
 
+  /** The Kosha token, only while the saved address is still the server it was saved for. */
+  private koshaToken(): string | undefined {
+    const origin = originOf(this.e.settings.koshaUrl);
+    return origin !== undefined && origin === this.secrets.koshaTokenOrigin ? this.secrets.koshaToken : undefined;
+  }
+
   /** Called once the library is open. Nothing here reads or sends anything the person has not set up. */
   async start(): Promise<void> {
     this.secrets = (await this.e.lib.getMeta<Secrets>('secrets')) ?? {};
+    // A token saved before tokens were tied to a server belongs to the address saved with it.
+    if (this.secrets.koshaToken && !this.secrets.koshaTokenOrigin) this.secrets.koshaTokenOrigin = originOf(this.e.settings.koshaUrl);
     await this.kosha.load();
     await this.refreshPermissions();
     this.e.lib.commitListeners.push((event) => this.onCommit(event));
@@ -94,7 +110,11 @@ export class Integrations {
 
   private async refreshStatus(): Promise<void> {
     this.status = await this.bridge.request('status.get', {});
+    this.statusAt = this.e.p.clock.now();
+    // What the Mac app can do changes while connected (a language model finishes downloading, a key is saved there).
+    this.bridge.capabilities = this.status.capabilities;
     this.e.scheduleEmit();
+    this.scheduleClassify(CLASSIFY_PAUSE_MS);
   }
 
   private onCommit(event: CommitEvent): void {
@@ -112,9 +132,20 @@ export class Integrations {
     const items = [...this.outbox.values()];
     this.outbox.clear();
     try { await this.bridge.request('library.delta', { libraryHlc: this.e.lib.libraryHlc(), items }); } catch (err) {
-      // Not delivered. The next connection sends the whole library, so nothing is lost by dropping these.
       if (!(err instanceof BridgeError)) this.e.p.log('library delta failed', err);
+      // Not taken. If the link dropped, the next connection sends everything; if it is still up
+      // (the Mac app refused or was slow), the whole library is sent again here until one arrives.
+      this.scheduleResync();
     }
+  }
+
+  private scheduleResync(): void {
+    if (this.resyncTimer || this.bridge.state !== 'connected') return;
+    this.resyncTimer = this.e.p.clock.setTimeout(() => {
+      this.resyncTimer = undefined;
+      if (this.bridge.state !== 'connected') return;
+      this.e.spawn(this.sendSnapshot().catch(() => this.scheduleResync()));
+    }, RESYNC_MS);
   }
 
   private async onBridgeRequest(type: BridgeDomainType, payload: Record<string, unknown>): Promise<unknown> {
@@ -134,7 +165,12 @@ export class Integrations {
         const req = parsed.data;
         if (req.action === 'apply') return this.e.guarded(() => this.e.applyOps(req.ops, { origin: 'mcp', expectedLibraryHlc: req.expectedLibraryHlc, source: 'Claude' }));
         if (req.action === 'restore_snapshot') return this.e.handleMessage({ type: 'RESTORE_SNAPSHOT', spaceId: req.spaceId, snapshotId: req.snapshotId, tabIds: req.tabIds, expectedLibraryHlc: req.expectedLibraryHlc });
-        if (req.action === 'undo') return this.e.handleMessage({ type: 'UNDO_BATCH', batchId: req.batchId });
+        if (req.action === 'describe_undo') return this.e.guarded(() => this.e.describeUndo(req.batchId));
+        if (req.action === 'undo') {
+          // An undo approved in the Mac app was approved for one revision of the library.
+          if (req.expectedLibraryHlc !== undefined && req.expectedLibraryHlc !== this.e.lib.libraryHlc()) return { ok: false, code: 'STALE', message: 'Your spaces changed after this undo was approved.' };
+          return this.e.handleMessage({ type: 'UNDO_BATCH', batchId: req.batchId });
+        }
         return this.e.handleMessage({ type: 'LIST_SNAPSHOTS', spaceId: req.spaceId });
       }
       default: throw new Error(`The extension does not answer ${type}`);
@@ -145,14 +181,25 @@ export class Integrations {
   // What the UI is told
   // ------------------------------------------------------------------------------------------
 
+  /** A key of this browser's own that can be used now (saved, and its site still allowed). */
+  private ownKey(name: 'anthropic' | 'jev'): string | undefined {
+    return this.permissionRemoved.includes(name) ? undefined : this.secrets[SECRET_FIELD[name]];
+  }
+
   private providers() {
-    const removed = new Set(this.permissionRemoved);
+    const mac = this.bridge.state === 'connected' ? this.bridge.capabilities : undefined;
     return {
-      appleIntelligence: this.bridge.state === 'connected' && this.bridge.capabilities.foundationModels,
-      anthropic: !!this.secrets.anthropicKey && !removed.has('anthropic'),
-      jev: !!this.secrets.jevKey && !removed.has('jev'),
-      localEmbeddings: this.bridge.state === 'connected' && this.bridge.capabilities.localEmbeddings,
+      appleIntelligence: !!mac?.foundationModels,
+      // A key may be saved here or in the Mac app's Keychain: either makes the provider usable.
+      anthropic: !!this.ownKey('anthropic') || !!mac?.byoLlmConfigured,
+      jev: !!this.ownKey('jev') || !!mac?.jevConfigured,
+      localEmbeddings: !!mac?.localEmbeddings,
     };
+  }
+
+  /** True when the Mac app runs this provider: always for Apple Intelligence, and for a cloud provider whose key only the Mac app holds. */
+  private viaMac(provider: AiProviderName): boolean {
+    return provider === 'apple-intelligence' || !this.ownKey(provider);
   }
 
   view(): Pick<RuntimeView, 'companion' | 'ai' | 'kosha'> {
@@ -200,8 +247,8 @@ export class Integrations {
     return provider;
   }
 
-  private anthropic() { return new AnthropicClient((u, i) => this.e.p.fetch(u, i), this.secrets.anthropicKey!, this.e.settings.anthropicModel as AnthropicModel); }
-  private jev() { return new JevClient((u, i) => this.e.p.fetch(u, i), this.secrets.jevKey!); }
+  private anthropic() { return new AnthropicClient((u, i) => this.e.p.fetch(u, i), this.ownKey('anthropic')!, this.e.settings.anthropicModel as AnthropicModel); }
+  private jev() { return new JevClient((u, i) => this.e.p.fetch(u, i), this.ownKey('jev')!); }
 
   /** Turns a provider's failure into an answer the UI can show as it is. */
   private async run<T>(work: () => Promise<T>): Promise<T> {
@@ -216,30 +263,58 @@ export class Integrations {
     const provider = this.pick('suggestName');
     const { mine } = await this.promptSpaces(spaceId);
     if (mine.tabs.length === 0) throw new RpcError('BAD_REQUEST', 'This space has no tabs to name it from.');
-    return this.run(async () => (provider === 'apple-intelligence' ? this.bridge.request('ai.suggestSpaceName', { spaceId }) : { title: await this.anthropic().suggestName(mine), provider }));
+    return this.run(async () => (this.viaMac(provider) ? this.bridge.request('ai.suggestSpaceName', { spaceId }) : { title: await this.anthropic().suggestName(mine), provider }));
   }
 
-  private async classifyWith(provider: AiProviderName, spaceId: string): Promise<AiClassifyResult> {
+  /** Asks for a verdict, and says which tabs it was asked about (`key`): the verdict is for those and no others. */
+  private async classifyWith(provider: AiProviderName, spaceId: string, background = false): Promise<{ result: AiClassifyResult; key: string }> {
+    const key = tabsKey(await this.e.lib.tabsOf(spaceId));
     const { mine } = await this.promptSpaces(spaceId);
-    if (mine.tabs.length === 0) return { skipped: 'empty', provider };
-    if (provider === 'apple-intelligence') return this.bridge.request('ai.classifySpace', { spaceId });
-    return provider === 'anthropic' ? this.anthropic().classify(mine) : this.jev().classify(mine);
+    if (mine.tabs.length === 0) return { result: { skipped: 'empty', provider }, key };
+    if (this.viaMac(provider)) return { result: await this.bridge.request('ai.classifySpace', { spaceId, ...(background ? { background: true } : {}) }), key };
+    return { result: provider === 'anthropic' ? await this.anthropic().classify(mine) : await this.jev().classify(mine), key };
   }
 
   /** Writes an AI verdict onto the Space, and mirrors a confident Knowledge verdict to Kosha. */
-  private async applyClassification(spaceId: string, result: AiClassifyResult): Promise<void> {
-    const key = tabsKey(await this.e.lib.tabsOf(spaceId));
-    const autoSync = result.spaceKind === 'knowledge' && (result.confidence ?? 0) >= JEV_ACCEPT_THRESHOLD && this.e.settings.koshaAutoSync && this.kosha.ready();
-    await this.e.lib.commit(async (w) => {
+  /**
+   * `key` is the fingerprint of the tabs the model was shown. `manual`: the person asked for this
+   * verdict on this Space, so it replaces their earlier choice; unasked, it never does.
+   * Resolves to true when the verdict was written.
+   */
+  private async applyClassification(spaceId: string, result: AiClassifyResult, key: string, manual = false): Promise<boolean> {
+    const autoSync = result.spaceKind === 'knowledge' && (result.confidence ?? 0) >= JEV_ACCEPT_THRESHOLD && this.kosha.automatic();
+    const { result: written } = await this.e.lib.commit(async (w) => {
       const cur = await w.get('spaces', spaceId);
-      // A person's choice made in the meantime stands: the AI only ever fills in a Space nobody has typed.
-      if (!cur || cur.spaceKindSource === 'user') return;
-      if (!result.spaceKind) { w.patch('spaces', cur, { spaceKindCheckedKey: key, spaceKindSkipReason: result.skipped === 'guardrail' ? 'the on-device model declined these tabs' : result.skipped === 'unsupported-language' ? 'this language is not supported on-device yet' : 'no tabs' }); return; }
+      // A person's choice made in the meantime stands: unasked, the AI only fills in a Space nobody has typed.
+      if (!cur || cur.state !== 0 || cur.isTemporary || (!manual && cur.spaceKindSource === 'user')) return false;
+      // Checked under the commit lock: if the tabs are no longer the ones the model saw, its answer
+      // is about a different Space. It is dropped, and the Space is looked at again as it is now.
+      if (tabsKey(await this.e.lib.tabsOf(spaceId)) !== key) return false;
+      if (!result.spaceKind) { w.patch('spaces', cur, { spaceKindCheckedKey: key, spaceKindSkipReason: result.skipped === 'guardrail' ? 'the model declined these tabs' : result.skipped === 'unsupported-language' ? 'this language is not supported on-device yet' : 'no tabs' }); return true; }
       w.patch('spaces', cur, {
-        spaceKind: result.spaceKind, spaceKindSource: 'ai', spaceKindConfidence: result.confidence, spaceKindRationale: result.rationale, spaceKindCheckedKey: key, spaceKindSkipReason: undefined,
+        spaceKind: result.spaceKind, spaceKindSource: 'ai', spaceKindConfidence: result.confidence, spaceKindRationale: result.rationale, spaceKindProvider: result.provider, spaceKindCheckedKey: key, spaceKindSkipReason: undefined,
         ...(result.spaceKind === 'knowledge' ? (autoSync ? { koshaSyncEnabled: true } : {}) : { koshaSyncEnabled: false }),
       });
+      return true;
     }, { origin: 'ai' });
+    return written;
+  }
+
+  /**
+   * Knowledge Spaces that have never been mirrored start mirroring: called when Kosha first answers
+   * and when automatic syncing is switched on. A Space that was mirrored before and then taken out
+   * (it has a last-synced time but syncing off) is someone's choice and is left alone.
+   */
+  async enrollKnowledgeSpaces(): Promise<void> {
+    if (!this.kosha.automatic()) return;
+    await this.e.lib.commit(async (w) => {
+      for (const s of await this.e.lib.all('spaces')) {
+        if (s.state !== 0 || s.isTemporary || s.spaceKind !== 'knowledge' || s.koshaSyncEnabled || s.koshaLastSyncedAt !== undefined) continue;
+        if (s.spaceKindSource === 'ai' && (s.spaceKindConfidence ?? 0) < JEV_ACCEPT_THRESHOLD) continue;
+        w.patch('spaces', s, { koshaSyncEnabled: true });
+      }
+    }, { origin: 'user' });
+    await this.kosha.catchUp();
   }
 
   private async moves(spaceId: string, action: 'moves' | 'reorganize'): Promise<AiMovesView> {
@@ -248,7 +323,7 @@ export class Integrations {
     const { space, mine, others } = await this.promptSpaces(spaceId);
     const raw: AiMove[] = await this.run(async () => {
       if (mine.tabs.length === 0 || others.length === 0) return [];
-      if (provider === 'apple-intelligence') return (await this.bridge.request(action === 'reorganize' ? 'ai.reorganize' : 'ai.suggestMoves', { spaceId })).moves;
+      if (this.viaMac(provider)) return (await this.bridge.request(action === 'reorganize' ? 'ai.reorganize' : 'ai.suggestMoves', { spaceId })).moves;
       return provider === 'anthropic' ? this.anthropic().suggestMoves(mine, others, action === 'reorganize') : this.jev().suggestMoves(mine, others);
     });
     // Whatever a provider says, only a live tab of this Space may move, and only to an existing, active, named Space.
@@ -285,8 +360,8 @@ export class Integrations {
     this.classifying = true;
     let again = CLASSIFY_PAUSE_MS;
     try {
-      const result = await this.bridge.request('ai.classifySpace', { spaceId: space.id });
-      await this.applyClassification(space.id, result);
+      const { result, key } = await this.classifyWith('apple-intelligence', space.id, true);
+      await this.applyClassification(space.id, result, key);
       await this.e.emit();
     } catch (err) {
       // Busy, offline or failing: leave the Space as it is and come back later.
@@ -304,16 +379,18 @@ export class Integrations {
     return req.type.startsWith('AI_') || req.type.startsWith('KOSHA_') || ['SEARCH_SEMANTIC', 'SAVE_SECRET_CONFIG', 'GET_SECRET_STATUS', 'CONFIGURE_FOLDER_SYNC', 'TRIGGER_FOLDER_SYNC', 'COMPANION_BACKUP_NOW'].includes(req.type);
   }
 
-  secretStatus(): SecretStatus { return { anthropic: !!this.secrets.anthropicKey, jev: !!this.secrets.jevKey, kosha: !!this.secrets.koshaToken }; }
+  secretStatus(): SecretStatus { return { anthropic: !!this.secrets.anthropicKey, jev: !!this.secrets.jevKey, kosha: !!this.koshaToken() }; }
 
   async rpc(req: Phase2Request): Promise<unknown> {
     switch (req.type) {
       case 'AI_SUGGEST_NAME': return this.suggestName(req.spaceId);
       case 'AI_CLASSIFY_SPACE': {
         const provider = this.pick('classify');
-        const result = await this.run(() => this.classifyWith(provider, req.spaceId));
-        await this.applyClassification(req.spaceId, result);
-        await this.e.emit(result.spaceKind ? { message: `Classified as ${result.spaceKind === 'knowledge' ? 'Knowledge' : 'Work'}` } : { message: 'Not classified' });
+        const { result, key } = await this.run(() => this.classifyWith(provider, req.spaceId));
+        const written = await this.applyClassification(req.spaceId, result, key, true);
+        // The note says what happened, and who answered: a cloud answer is never passed off as on-device.
+        const who = PROVIDER_LABEL[result.provider] ?? 'AI';
+        await this.e.emit({ message: !written ? 'Not classified: this space changed while it was being looked at. Try again.' : result.spaceKind ? `Classified as ${result.spaceKind === 'knowledge' ? 'Knowledge' : 'Work'} by ${who}` : `Not classified: ${who} would not look at these tabs` });
         return result;
       }
       case 'AI_SUGGEST_MOVES': return this.moves(req.spaceId, 'moves');
@@ -330,7 +407,11 @@ export class Integrations {
         return { ok: true };
       case 'SEARCH_SEMANTIC': {
         // No Mac app, or no on-device embeddings: the page keeps its keyword results. Nothing is sent to a cloud.
-        if (!this.providers().localEmbeddings || !req.query.trim()) return { hits: [], mode: 'keyword' } satisfies SemanticSearchResult;
+        if (!this.providers().localEmbeddings || !req.query.trim()) {
+          // The Mac app may have got its language model since it last said what it can do: ask again, now and then.
+          if (this.bridge.state === 'connected' && this.e.p.clock.now() - this.statusAt > STATUS_REFRESH_MS) { this.statusAt = this.e.p.clock.now(); this.e.spawn(this.refreshStatus().catch(() => undefined)); }
+          return { hits: [], mode: 'keyword' } satisfies SemanticSearchResult;
+        }
         try { return await this.bridge.request('search.semantic', { query: req.query, limit: req.limit }, 5_000); } catch { return { hits: [], mode: 'keyword' } satisfies SemanticSearchResult; }
       }
       case 'KOSHA_SYNC_SPACE': {
@@ -343,22 +424,34 @@ export class Integrations {
         await this.e.emit();
         return { ok: true };
       }
-      case 'KOSHA_TEST_CONNECTION': { const r: KoshaTestResult = await this.kosha.test(); await this.refreshPermissions(); await this.e.emit(); return r; }
+      case 'KOSHA_TEST_CONNECTION': {
+        const r: KoshaTestResult = await this.kosha.test();
+        await this.refreshPermissions();
+        if (r.state === 'connected') await this.enrollKnowledgeSpaces();
+        await this.e.emit();
+        return r;
+      }
       case 'SAVE_SECRET_CONFIG': {
-        if (req.name === 'kosha' && req.koshaUrl !== undefined) {
-          const url = req.koshaUrl.trim();
-          if (url && !originPattern(url)) throw new RpcError('BAD_REQUEST', 'A Kosha address starts with https:// (http:// only for a server on this Mac).');
-          this.e.settings = { ...this.e.settings, koshaUrl: url };
-          await this.e.lib.setMeta('settings', this.e.settings);
-        }
+        // Everything is checked before anything is kept: a refused save leaves the address and the token as they were.
+        const koshaUrl = req.name === 'kosha' && req.koshaUrl !== undefined ? req.koshaUrl.trim() : this.e.settings.koshaUrl;
+        if (req.name === 'kosha' && koshaUrl && !originPattern(koshaUrl)) throw new RpcError('BAD_REQUEST', 'A Kosha address starts with https:// (http:// only for a server on this Mac).');
         if (req.value !== null) {
           // The page asked the browser for the site inside the click. Without it, the key is not kept: it could never be used.
-          const pattern = req.name === 'kosha' ? originPattern(this.e.settings.koshaUrl) : FIXED_ORIGIN[req.name]!;
+          const pattern = req.name === 'kosha' ? originPattern(koshaUrl) : FIXED_ORIGIN[req.name]!;
           if (!pattern) throw new RpcError('BAD_REQUEST', 'Enter the Kosha address first.');
           if (!(await this.e.p.hasOriginPermission(pattern))) throw new RpcError('PERMISSION_MISSING', `Tabla needs your permission to reach ${pattern.replace(/^https?:\/\/|\/\*$/g, '')}.`);
         }
+        if (koshaUrl !== this.e.settings.koshaUrl) {
+          this.e.settings = { ...this.e.settings, koshaUrl };
+          await this.e.lib.setMeta('settings', this.e.settings);
+        }
         const next = { ...this.secrets };
-        if (req.value === null) delete next[SECRET_FIELD[req.name]]; else next[SECRET_FIELD[req.name]] = req.value.trim();
+        if (req.value === null) { delete next[SECRET_FIELD[req.name]]; if (req.name === 'kosha') delete next.koshaTokenOrigin; }
+        else {
+          next[SECRET_FIELD[req.name]] = req.value.trim();
+          // The token is for this server and no other: a later change of address leaves it unusable until a new one is saved.
+          if (req.name === 'kosha') next.koshaTokenOrigin = originOf(koshaUrl);
+        }
         this.secrets = next;
         // Kept in this browser profile's own storage only: never in a backup, a sync item or a log.
         await this.e.lib.setMeta('secrets', this.secrets);

@@ -51,13 +51,6 @@
 .skrow{display:flex;align-items:center;gap:12px;padding:12px}
 .skrow .skel:first-child{width:15px;height:15px;border-radius:4px;flex:none}
 
-/* Reorganize, drawer direction: tab order, the destination on each row */
-.rd-row{display:flex;align-items:center;gap:12px;min-height:44px;padding:6px 18px;border-bottom:1px solid var(--line);cursor:pointer}
-.rd-row:hover{background:var(--row-hover)}
-.rd-row b{flex:1;min-width:0;font-weight:400;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.rd-row .to{display:flex;align-items:center;gap:6px;color:var(--text-muted);flex:none;max-width:42%}
-.rd-row .to .spill{overflow:hidden;text-overflow:ellipsis;max-width:100%}
-.rd-row.off b{color:var(--text-muted)}
 
 /* Universal search: matches by meaning */
 .pal-f .hyb{margin-left:auto;display:flex;align-items:center;gap:6px;height:22px;padding:0 8px;border-radius:11px;background:var(--chip);color:var(--text)}
@@ -103,15 +96,6 @@
 details.more-log summary{cursor:pointer;color:var(--text-muted);font-size:12.5px;list-style:none;display:flex;align-items:center;gap:6px}
 details.more-log summary::-webkit-details-marker{display:none}
 
-/* Settings, connections-list direction */
-.conns{display:flex;flex-direction:column;border:1px solid var(--border);border-radius:var(--r);overflow:hidden}
-.conn{display:flex;align-items:center;gap:12px;padding:12px 14px;background:var(--surface)}
-.conn+.conn,.conn-x+.conn{border-top:1px solid var(--line)}
-.conn .tx{flex:1;min-width:0}
-.conn .tx b{display:block;font-weight:500}
-.conn .tx span{display:block;color:var(--text-muted);font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.conn>.i{color:var(--text-muted)}
-.conn-x{display:flex;flex-direction:column;gap:12px;padding:4px 14px 16px 42px;background:var(--surface)}
 
 @media (max-width:640px){
   .rmodal{inset:0;transform:none;width:auto;max-width:none;max-height:none;border-radius:0;left:0;top:0}
@@ -123,7 +107,4 @@ details.more-log summary::-webkit-details-marker{display:none}
   .tip{left:auto;right:0}
   .row2>.fld{min-width:0;flex:1 1 100%}
   .klog td{max-width:120px}
-  .conn-x{padding-left:14px}
-  .rd-row{padding:8px 12px;flex-wrap:wrap}
-  .rd-row .to{max-width:none;flex:1 1 100%;padding-left:43px}
 }

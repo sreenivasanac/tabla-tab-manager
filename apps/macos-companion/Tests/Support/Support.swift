@@ -12,7 +12,12 @@ public actor FakeAI: AIProviding {
     public var name = "Suggested name"
     public var classification: AIClassification = .classified(kind: "knowledge", confidence: 0.93, rationale: "Mostly reference pages", provider: .appleIntelligence)
     public var moves: [AIMove] = []
+    /// How many times each profile was indexed, and whether indexing still reports nothing embedded
+    /// (the language model for search by meaning had not arrived when the library was indexed).
+    public var indexCalls: [String: Int] = [:]
+    public var nothingEmbedded = false
     public init() {}
+    public func setNothingEmbedded(_ value: Bool) { nothingEmbedded = value }
 
     public func setMoves(_ moves: [AIMove]) { self.moves = moves }
     public func capabilities() async -> BridgeCapabilities { BridgeCapabilities(foundationModels: true, localEmbeddings: true) }
@@ -21,13 +26,13 @@ public actor FakeAI: AIProviding {
     public func suggestMoves(in space: AISpace, candidates: [AISpace], mode: AIMoveMode) async throws -> (moves: [AIMove], provider: AIProviderName) {
         (moves.filter { move in space.tabs.contains { $0.id == move.tabId } }, .appleIntelligence)
     }
-    public func index(profile: String, docs: [SearchDoc]) async { self.docs[profile] = docs }
+    public func index(profile: String, docs: [SearchDoc]) async { self.docs[profile] = docs; indexCalls[profile, default: 0] += 1 }
     public func search(profile: String, query: String, limit: Int) async -> SearchOutcome {
         let words = query.lowercased().split(separator: " ")
         let hits = (docs[profile] ?? []).filter { doc in words.contains { doc.title.lowercased().contains($0) } }.prefix(limit).map { SearchHit(id: $0.id, spaceId: $0.spaceId, score: 1) }
         return SearchOutcome(hits: Array(hits), mode: "hybrid")
     }
-    public func indexStatus(profile: String) async -> (indexed: Int, total: Int) { (docs[profile]?.count ?? 0, docs[profile]?.count ?? 0) }
+    public func indexStatus(profile: String) async -> (indexed: Int, total: Int) { (nothingEmbedded ? 0 : docs[profile]?.count ?? 0, docs[profile]?.count ?? 0) }
 }
 
 /// The real clock plus an offset a test can push forward (to let an approval expire).
@@ -123,6 +128,7 @@ public final class Peer: @unchecked Sendable {
     public private(set) var chunkedReceived: [(String, Int)] = []
     /// Answers to give automatically to requests from the Mac app, by message type.
     public var autoReplies: [String: @Sendable (JSONValue) -> BridgeMessage?] = [:]
+    private let exited = DispatchSemaphore(value: 0)
 
     /// Connects straight to the Mac app's socket.
     public init(socketPath: String) throws {
@@ -143,6 +149,7 @@ public final class Peer: @unchecked Sendable {
         process.standardInput = toBridge
         process.standardOutput = fromBridge
         process.standardError = FileHandle.nullDevice
+        process.terminationHandler = { [exited] _ in exited.signal() }
         try process.run()
         readFd = fromBridge.fileHandleForReading.fileDescriptor
         writeFd = toBridge.fileHandleForWriting.fileDescriptor
@@ -255,7 +262,9 @@ public final class Peer: @unchecked Sendable {
     public func close() {
         if let process {
             pipes.first?.fileHandleForWriting.closeFile() // closing stdin is how the browser ends the host
-            process.waitUntilExit()
+            // Signalled by the termination handler set before launch. (`waitUntilExit` spins a run loop
+            // and was seen to wait forever on a test thread after the bridge had already gone.)
+            if exited.wait(timeout: .now() + 10) == .timedOut { process.terminate() }
         } else {
             shutdown(readFd, SHUT_RDWR)
             Darwin.close(readFd)

@@ -18,7 +18,11 @@ private func connected() async throws -> (rig: Rig, peer: Peer) {
     let reply = peer.request("library.syncSnapshot", ["libraryHlc": .string(Synthetic.hlc(100)), "backup": Synthetic.backup(spaces: [Synthetic.space("S1", title: "Inbox"), Synthetic.space("S2", title: "Research", n: 1)], tabs: tabs)])
     #expect(reply != nil)
     // The stand-in extension applies whatever it is sent and answers with an undo batch.
-    peer.autoReplies["mcp.request"] = { payload in .domain(type: "mcp.response", id: "", payload: ["ok": true, "data": ["batchId": .string("batch-\(payload["action"]?.stringValue ?? "")")]]) }
+    peer.autoReplies["mcp.request"] = { payload in
+        // Asked what an undo would do, it describes a one-tab rename: nothing that needs approval.
+        if payload["action"] == "describe_undo" { return .domain(type: "mcp.response", id: "", payload: ["ok": true, "data": ["label": "Renamed a tab", "tabs": 1, "destructive": false]]) }
+        return .domain(type: "mcp.response", id: "", payload: ["ok": true, "data": ["batchId": .string("batch-\(payload["action"]?.stringValue ?? "")")]])
+    }
     return (rig, peer)
 }
 
@@ -174,6 +178,62 @@ private func move(_ n: Int) -> JSONValue { ["op": "move_tabs", "tabIds": .array(
         #expect(await rig.core.callTool("tabla_apply_changes", arguments: ["proposalId": .string(proposalId)])["batchId"] == "batch-later")
     }
 
+    /// Review round 1: `tabla_undo_batch` went straight to the browser, so undoing an approved
+    /// 6-tab move moved 6 tabs back with no approval, and undoing a create deleted without one.
+    @Test func anUndoThatMovesManyTabsOrRemovesSomethingNeedsApproval() async throws {
+        let (rig, peer) = try await connected()
+        defer { peer.close(); rig.cleanUp() }
+        for what: JSONValue in [["label": "Moved 6 tabs", "tabs": 6, "destructive": false], ["label": "Created a space", "tabs": 0, "destructive": true], [:]] {
+            peer.autoReplies["mcp.request"] = { payload in
+                payload["action"] == "describe_undo" ? .domain(type: "mcp.response", id: "", payload: ["ok": true, "data": what]) : .domain(type: "mcp.response", id: "", payload: ["ok": true, "data": ["batchId": "batch-undo"]])
+            }
+            let asked = await rig.core.callTool("tabla_undo_batch", arguments: ["batchId": "batch-apply"])
+            #expect(asked["status"] == "approval_required", "\(what)")
+            let proposalId = try #require(asked["proposalId"]?.stringValue)
+            // Only the question reached the browser; the undo itself waits for the person.
+            #expect(peer.next(where: isMcpRequest) != nil)
+            let early = await rig.core.callTool("tabla_undo_batch", arguments: ["proposalId": .string(proposalId)])
+            #expect(early["status"] == "awaiting_user")
+            try await Task.sleep(for: .milliseconds(100))
+            #expect(peer.received(isMcpRequest) == 0)
+            // An undo's approval is no pass for another tool.
+            #expect(await rig.core.callTool("tabla_apply_changes", arguments: ["proposalId": .string(proposalId)])["status"] == "bad_request")
+
+            #expect(await rig.core.resolveProposal(proposalId, .approve))
+            let done = await rig.core.callTool("tabla_undo_batch", arguments: ["proposalId": .string(proposalId)])
+            #expect(done["ok"] == true && done["status"] == "undone")
+            guard case .domain(_, _, let sent) = try #require(peer.next(where: isMcpRequest)) else { return }
+            #expect(sent == ["action": "undo", "batchId": "batch-apply", "expectedLibraryHlc": .string(Synthetic.hlc(100))])
+            #expect(await rig.core.callTool("tabla_undo_batch", arguments: ["proposalId": .string(proposalId)])["status"] == "already_used")
+        }
+        // Declined: never undone.
+        let asked = await rig.core.callTool("tabla_undo_batch", arguments: ["batchId": "batch-apply"])
+        let declined = try #require(asked["proposalId"]?.stringValue)
+        _ = peer.next(where: isMcpRequest)
+        await rig.core.resolveProposal(declined, .decline)
+        #expect(await rig.core.callTool("tabla_undo_batch", arguments: ["proposalId": .string(declined)])["ok"] == false)
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(peer.received(isMcpRequest) == 0)
+    }
+
+    /// Review round 1: Tabla classifying a Space on its own moved the library's revision while a
+    /// change was waiting for approval, so the approved change was then refused as stale.
+    @Test func backgroundClassificationWaitsWhileAChangeIsBeingApproved() async throws {
+        let (rig, peer) = try await connected()
+        defer { peer.close(); rig.cleanUp() }
+        func classify(background: Bool) -> BridgeMessage? { peer.request("ai.classifySpace", ["spaceId": "S1", "background": .bool(background)]) }
+        func isReply(_ message: BridgeMessage?) -> Bool { if case .domain("reply", _, _)? = message { true } else { false } }
+        #expect(isReply(classify(background: true)))
+        let proposalId = try #require(await rig.core.callTool("tabla_apply_changes", arguments: ["ops": [move(6)]])["proposalId"]?.stringValue)
+        guard case .error(_, let code, _)? = classify(background: true) else { Issue.record("a background classification must be refused while an approval waits"); return }
+        #expect(code == .unavailable)
+        // One the person asked for is theirs to make.
+        #expect(isReply(classify(background: false)))
+        await rig.core.resolveProposal(proposalId, .approve)
+        #expect(isReply(classify(background: true)))
+        #expect(await rig.core.callTool("tabla_apply_changes", arguments: ["proposalId": .string(proposalId)])["status"] == "applied")
+    }
+
     @Test func undoThemeAndBadInputAreHandled() async throws {
         let (rig, peer) = try await connected()
         defer { peer.close(); rig.cleanUp() }
@@ -181,8 +241,11 @@ private func move(_ n: Int) -> JSONValue { ["op": "move_tabs", "tabIds": .array(
         peer.autoReplies["theme.set"] = { payload in .reply(id: "", ["presetId": payload["presetId"] ?? "custom"]) }
         let undo = await rig.core.callTool("tabla_undo_batch", arguments: ["batchId": "batch-apply"])
         #expect(undo["status"] == "undone")
+        // The browser is first asked what the undo would do, then told to do it, bound to the revision it was judged against.
+        guard case .domain(_, _, let asked) = try #require(peer.next(where: isMcpRequest)) else { return }
+        #expect(asked == ["action": "describe_undo", "batchId": "batch-apply"])
         guard case .domain(_, _, let sent) = try #require(peer.next(where: isMcpRequest)) else { return }
-        #expect(sent == ["action": "undo", "batchId": "batch-apply"])
+        #expect(sent == ["action": "undo", "batchId": "batch-apply", "expectedLibraryHlc": .string(Synthetic.hlc(100))])
         #expect(await rig.core.callTool("tabla_get_theme", arguments: [:])["theme"] == ["presetId": "workona-slate"])
         #expect(await rig.core.callTool("tabla_set_theme", arguments: ["presetId": "kanagawa"])["theme"] == ["presetId": "kanagawa"])
         // A theme with a colour that is not a colour never reaches the browser.
@@ -236,6 +299,7 @@ private func move(_ n: Int) -> JSONValue { ["op": "move_tabs", "tabIds": .array(
             process.standardInput = input
             process.standardOutput = output
             process.standardError = FileHandle.nullDevice
+            process.terminationHandler = { [exited] _ in exited.signal() }
             try process.run()
         }
 
@@ -277,9 +341,11 @@ private func move(_ n: Int) -> JSONValue { ["op": "move_tabs", "tabIds": .array(
             return hello
         }
 
+        private let exited = DispatchSemaphore(value: 0)
+
         func stop() {
             input.fileHandleForWriting.closeFile()
-            process.waitUntilExit()
+            if exited.wait(timeout: .now() + 10) == .timedOut { process.terminate() }
         }
     }
 

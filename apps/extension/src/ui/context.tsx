@@ -74,17 +74,19 @@ export const currentTabDrag = (e: React.DragEvent): TabDrag | null => (e.dataTra
 
 /**
  * The AI entries of the Space menu. Each is enabled only when a provider that can do it is there;
- * otherwise its hint says what is missing. An unnamed window gets none: the AI works on named Spaces.
+ * otherwise its hint says what is missing. An unnamed window gets Suggest name only.
  */
 function aiMenuItems(space: Space, ui: Ui): MenuItem[] {
-  if (space.isTemporary || space.state !== 0) return [];
   const ai = getState().runtime?.ai;
-  if (!ai) return [];
+  if (!ai || space.state !== 0) return [];
   const available = ai.providers;
   const off = (action: 'suggestName' | 'reorganize' | 'classify' | 'moves') => (ai.can[action] ? {} : { disabled: true, hint: missingFor(action, available).replace(/^[A-Za-z ]+ needs /, 'Needs ') });
+  const name: MenuItem = { icon: 'sparkles', label: 'Suggest name', ...off('suggestName'), onSelect: () => void suggestName(space.id, ui) };
+  // An unnamed window can be named, but is never classified, mirrored or reorganized.
+  if (space.isTemporary) return ['sep', name];
   return [
     'sep',
-    { icon: 'sparkles', label: 'Suggest name', ...off('suggestName'), onSelect: () => void suggestName(space.id, ui) },
+    name,
     { icon: 'arrow', label: 'Find misplaced tabs…', ...off('moves'), onSelect: () => ui.open({ kind: 'reorganize', spaceId: space.id, mode: 'moves' }) },
     { icon: 'layers', label: 'Reorganize tabs…', ...off('reorganize'), onSelect: () => ui.open({ kind: 'reorganize', spaceId: space.id, mode: 'reorganize' }) },
     { icon: 'library', label: 'Classify as Work / Knowledge', ...off('classify'), onSelect: () => void rpc<AiClassifyResult>({ type: 'AI_CLASSIFY_SPACE', spaceId: space.id }).catch(() => undefined) },

@@ -156,6 +156,18 @@ Run `5fb1e138b9a7875a53b232de1cc440ff`, build step on branch `t3/native-companio
 11. **The Kosha backend change was not made in this step.** The step's brief lists `kosha-knowledge-library` as read-only and says everything outside the worktree stays as it is. The extension's 422 probe ("This Kosha server does not accept Tabla yet") is what a real Kosha answers until `source: "tabla"` is added there.
 12. **Nothing was installed on this Mac.** `packaging/package_app.sh` was run into a scratch folder with an ad hoc signature and `--no-manifests`. The Developer ID signing run, the copy to `/Applications` and the browser host manifests are the owner's step (each `codesign` call can raise a Keychain prompt).
 
+### Changed in review round 1
+
+1. **An undo through MCP is judged like any other change.** `tabla_undo_batch` first asks the browser what the undo would do (`describe_undo`: tabs touched, and whether anything would be removed or archived). Over 5 tabs, or destructive, it needs approval in the Mac app and is then called again with the `proposalId`. An answer the Mac app cannot read counts as needing approval.
+2. **A Kosha token belongs to the server it was saved for.** It is stored with that server's origin and is not sent anywhere else; changing the Kosha address asks for the token again.
+3. **`koshaLastSyncedAt` and `spaceKindProvider` are local only.** A Kosha send no longer moves the library's revision or reaches other devices, so it cannot make a waiting MCP approval stale.
+4. **Pages opened in the browser reach Kosha too.** Autosaved changes in a mirrored Space are sent (batched over 5 s). Archiving in Kosha is still only for what the person removes in Tabla (decision 9 above).
+5. **"Sync automatically" off means nothing is sent by itself**, including retries and catch-up. Turning it on, or connecting Kosha, enrolls the Knowledge Spaces that exist already.
+6. **Tabla does not classify Spaces on its own while a change waits for approval** in the Mac app; a classification the person asks for still runs.
+7. **Folder sync uses FSEvents on the sync folder**, keeps changes the folder refused until a write succeeds (across restarts), and runs one pull at a time per profile.
+8. **Packaging signs with any code-signing certificate before falling back to ad hoc** (hardened runtime only with Developer ID), and stops only a copy running from the bundle it replaces.
+9. **Still not done: the Kosha backend change** (decision 11 above), for the same reason.
+
 ### Live results (this Mac, macOS 26.7.4, Apple Intelligence available)
 
 - `TablaCompanion --smoke-ai`: name a 60-tab Space 3.3 s; classify 0.8–1.0 s; reorganize 60 tabs into 3 existing Spaces 23–26 s (20/20/20, matching the synthetic split); hybrid search for "distributed clock ordering" returned the clock papers first. Cost $0.00.

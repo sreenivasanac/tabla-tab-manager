@@ -80,7 +80,7 @@ export type SpaceColor = (typeof SPACE_COLORS)[number];
  */
 export const LOCAL_ONLY_FIELDS = {
   spaceGroups: ['pushedHlcByBackend'],
-  spaces: ['pushedHlcByBackend', 'activeTabId', 'lastOpenedAt', 'spaceKindConfidence', 'spaceKindRationale', 'spaceKindSkipReason', 'spaceKindCheckedKey'],
+  spaces: ['pushedHlcByBackend', 'activeTabId', 'lastOpenedAt', 'spaceKindConfidence', 'spaceKindRationale', 'spaceKindProvider', 'spaceKindSkipReason', 'spaceKindCheckedKey', 'koshaLastSyncedAt'],
   tabs: ['pushedHlcByBackend', 'lastActiveAt'],
   tabGroups: ['pushedHlcByBackend'],
 } as const;

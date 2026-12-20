@@ -42,7 +42,8 @@ if arguments.contains("--status") || arguments.contains("--dump") {
     let snapshot: CompanionSnapshot
     if let live { snapshot = live } else {
         // No app running: report what is on disk. Nothing is started, nothing is written.
-        snapshot = await CompanionCore(options: RuntimeOptions(), ai: AIEngine(local: nil, embedder: nil, keys: .keychain)).snapshot()
+        // What this Mac can do is the same whether or not the app is running, so it is asked for real.
+        snapshot = await CompanionCore(options: RuntimeOptions(), ai: AIEngine.live(cacheDirectory: nil)).snapshot()
     }
     if arguments.contains("--dump") {
         let encoder = JSONEncoder()
@@ -101,6 +102,9 @@ if arguments.contains("--serve") {
     out("serving \(Tabla.socketPath())")
     // Cached libraries are indexed in the background: a browser can connect straight away.
     Task { await core.warmUp() }
+    let watcher = FolderWatcher { Task { await core.tick() } }
+    await core.onChange { Task { watcher.update(await core.watchedFolders()) } }
+    watcher.update(await core.watchedFolders())
     signal(SIGTERM, SIG_IGN)
     let stop = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
     stop.setEventHandler { Task { await core.saveAll(); server.stop(); exit(0) } }

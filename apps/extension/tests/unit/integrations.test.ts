@@ -248,7 +248,7 @@ describe('background classification', () => {
     expect(await w.engine.lib.get('spaces', sure.spaceId)).toMatchObject({ spaceKind: 'knowledge', spaceKindSource: 'ai', koshaSyncEnabled: true, spaceKindConfidence: 0.93, spaceKindRationale: 'papers' });
     expect(await w.engine.lib.get('spaces', sure2.spaceId)).toMatchObject({ spaceKind: 'knowledge', koshaSyncEnabled: true });
     expect(await w.engine.lib.get('spaces', unsure.spaceId)).toMatchObject({ spaceKind: 'knowledge', spaceKindSource: 'ai', koshaSyncEnabled: false });
-    expect(await w.engine.lib.get('spaces', refused.spaceId)).toMatchObject({ spaceKind: 'work', spaceKindSource: 'default', spaceKindSkipReason: 'the on-device model declined these tabs' });
+    expect(await w.engine.lib.get('spaces', refused.spaceId)).toMatchObject({ spaceKind: 'work', spaceKindSource: 'default', spaceKindSkipReason: 'the model declined these tabs' });
     expect(await w.engine.lib.get('spaces', mine.spaceId)).toMatchObject({ spaceKind: 'work', spaceKindSource: 'user' });
     expect(kosha.ofKind('space_upsert').map((p) => p.body.payload.spaceId).sort()).toEqual([sure.spaceId, sure2.spaceId].sort());
     expect(kosha.ofKind('space_upsert')[0]!.body.payload.spaceKindSource).toBe('ai');

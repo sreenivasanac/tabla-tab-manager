@@ -49,6 +49,8 @@ describe('Kosha mirror: consent, content and first sync', () => {
     const space = (await w.engine.lib.get('spaces', s.spaceId))!;
     expect(space.koshaSyncEnabled).toBe(true);
     expect(space.koshaLastSyncedAt).toBe(w.fx.clock.now());
+    // The note waits a few seconds for more Spaces, so a burst is announced once.
+    await w.fx.advance(4_100); await flush(w);
     expect(toasts.at(-1)).toEqual({ message: '1 space synced to Kosha', action: 'kosha-log' });
     expect((await rpc<any>(w.engine, { type: 'GET_STATE' })).runtime.kosha).toMatchObject({ state: 'connected', tokenSaved: true, url: KOSHA, pending: 0 });
   });

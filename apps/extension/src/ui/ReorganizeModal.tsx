@@ -57,12 +57,6 @@ export function ReorganizeModal({ spaceId, mode }: { spaceId: string; mode: 'reo
     return () => window.removeEventListener('focus', onFocus);
   }, [isStale, status, preview]);
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.stopPropagation(); close(); } };
-    window.addEventListener('keydown', onKey, true);
-    return () => window.removeEventListener('keydown', onKey, true);
-  }, [close]);
-
   const groups: MoveGroup[] = useMemo(() => {
     const byTarget = new Map<string, MoveGroup>();
     for (const m of preview?.moves ?? []) {

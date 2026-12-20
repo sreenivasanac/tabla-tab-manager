@@ -29,6 +29,8 @@ public struct ProfileState: Codable, Sendable, Equatable {
     public var lastBackupAt: Int64?
     public var lastBackupPath: String?
     public var folderSyncError: String?
+    /// Changes that could not be written to the sync folder yet (it was unreachable). Written first on the next try.
+    public var pendingFolderOps: [SyncItem]?
     /// Checksum of the last full library the extension sent, as verified on arrival.
     public var lastSnapshotSha256: String?
     public init() {}

@@ -1074,6 +1074,7 @@ export class EngineCore {
     let applied = 0;
     await this.lib.commit(async (w) => {
       const touched: TabRecord[] = [];
+      const readdressed = new Set<string>();
       for (const raw of items) {
         const parsed = fromSyncItem(raw);
         if (!parsed) continue; // damaged or encrypted: skipped, never written
@@ -1084,13 +1085,20 @@ export class EngineCore {
         if (local && JSON.stringify(merged) === JSON.stringify(local)) continue;
         w.putRaw(store, merged as never, (local ?? null) as never);
         applied += 1;
-        if (store === 'tabs') touched.push(merged as TabRecord);
+        if (store === 'tabs') {
+          touched.push(merged as TabRecord);
+          // The other device pointed this tab at another page. A page on screen here still shows the
+          // old one: it is let go of (the next save keeps it as a tab of its own) and the saved tab
+          // waits as "not loaded" with its new address, instead of being overwritten by the old page.
+          if (local && (local as TabRecord).strictUrlKey !== (merged as TabRecord).strictUrlKey) readdressed.add(entity.id);
+        }
       }
       if (touched.length === 0) return;
       const holders: Array<{ spaceId: string; deferredTabIds: string[]; tabMap?: Record<string, string> }> = [...this.bindings.values(), ...this.softClosed];
       for (const tab of touched) {
         for (const b of holders) {
           const here = tab.state === 0 && tab.spaceId === b.spaceId;
+          if (b.tabMap && readdressed.has(tab.id)) for (const [cid, rid] of Object.entries(b.tabMap)) if (rid === tab.id) delete b.tabMap[cid];
           const loaded = b.tabMap ? Object.values(b.tabMap).includes(tab.id) : false;
           if (here) {
             if (!loaded && !b.deferredTabIds.includes(tab.id)) b.deferredTabIds = [...b.deferredTabIds, tab.id];

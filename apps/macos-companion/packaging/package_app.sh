@@ -7,11 +7,14 @@
 #   APP_DIR=/some/folder packaging/package_app.sh --no-manifests   build elsewhere, touch no browser (tests)
 #   SIGN_IDENTITY=- packaging/package_app.sh                       sign ad hoc even when a certificate exists
 #
-# Signing: a "Developer ID Application" certificate is used when the login keychain has one, with
-# the hardened runtime, so Keychain items stay readable across rebuilds without a prompt. Without
-# one the app is signed ad hoc (no hardened runtime) and macOS may ask for the Keychain password
-# the first time a rebuilt app reads a saved key. Each codesign call can raise a Keychain prompt
-# until you click "Always Allow"; this script signs four items.
+# Signing, first match wins:
+#   1. a "Developer ID Application" certificate, with the hardened runtime;
+#   2. any other code-signing certificate in the login keychain (an "Apple Development" one, say),
+#      without the hardened runtime: the signature still names the same signer on every rebuild,
+#      so Keychain items stay readable without a prompt;
+#   3. ad hoc: macOS may ask for the Keychain password the first time a rebuilt app reads a saved key.
+# Each codesign call can raise a Keychain prompt until you click "Always Allow"; this script
+# signs three items (the two helpers, then the app).
 #
 # Keep APP_NAME, BUNDLE_ID and VERSION in step with Sources/TablaCore/Constants.swift and packaging/Info.plist.
 set -euo pipefail
@@ -47,8 +50,11 @@ swift build -c release --product tabla-bridge
 swift build -c release --product tabla-mcp
 BUILD="$(swift build -c release --show-bin-path)"
 
-# A running copy holds the socket; stop it before its files are replaced.
-pkill -x TablaCompanion 2>/dev/null || true
+# A copy running from the bundle about to be replaced holds its files; stop that one. A copy
+# running from anywhere else (the installed app while a test builds elsewhere) is left alone.
+for PID in $(pgrep -x TablaCompanion 2>/dev/null || true); do
+    if [ "$(ps -o comm= -p "$PID" 2>/dev/null)" = "$APP/Contents/MacOS/TablaCompanion" ]; then kill "$PID" 2>/dev/null || true; fi
+done
 
 echo "==> Assembling $APP"
 rm -rf "$APP"
@@ -62,12 +68,20 @@ for BIN in TablaCompanion tabla-bridge tabla-mcp; do
 done
 
 echo "==> Signing (inside out)"
-IDENTITY="${SIGN_IDENTITY:-$(security find-identity -v -p codesigning 2>/dev/null | sed -n 's/.*"\(Developer ID Application: [^"]*\)".*/\1/p' | head -1)}"
-if [ -n "$IDENTITY" ] && [ "$IDENTITY" != "-" ]; then
-    echo "    with $IDENTITY, hardened runtime"
-    FLAGS=(--force --options runtime --timestamp --sign "$IDENTITY")
-else
-    echo "    WARNING: no Developer ID Application certificate found; signing ad hoc."
+IDENTITIES="$(security find-identity -v -p codesigning 2>/dev/null | sed -n 's/.*"\(.*\)".*/\1/p')"
+IDENTITY="${SIGN_IDENTITY:-$(printf '%s\n' "$IDENTITIES" | grep '^Developer ID Application: ' | head -1 || true)}"
+[ -n "$IDENTITY" ] || IDENTITY="$(printf '%s\n' "$IDENTITIES" | sed -n '/./{p;q;}')"
+case "$IDENTITY" in
+    "Developer ID Application: "*)
+        echo "    with $IDENTITY, hardened runtime"
+        FLAGS=(--force --options runtime --timestamp --sign "$IDENTITY") ;;
+    ""|"-") IDENTITY="" ;;
+    *)
+        echo "    with $IDENTITY (no Developer ID Application certificate found; no hardened runtime)"
+        FLAGS=(--force --sign "$IDENTITY") ;;
+esac
+if [ -z "$IDENTITY" ]; then
+    echo "    WARNING: signing ad hoc (no code-signing certificate found, or SIGN_IDENTITY=-)."
     echo "    macOS may ask for your Keychain password when a rebuilt app first reads a saved key."
     FLAGS=(--force --sign -)
 fi

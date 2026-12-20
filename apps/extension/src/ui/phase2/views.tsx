@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import { Check, Favicon, Icon, plural } from '../kit';
+import { Check, Favicon, Icon, Modal, plural } from '../kit';
 
 // Phase 2 views, kept free of the store: each draws what it is given. The live containers
 // (Workspace, ReorganizeModal, Overlays, Integrations) pass state from `useUi` and their RPCs.
@@ -80,9 +80,7 @@ export function ReorganizeModalView({ spaceTitle, provider, status, groups, chec
   const into = groups.filter((g) => g.moves.some((m) => checked.has(m.id))).length;
   const canApply = (status === 'ready') && n > 0;
   return (
-    <>
-      <div className="scrim" onClick={onClose} />
-      <div className="rmodal" role="dialog" aria-modal="true" aria-label={`Reorganize ${spaceTitle}`}>
+    <Modal label={`Reorganize ${spaceTitle}`} className="rmodal" onClose={() => onClose?.()}>
         <div className="rm-h">
           <div className="tx">
             <h2 title={spaceTitle}>Reorganize “{spaceTitle}”</h2>
@@ -121,8 +119,7 @@ export function ReorganizeModalView({ spaceTitle, provider, status, groups, chec
           <button className="btn" onClick={onClose}>Cancel</button>
           <button className="btn primary" disabled={!canApply} onClick={onApply}>{status === 'applying' ? <><span className="spin" />Moving…</> : n === 0 && status === 'ready' ? 'Move 0 tabs' : status === 'ready' ? `Move ${plural(n, 'tab')}${into > 1 ? ` into ${into} spaces` : ''}` : 'Move tabs'}</button>
         </div>
-      </div>
-    </>
+    </Modal>
   );
 }
 

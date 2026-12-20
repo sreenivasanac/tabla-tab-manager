@@ -127,11 +127,26 @@ extension CompanionCore {
             return propose(tool: tool, deviceId: deviceId, diff: ["spaceId": .string(spaceId), "snapshotId": .string(snapshotId), "tabIds": args["tabIds"] ?? .null], summary: ["Restore \(what) of \(title) from a snapshot"], request: .object(request))
 
         case "tabla_undo_batch":
-            guard let batchId = args["batchId"]?.stringValue, !batchId.isEmpty else { throw ToolFailure(status: "bad_request", message: "tabla_undo_batch needs batchId") }
+            if let proposalId = args["proposalId"]?.stringValue {
+                var out = try await redeem(proposalId, tool: tool, deviceId: deviceId)
+                out["status"] = "undone"
+                return out
+            }
+            guard let batchId = args["batchId"]?.stringValue, !batchId.isEmpty else { throw ToolFailure(status: "bad_request", message: "tabla_undo_batch needs batchId, or the proposalId of an approved undo") }
             try requireConnected(deviceId)
-            var out = try await forward(["action": "undo", "batchId": .string(batchId)], deviceId: deviceId)
-            out["status"] = "undone"
-            return out
+            // An undo is a change like any other: undoing a 6-tab move moves 6 tabs, undoing a "create"
+            // deletes. The browser says what this one would do, and the same rule decides whether to ask.
+            let what = try await forward(["action": "describe_undo", "batchId": .string(batchId)], deviceId: deviceId)
+            let tabs = what["tabs"]?.intValue ?? Int.max
+            let destructive = what["destructive"]?.boolValue ?? true
+            let request: JSONValue = ["action": "undo", "batchId": .string(batchId), "expectedLibraryHlc": .string(library.libraryHlc)]
+            guard tabs > Tabla.mcpConfirmThresholdTabs || destructive else {
+                var out = try await forward(request, deviceId: deviceId)
+                out["status"] = "undone"
+                return out
+            }
+            let label = what["label"]?.stringValue ?? "a change"
+            return propose(tool: tool, deviceId: deviceId, diff: ["undo": .string(batchId)], summary: ["Undo “\(label)” (\(tabs) tab\(tabs == 1 ? "" : "s")\(destructive ? ", removes or archives something" : ""))"], request: request)
 
         case "tabla_get_theme":
             try requireConnected(deviceId)

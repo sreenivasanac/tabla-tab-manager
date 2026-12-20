@@ -983,6 +983,20 @@ export class Engine extends EngineCore {
     const { batchId } = await this.lib.commit(async (w) => {
       this.guard(seen);
       const need = async (id: string) => { const s = await w.get('spaces', id); if (!s || s.state === 2) throw new RpcError('NOT_FOUND', 'One of those spaces no longer exists.'); return s; };
+      // The whole list is checked before the first write. A write mints a clock value; a list that
+      // is then refused would leave the library's revision moved with nothing committed, and the
+      // caller's next request, made against the revision it knows, would be turned away as stale.
+      for (const op of ops) {
+        if (op.op === 'move_tabs') {
+          const to = await need(op.toSpaceId);
+          await need(op.fromSpaceId);
+          if (to.state !== 0 || to.isTemporary || op.toSpaceId === op.fromSpaceId) throw new RpcError('BAD_REQUEST', 'Tabs can only be moved into another open, named space.');
+        } else await need(op.spaceId);
+        if (op.op === 'move_tabs' || op.op === 'close_tabs') {
+          const home = op.op === 'move_tabs' ? op.fromSpaceId : op.spaceId;
+          for (const id of op.tabIds) { const r = await w.get('tabs', id); if (!r || r.spaceId !== home || r.state !== 0) throw new RpcError('NOT_FOUND', 'One of those tabs is no longer in that space.'); }
+        }
+      }
       for (const op of ops) {
         if (op.op === 'move_tabs') {
           const to = await need(op.toSpaceId);
@@ -1019,6 +1033,22 @@ export class Engine extends EngineCore {
     await this.syncMany([...touched].filter((id) => !closing.includes(id)));
     await this.emit({ message: label.replace(/^Move /, 'Moved '), ...(batchId ? { batchId } : {}) });
     return { batchId, applied: ops.length };
+  }
+
+  /**
+   * What undoing a batch would do, for a caller that must decide whether to ask first: how many
+   * tabs it touches, and whether it takes something away (undoing a creation removes what was
+   * created; undoing an unarchive archives again).
+   */
+  async describeUndo(batchId: string): Promise<{ label: string; tabs: number; destructive: boolean }> {
+    const row = await this.lib.db.get('undoJournal', batchId);
+    if (!row || row.undoneAt || row.expiresAt < this.now()) throw new RpcError('NOT_FOUND', 'That action can no longer be undone.');
+    const state = (r: Record<string, unknown> | null) => (r ? (r.state as number) : 2);
+    return {
+      label: row.label,
+      tabs: row.ops.filter((op) => op.store === 'tabs').length,
+      destructive: row.ops.some((op) => state(op.pre) !== 0 && state(op.post) === 0),
+    };
   }
 
   /** Destructive confirmations carry the library clock they were opened at; a change since then refuses. */
@@ -1089,7 +1119,7 @@ export class Engine extends EngineCore {
           patch.spaceKindSource = 'user';
           // Work never mirrors. Knowledge mirrors to Kosha from now on when the person has set Kosha up and left auto-sync on.
           if (patch.spaceKind !== 'knowledge') patch.koshaSyncEnabled = false;
-          else if (patch.koshaSyncEnabled === undefined && this.settings.koshaAutoSync && this.integrations.kosha.ready() && !space.isTemporary) patch.koshaSyncEnabled = true;
+          else if (patch.koshaSyncEnabled === undefined && this.integrations.kosha.automatic() && !space.isTemporary) patch.koshaSyncEnabled = true;
         }
         // Patched from the row as it is inside the commit, so two edits at once cannot overwrite each other.
         const { batchId } = await this.lib.commit(async (w) => { const cur = await w.get('spaces', space.id); if (cur) w.patch('spaces', cur, patch); }, { undoLabel: `Edit ${space.title}`, origin: 'user' });
@@ -1374,6 +1404,8 @@ export class Engine extends EngineCore {
         await soft(() => this.backup.schedule(this.settings.backupEnabled));
         if (before.koshaUrl !== this.settings.koshaUrl) { await this.integrations.kosha.reset(); await this.integrations.refreshPermissions(); }
         if (!before.autoClassifySpaces && this.settings.autoClassifySpaces) this.spawn(this.integrations.classifyNext());
+        // Switched back on: Knowledge Spaces not mirrored yet start, and the mirrored ones catch up.
+        if (!before.koshaAutoSync && this.settings.koshaAutoSync) await this.integrations.enrollKnowledgeSpaces();
         return this.emit();
       }
       case 'UPDATE_THEME': {

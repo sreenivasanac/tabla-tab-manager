@@ -155,7 +155,8 @@ export interface BridgePayloads {
   'library.delta': { req: { libraryHlc: string; items: unknown[] }; res: { applied: number } };
   'library.remoteDelta': { req: { items: unknown[] }; res: { applied: number } };
   'ai.suggestSpaceName': { req: { spaceId: string }; res: AiNameResult };
-  'ai.classifySpace': { req: { spaceId: string }; res: AiClassifyResult };
+  /** `background`: asked by Tabla itself, not a person. The Mac app refuses it while an MCP change is waiting for approval. */
+  'ai.classifySpace': { req: { spaceId: string; background?: boolean }; res: AiClassifyResult };
   'ai.suggestMoves': { req: { spaceId: string }; res: AiMovesResult };
   'ai.reorganize': { req: { spaceId: string }; res: AiMovesResult };
   'search.semantic': { req: { query: string; limit?: number }; res: SemanticSearchResult };
@@ -468,7 +469,9 @@ export function requiresApproval(ops: McpWriteOp[], restore = false): boolean {
 export const McpBridgeRequestSchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('apply'), ops: z.array(McpWriteOpSchema).min(1), expectedLibraryHlc: z.string().optional() }),
   z.object({ action: z.literal('restore_snapshot'), spaceId: id, snapshotId: id, tabIds: z.array(id).optional(), expectedLibraryHlc: z.string().optional() }),
-  z.object({ action: z.literal('undo'), batchId: id }),
+  z.object({ action: z.literal('undo'), batchId: id, expectedLibraryHlc: z.string().optional() }),
+  /** What undoing a batch would do, so the Mac app can apply the same approval rule to an undo as to any change. */
+  z.object({ action: z.literal('describe_undo'), batchId: id }),
   z.object({ action: z.literal('list_snapshots'), spaceId: id }),
 ]);
 export type McpBridgeRequest = z.infer<typeof McpBridgeRequestSchema>;
@@ -484,7 +487,7 @@ export const McpTools = {
   tabla_propose_organization: z.object({ spaceIds: z.array(z.string()).optional(), mode: z.enum(['auto-name', 'move-misplaced', 'reorganize', 'classify-kind']), profile }),
   tabla_apply_changes: z.object({ ops: z.array(McpWriteOpSchema).optional(), proposalId: z.string().optional(), profile }),
   tabla_restore_snapshot: z.object({ spaceId: z.string().optional(), snapshotId: z.string().optional(), tabIds: z.array(z.string()).optional(), proposalId: z.string().optional(), profile }),
-  tabla_undo_batch: z.object({ batchId: z.string(), profile }),
+  tabla_undo_batch: z.object({ batchId: z.string().optional(), proposalId: z.string().optional(), profile }),
   tabla_get_theme: z.object({ profile }),
   tabla_set_theme: z.object({ presetId: z.string().optional(), customTheme: ThemeSchemaV1.optional(), profile }),
 } as const;

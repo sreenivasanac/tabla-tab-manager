@@ -128,11 +128,13 @@ struct MenuBarPopoverView: View {
 /// Where the optional cloud keys are saved. A saved key is never shown again: only that it is saved.
 struct ApiKeysSheetView: View {
     let model: AppModel
-    var onSave: (_ account: String, _ value: String) -> Void = { _, _ in }
+    /// Saves a key. Returns what went wrong, or nil when it was saved.
+    var onSave: (_ account: String, _ value: String) -> String? = { _, _ in nil }
     var onRemove: (_ account: String) -> Void = { _ in }
     var onDone: () -> Void = {}
     @State private var anthropic = ""
     @State private var jev = ""
+    @State private var failure: [String: String] = [:]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -161,9 +163,13 @@ struct ApiKeysSheetView: View {
             Text(note).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             HStack {
                 SecureField(saved ? "Replace the saved key" : placeholder, text: text).textFieldStyle(.roundedBorder)
-                Button("Save") { onSave(account, text.wrappedValue); text.wrappedValue = "" }.disabled(text.wrappedValue.trimmingCharacters(in: .whitespaces).isEmpty)
+                Button("Save") {
+                    failure[account] = onSave(account, text.wrappedValue)
+                    if failure[account] == nil { text.wrappedValue = "" }
+                }.disabled(text.wrappedValue.trimmingCharacters(in: .whitespaces).isEmpty)
                 if saved { Button("Remove", role: .destructive) { onRemove(account) } }
             }
+            if let problem = failure[account] { Text(problem).font(.callout).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
         }
     }
 }

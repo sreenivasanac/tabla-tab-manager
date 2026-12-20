@@ -98,6 +98,11 @@ public actor CompanionCore {
     var changeHandler: (@Sendable () -> Void)?
     var folderPicker: (@Sendable () async -> URL?)?
     var requestCounter = 0
+    /// Profiles with a folder pull in flight, and those asked to pull again once it ends.
+    var pulling: Set<String> = []
+    var pullAgain: Set<String> = []
+    /// Profiles whose search index is being rebuilt.
+    var indexing: Set<String> = []
 
     public init(options: RuntimeOptions = RuntimeOptions(), ai: any AIProviding) {
         self.options = options
@@ -288,7 +293,15 @@ public actor CompanionCore {
             let result = try await ai.suggestSpaceName(try aiSpace(try spaceId(), deviceId))
             return ["title": .string(result.title), "provider": .string(result.provider.rawValue)]
         case "ai.classifySpace":
-            return classificationPayload(try await ai.classify(try aiSpace(try spaceId(), deviceId)))
+            // Tabla sorting Spaces on its own would move the library's revision under a change that is
+            // waiting for approval, and the approval would then be refused as stale. It waits instead:
+            // not started while one is waiting, and not answered if one arrived while the model ran.
+            let background = payload["background"]?.boolValue == true
+            let busy = BridgeFailure(code: .unavailable, message: "Waiting: a change is being approved in the Tabla Mac app")
+            if background, !awaitingProposals().isEmpty { throw busy }
+            let verdict = try await ai.classify(try aiSpace(try spaceId(), deviceId))
+            if background, !awaitingProposals().isEmpty { throw busy }
+            return classificationPayload(verdict)
         case "ai.suggestMoves", "ai.reorganize":
             let space = try aiSpace(try spaceId(), deviceId)
             let result = try await ai.suggestMoves(in: space, candidates: candidateSpaces(deviceId, excluding: space.id), mode: type == "ai.reorganize" ? .reorganize : .misplaced)
@@ -355,6 +368,8 @@ public actor CompanionCore {
 
     func reindexNow(_ deviceId: String) async {
         guard let library = profiles[deviceId]?.library else { return }
+        indexing.insert(deviceId)
+        defer { indexing.remove(deviceId) }
         let titles = Dictionary(uniqueKeysWithValues: library.spaces().map { ($0.id, $0.title) })
         let docs = library.liveTabs(includeArchived: true).map { SearchDoc(id: $0.id, spaceId: $0.spaceId, title: $0.title, url: $0.url, spaceTitle: titles[$0.spaceId] ?? "") }
         await ai.index(profile: deviceId, docs: docs)
@@ -406,9 +421,15 @@ public actor CompanionCore {
 
     /// The app calls this once a minute: hourly backups, and a look at the sync folders.
     public func tick() async {
+        let semantic = await ai.capabilities().localEmbeddings
         for id in Array(profiles.keys) {
             backupIfDue(id)
+            // Changes the sync folder would not take earlier are offered again.
+            if !(profiles[id]?.state.pendingFolderOps ?? []).isEmpty { publishToFolder(id, changed: [], snapshot: false) }
             await pullFromFolder(id)
+            // The language model for search by meaning may have arrived since this profile was indexed by keyword only.
+            let status = await ai.indexStatus(profile: id)
+            if semantic, status.indexed < status.total, !indexing.contains(id) { Task { await self.reindexNow(id) } }
         }
     }
 
@@ -424,21 +445,46 @@ public actor CompanionCore {
 
     private func publishToFolder(_ deviceId: String, changed: [SyncItem], snapshot: Bool) {
         guard let folder = folderStore(deviceId), let profile = profiles[deviceId] else { return }
+        // What an earlier, failed write still owes goes first; a newer change to the same entity replaces the older one.
+        var owed: [String: SyncItem] = [:]
+        var order: [String] = []
+        for item in (profile.state.pendingFolderOps ?? []) + changed {
+            let key = "\(item.entityType)/\(item.entityId)"
+            if owed[key] == nil { order.append(key) }
+            owed[key] = item
+        }
+        let all = order.compactMap { owed[$0] }
         do {
-            try folder.append(changed)
-            if snapshot || !changed.isEmpty { try folder.writeSnapshot(items: profile.library.syncItems(), libraryHlc: profile.library.libraryHlc, nowMs: options.now()) }
+            try folder.append(all)
+            profiles[deviceId]!.state.pendingFolderOps = nil
+            if snapshot || !all.isEmpty { try folder.writeSnapshot(items: profile.library.syncItems(), libraryHlc: profile.library.libraryHlc, nowMs: options.now()) }
             try folder.touchManifest(label: profile.library.profileLabel, nowMs: options.now())
             profiles[deviceId]!.state.folderSyncError = nil
-            if !changed.isEmpty || snapshot { profiles[deviceId]!.state.lastFolderSyncAt = options.now() }
+            if !all.isEmpty || snapshot { profiles[deviceId]!.state.lastFolderSyncAt = options.now() }
         } catch {
+            // Kept until a write succeeds: the cached library already holds these changes, so a later
+            // comparison would never find them again, and other devices read a snapshot only once.
+            if profiles[deviceId]!.state.pendingFolderOps != nil || !all.isEmpty { profiles[deviceId]!.state.pendingFolderOps = all }
             profiles[deviceId]!.state.folderSyncError = "Tabla could not write to the sync folder."
         }
+        try? store.saveState(profiles[deviceId]!.state, for: deviceId)
     }
 
     /// Reads what other devices wrote and hands it to the extension. Nothing is marked as read until
     /// the extension has taken it, so a browser that is closed (or does not answer) gets it next time.
     public func pullFromFolder(_ deviceId: String) async {
+        // One pull at a time per profile: this function waits on the browser, and a second pass
+        // started meanwhile would read the same lines and send them twice. It runs once more afterwards instead.
+        guard !pulling.contains(deviceId) else { pullAgain.insert(deviceId); return }
+        pulling.insert(deviceId)
+        await pullOnce(deviceId)
+        pulling.remove(deviceId)
+        if pullAgain.remove(deviceId) != nil { await pullFromFolder(deviceId) }
+    }
+
+    private func pullOnce(_ deviceId: String) async {
         guard let folder = folderStore(deviceId), let profile = profiles[deviceId], profile.connection != nil else { return }
+        let setting = config.folderSync[deviceId]
         var offsets = profile.state.folderOffsets
         var seen = Set(profile.state.seenSnapshots)
         var incoming: [SyncItem] = []
@@ -460,7 +506,9 @@ public actor CompanionCore {
             profiles[deviceId]?.library.apply(changed)
             libraryChanged(deviceId)
         }
-        guard profiles[deviceId] != nil else { return }
+        // While the browser was answering, the person may have picked another folder or turned sync
+        // off. What was read belongs to the old folder: its positions must not be written over the new one's.
+        guard profiles[deviceId] != nil, config.folderSync[deviceId] == setting else { return }
         if offsets != profile.state.folderOffsets || seen != Set(profile.state.seenSnapshots) || !changed.isEmpty {
             profiles[deviceId]!.state.folderOffsets = offsets
             profiles[deviceId]!.state.seenSnapshots = seen.sorted()

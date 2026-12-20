@@ -23,8 +23,8 @@ function KindPopover({ space, anchor, onClose }: { space: Space; anchor: Anchor;
   const koshaState: KindInfo['koshaState'] = !kosha || kosha.state === 'unset' ? 'off' : syncing ? 'syncing' : lastEntry?.status === 'error' || (space.koshaSyncEnabled && kosha.state !== 'connected') ? 'failed' : !space.koshaSyncEnabled ? 'paused' : space.koshaLastSyncedAt ? 'synced' : 'syncing';
   const info: KindInfo = {
     kind: space.spaceKind, source: space.spaceKindSource, confidence: space.spaceKindConfidence, rationale: space.spaceKindRationale,
-    // Only the on-Mac model classifies unasked; a manual classification names its provider in the toast.
-    classifiedBy: PROVIDER_LABEL['apple-intelligence'],
+    // Who answered is kept with the verdict. Without it the wording stays neutral: a cloud answer is never called on-device.
+    classifiedBy: PROVIDER_LABEL[space.spaceKindProvider ?? ''] ?? 'AI',
     skippedReason: space.spaceKindSource === 'default' ? space.spaceKindSkipReason : undefined, koshaState, koshaSyncedAt: space.koshaLastSyncedAt ?? null,
   };
   const syncNow = async () => { setSyncing(true); try { await rpc({ type: 'KOSHA_SYNC_SPACE', spaceId: space.id }); } catch { /* shown as a toast */ } setSyncing(false); };
@@ -382,7 +382,8 @@ export function Workspace({ onMenuButton }: { onMenuButton: () => void }) {
               <Icon name={KIND_ICON[space.spaceKind]} sm />{kindLabel(space.spaceKind)}
             </button>
           )}
-          {!editing && !space.isTemporary && (
+          {/* An unnamed window is where a suggested name helps most: it gets the chip too. */}
+          {!editing && (
             <SuggestNameChip
               state={suggested?.busy ? 'busy' : canName && tabs.length > 0 ? 'idle' : 'disabled'}
               reason={canName ? 'This space has no tabs to name it from' : missingFor('suggestName', s.runtime!.ai.providers)}

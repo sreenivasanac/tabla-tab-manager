@@ -240,7 +240,7 @@ All four phases program against these versioned TypeScript contracts (with Swift
    - `tabla_propose_organization({ spaceIds?: string[], mode: 'auto-name'|'move-misplaced'|'reorganize'|'classify-kind' })` (read-only; returns ops for `tabla_apply_changes`). Every tool also takes `profile?` (a profile label or device id; default: the most recently active connected profile) and names the profile in its result.
    - `tabla_apply_changes({ ops?: McpWriteOp[], proposalId?: string })` — `McpWriteOp` is `move_tabs | rename_space | set_space_kind | close_tabs | archive_space | delete_space` (existing Spaces only). There is no caller-held approval token: a bulk (>5 tabs) or destructive call returns `status: 'approval_required'` with a `proposalId`, approval is given in the Mac app and recorded there, and the caller repeats the call with `proposalId` alone.
    - `tabla_restore_snapshot({ spaceId?: string, snapshotId?: string, tabIds?: string[], proposalId?: string })` (always needs approval)
-   - `tabla_undo_batch({ batchId: string })`
+   - `tabla_undo_batch({ batchId?: string, proposalId?: string })` (the browser is first asked what the undo would do; over 5 tabs, or removing or archiving anything, it needs approval like any other change)
    - `tabla_get_theme()` / `tabla_set_theme({ presetId?, customTheme?: ThemeSchemaV1 })`
 
 ### 7.3 Main Flows Step by Step
@@ -269,7 +269,7 @@ All four phases program against these versioned TypeScript contracts (with Swift
 #### Flow C: Native Messaging, Companion AI, Standalone BYO/Jev, Folder Sync & MCP
 - Extension connects to `com.pragnyalabs.tabla` with exponential backoff (`1s → 30s`); exchanges `protocolVersion: 1` and capabilities; transfers `≥200 KiB` payloads via chunked SHA-256 framing.
 - **Hybrid AI:** When Mac companion is connected, AI actions route through `TablaCompanion` (`FoundationModels` / `NLContextualEmbedding` + RRF `k=60` / TypeSafe Jev / `constella`). When disconnected or on non-Mac OS, users can configure direct BYO LLM / TypeSafe Jev keys in extension Settings (requesting `optional_host_permissions` on key save) with explicit model/provider disclosure.
-- **Bidirectional Folder Sync & Outbox:** Companion watches `ops/*.jsonl` (`DispatchSource`/FSEvents) and pushes `library.remoteDelta` to SW; extension syncs via `pushedHlc` CAS outbox, halt-on-reject chunks, exponential retry (`2s → 60s ±20%`, `Retry-After`, 5×5xx slow-probe), and `sessionEpoch` guards.
+- **Bidirectional Folder Sync & Outbox:** Companion watches the sync folder (FSEvents file events, so a line appended to an existing `ops/*.jsonl` is seen) and pushes `library.remoteDelta` to SW; extension syncs via `pushedHlc` CAS outbox, halt-on-reject chunks, exponential retry (`2s → 60s ±20%`, `Retry-After`, 5×5xx slow-probe), and `sessionEpoch` guards.
 - **MCP Approval Flow:** Bulk (>5 tabs) or destructive/restore ops create a 5-min `proposalId` bound to `(diffHash, currentLibraryHlc)` requiring native `TablaCompanion` approval before returning a 7-day forward-op `batchId`.
 
 #### Flow D: Rust Sync & Zero-Knowledge Share Server (`tabla.pragnyalabs.com`)

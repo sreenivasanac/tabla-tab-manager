@@ -47,7 +47,7 @@ public enum Tabla {
     /// Fields that describe one browser profile only: never merged, never sent, never clocked.
     public static let localOnlyFields: [EntityStore: [String]] = [
         .spaceGroups: ["pushedHlcByBackend"],
-        .spaces: ["pushedHlcByBackend", "activeTabId", "lastOpenedAt", "spaceKindConfidence", "spaceKindRationale", "spaceKindSkipReason", "spaceKindCheckedKey"],
+        .spaces: ["pushedHlcByBackend", "activeTabId", "lastOpenedAt", "spaceKindConfidence", "spaceKindRationale", "spaceKindProvider", "spaceKindSkipReason", "spaceKindCheckedKey", "koshaLastSyncedAt"],
         .tabs: ["pushedHlcByBackend", "lastActiveAt"],
         .tabGroups: ["pushedHlcByBackend"],
     ]

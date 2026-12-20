@@ -14,7 +14,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var approvalWindow: NSWindow?
     var keysWindow: NSWindow?
     var timers: [Timer] = []
-    var watchers: [DispatchSourceFileSystemObject] = []
+    /// Looks at a sync folder as soon as anything in it changes (the once-a-minute tick covers the rest).
+    lazy var watcher = FolderWatcher { [core] in Task { await core.tick() } }
     var shownProposal: String?
 
     init(core: CompanionCore) { self.core = core }
@@ -74,22 +75,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         model.anthropicSaved = KeychainStore.has(KeychainStore.anthropicAccount)
         model.jevSaved = KeychainStore.has(KeychainStore.jevAccount)
         model.now = Date()
-        watchFolders(await core.watchedFolders())
+        watcher.update(await core.watchedFolders())
         if let shown = shownProposal, !model.proposals.contains(where: { $0.id == shown }) { closeApproval() }
-    }
-
-    /// A change in a sync folder's `ops` directory is looked at straight away.
-    private func watchFolders(_ folders: [URL]) {
-        watchers.forEach { $0.cancel() }
-        watchers = folders.compactMap { folder in
-            let fd = open(folder.appendingPathComponent("ops").path, O_EVTONLY)
-            guard fd >= 0 else { return nil }
-            let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd, eventMask: [.write, .extend], queue: .main)
-            source.setEventHandler { [core] in Task { await core.tick() } }
-            source.setCancelHandler { close(fd) }
-            source.resume()
-            return source
-        }
     }
 
     @objc func togglePopover() {
@@ -126,7 +113,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         keysWindow?.close()
         let window = floatingWindow("API Keys", ApiKeysSheetView(
             model: model,
-            onSave: { [weak self] account, value in try? KeychainStore.save(account, value); Task { await self?.refresh() } },
+            onSave: { [weak self] account, value in
+                // A key the Keychain would not take is reported, and stays in the field to try again.
+                do { try KeychainStore.save(account, value) } catch { return "The Keychain did not save this key (\(error.localizedDescription))." }
+                Task { await self?.refresh() }
+                return nil
+            },
             onRemove: { [weak self] account in KeychainStore.delete(account); Task { await self?.refresh() } },
             onDone: { [weak self] in self?.keysWindow?.close() }))
         keysWindow = window
