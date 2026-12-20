@@ -1,4 +1,4 @@
-import { useEffect, useState, type CSSProperties } from 'react';
+import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { BUILT_IN_THEMES, SHARE_FILE_SUFFIX, THEME_FONTS, themeSpaceColors, type ShortcutBinding, type ThemeMode, type ThemeRole, type ThemeV1 } from '@tabla/shared-schema';
 import { DEFAULT_SHORTCUTS, SHORTCUT_LABELS, bindingsWith, conflictOf, formatShortcut, fromEvent, isModifierOnly, type ShortcutAction } from '../config/shortcuts';
 import { act, useUiCtx } from './context';
@@ -250,6 +250,18 @@ export function Settings({ initialTab, focusLog }: { initialTab?: string; focusL
   const [tab, setTab] = useState(initialTab ?? 'General');
   // Settings can be asked for a section while it is already open (a link from one section to another).
   useEffect(() => { if (initialTab) setTab(initialTab); }, [initialTab]);
+  // At phone width the section tabs are one row that scrolls sideways: the open one is kept in view.
+  const nav = useRef<HTMLElement>(null);
+  // Done when the section changes and whenever the row's width does (the window was narrowed).
+  useEffect(() => {
+    const el = nav.current;
+    if (!el) return;
+    const show = () => el.querySelector('a.on')?.scrollIntoView({ inline: 'nearest', block: 'nearest' });
+    show();
+    const watch = new ResizeObserver(show);
+    watch.observe(el);
+    return () => watch.disconnect();
+  }, [tab, !!rt]);
   if (!rt) return null;
   const st = rt.settings;
   const vaultSpaces = Object.keys(rt.vault.spaces).length;
@@ -259,7 +271,7 @@ export function Settings({ initialTab, focusLog }: { initialTab?: string; focusL
   );
   return (
     <Modal label="Settings" onClose={() => ui.open(null)}>
-      <nav className="mnav" aria-label="Settings sections">
+      <nav className="mnav" aria-label="Settings sections" ref={nav}>
         <h2>Settings</h2>
         {TABS.map(([icon, l]) => <a key={l} href="#" role="tab" aria-selected={l === tab} className={l === tab ? 'on' : ''} onClick={(e) => { e.preventDefault(); setTab(l); }}><Icon name={icon} />{l}</a>)}
       </nav>

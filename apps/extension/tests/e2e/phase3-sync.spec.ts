@@ -114,6 +114,8 @@ test('Settings → Sync & Sharing: connect a server, sync to a second browser, t
   await t.rpc({ type: 'UPDATE_SETTINGS', patch: { appearance: 'light' } });
   await home.screenshot({ path: `${SHOTS}/sync-settings-connected-light-1440.png` });
   await home.setViewportSize({ width: 390, height: 844 });
+  // At phone width the section tabs scroll sideways: the one that is open is brought into view.
+  await expect.poll(async () => { const box = await home.getByRole('tab', { name: 'Sync & Sharing' }).boundingBox(); return !!box && box.x >= 0 && box.x + box.width <= 390; }).toBe(true);
   await home.screenshot({ path: `${SHOTS}/sync-settings-connected-light-390.png` });
   await t.rpc({ type: 'UPDATE_SETTINGS', patch: { appearance: 'dark' } });
   await home.screenshot({ path: `${SHOTS}/sync-settings-connected-dark-390.png` });
@@ -157,6 +159,22 @@ test('Share space…: create a link from the Space menu, open it, import it with
   await expect(dialog.getByRole('switch', { name: 'Require a passcode' })).not.toBeChecked();
   await still(home);
   await home.screenshot({ path: `${SHOTS}/share-modal-default-dark-1440.png` });
+  // Phone width: controls are big enough to tap, a long toast keeps its close button on screen,
+  // and the dialog (a bottom sheet here) is not covered by the toast.
+  await home.setViewportSize({ width: 390, height: 844 });
+  const size = async (l: import('@playwright/test').Locator) => (await l.boundingBox())!;
+  expect((await size(dialog.getByRole('radio', { name: '30 days' }))).height).toBeGreaterThanOrEqual(40);
+  expect((await size(dialog.getByRole('button', { name: 'Close' }))).height).toBeGreaterThanOrEqual(44);
+  expect((await size(dialog.getByRole('button', { name: 'Close' }))).width).toBeGreaterThanOrEqual(44);
+  await t.rpc({ type: 'UPDATE_SPACE', spaceId, patch: { description: 'x' } });
+  await home.evaluate(() => chrome.runtime.sendMessage({ type: 'IMPORT_SHARE', bundle: { schemaVersion: 1, shareId: 'long', title: 'A shared space with a really very long name that cannot fit on a phone', createdAt: 1, spaces: [{ title: 't', color: 'blue', tabs: [] }] } }));
+  const dismiss = home.locator('.toast').getByRole('button', { name: 'Dismiss' });
+  await expect(home.locator('.toast')).toContainText('Imported');
+  const x = await size(dismiss);
+  expect(x.x + x.width).toBeLessThanOrEqual(390);
+  expect(await home.evaluate(() => Number(getComputedStyle(document.querySelector('.smodal')!).zIndex) > Number(getComputedStyle(document.querySelector('.toast')!).zIndex))).toBe(true);
+  await home.screenshot({ path: `${SHOTS}/share-modal-default-dark-390.png` });
+  await home.setViewportSize({ width: 1440, height: 900 });
   // Escape closes it and focus goes back to the button that opened the menu.
   await home.keyboard.press('Escape');
   await expect(dialog).toBeHidden();
@@ -197,6 +215,11 @@ test('Share space…: create a link from the Space menu, open it, import it with
       await page.setViewportSize({ width, height });
       await still(page);
       await page.screenshot({ path: `${SHOTS}/share-page-unlocked-${mode}-${width}.png` });
+      if (width === 390) {
+        // Tap targets at phone width: the theme button and each tab's link fill at least 44 px.
+        for (const target of [page.locator('.top .ib'), page.locator('.tr a.tt').first()]) expect((await target.boundingBox())!.height, `${mode}`).toBeGreaterThanOrEqual(44);
+        expect((await page.locator('.top .ib').boundingBox())!.width).toBeGreaterThanOrEqual(44);
+      }
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), `${mode} ${width}`).toBe(true);
     }
   }
@@ -264,6 +287,11 @@ test('a passcode share, the missing-key and wrong-key pages, and the file fallba
     await page.getByLabel('Passcode').fill('not it');
     await page.keyboard.press('Enter');
     await expect(page.getByRole('alert')).toContainText('That passcode is not right');
+    // The message is in the same danger colour as the field's border, and the button is as tall as the field.
+    const colours = await page.evaluate(() => [getComputedStyle(document.querySelector('p.err')!).color, getComputedStyle(document.querySelector('.inp.bad')!).borderTopColor, getComputedStyle(document.querySelector('.gate > p')!).color]);
+    expect(colours[0]).toBe(colours[1]);
+    expect(colours[0]).not.toBe(colours[2]);
+    expect((await page.getByRole('button', { name: 'Unlock' }).boundingBox())!.height).toBe((await page.locator('.gate .inp').boundingBox())!.height);
     await page.screenshot({ path: `${SHOTS}/share-page-wrong-dark-1440.png` });
     await page.getByLabel('Passcode').fill('open sesame');
     await page.getByRole('button', { name: 'Unlock' }).click();

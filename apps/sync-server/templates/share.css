@@ -99,11 +99,13 @@ a{color:var(--accent);text-underline-offset:3px}
 .gate .ic .i{width:20px;height:20px}
 .gate .ic.warn{background:var(--warn-bg);color:var(--status-warn)}
 .gate h1{font-size:21px;font-weight:600;line-height:1.25}
-.gate p{color:var(--text-muted);text-wrap:pretty}
+/* Only the explanation under the heading is muted: an alert inside the form keeps its own colour. */
+.gate>p{color:var(--text-muted);text-wrap:pretty}
 .gate form{display:flex;flex-direction:column;gap:10px;margin-top:4px}
 .gate label{font-weight:500}
 .gate .row{display:flex;gap:8px}
 .gate .row .inp{flex:1 1 auto}
+.gate .row .btn{height:40px}
 .loading{display:flex;flex-direction:column;gap:12px;margin-top:6px}
 
 @media (max-width:640px){
@@ -118,6 +120,10 @@ a{color:var(--accent);text-underline-offset:3px}
   [data-layout=space] .actions .btn{flex:1}
   [data-layout=space] .actions .done{flex:1;justify-content:center;height:44px}
   .gate{margin-top:6vh}
+  /* Tap targets: the theme button, and a tab's link as tall as its row (by line height, so a long title still ends in an ellipsis). */
+  .ib{width:44px;height:44px}
+  .tr a.tt{line-height:44px}
+  .gate .row .btn{height:44px}
   .gate .row{flex-direction:column}
   .gate .row .inp{flex:none;height:44px}
 }
