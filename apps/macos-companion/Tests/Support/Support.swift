@@ -30,11 +30,21 @@ public actor FakeAI: AIProviding {
     public func indexStatus(profile: String) async -> (indexed: Int, total: Int) { (docs[profile]?.count ?? 0, docs[profile]?.count ?? 0) }
 }
 
+/// The real clock plus an offset a test can push forward (to let an approval expire).
+public final class TestClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var offset: Int64 = 0
+    public init() {}
+    public func now() -> Int64 { lock.withLock { nowMs() + offset } }
+    public func advance(ms: Int64) { lock.withLock { offset += ms } }
+}
+
 /// A temporary Mac-app data folder, a socket in a short path, and a running core and server.
 public final class Rig: @unchecked Sendable {
     public let home: URL
     public let socketPath: String
     public let ai = FakeAI()
+    public let clock = TestClock()
     public private(set) var core: CompanionCore
     public private(set) var server: SocketServer?
     private let requestTimeoutMs: Int
@@ -45,7 +55,7 @@ public final class Rig: @unchecked Sendable {
         try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
         socketPath = home.appendingPathComponent("b.sock").path
         self.requestTimeoutMs = requestTimeoutMs
-        core = CompanionCore(options: RuntimeOptions(supportDirectory: home.appendingPathComponent("support"), icloudDrive: nil, requestTimeoutMs: requestTimeoutMs), ai: ai)
+        core = Rig.makeCore(home: home, clock: clock, ai: ai, requestTimeoutMs: requestTimeoutMs)
         if start { try startServer() }
     }
 
@@ -59,7 +69,11 @@ public final class Rig: @unchecked Sendable {
     public func stopServer(fresh: Bool = false) {
         server?.stop()
         server = nil
-        if fresh { core = CompanionCore(options: RuntimeOptions(supportDirectory: home.appendingPathComponent("support"), icloudDrive: nil, requestTimeoutMs: requestTimeoutMs), ai: ai) }
+        if fresh { core = Rig.makeCore(home: home, clock: clock, ai: ai, requestTimeoutMs: requestTimeoutMs) }
+    }
+
+    private static func makeCore(home: URL, clock: TestClock, ai: FakeAI, requestTimeoutMs: Int) -> CompanionCore {
+        CompanionCore(options: RuntimeOptions(supportDirectory: home.appendingPathComponent("support"), icloudDrive: nil, now: { clock.now() }, requestTimeoutMs: requestTimeoutMs), ai: ai)
     }
 
     public var supportDirectory: URL { home.appendingPathComponent("support") }
