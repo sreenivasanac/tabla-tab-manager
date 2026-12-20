@@ -196,6 +196,32 @@ function Backups() {
   );
 }
 
+/**
+ * A numeric setting. While focused it keeps what the user types (an update from another window
+ * never replaces it); otherwise it shows the stored value. On blur the text is clamped to
+ * [min, max], shown as saved, and committed if it differs.
+ */
+function NumberSetting({ label, value, min, max, onCommit }: { label: string; value: number; min: number; max: number; onCommit: (v: number) => void }) {
+  const [draft, setDraft] = useState<string | null>(null);
+  return (
+    <div className="inp" style={{ width: 90 }}>
+      <input
+        type="number" aria-label={label} min={min} max={max}
+        value={draft ?? String(value)}
+        onFocus={() => setDraft(String(value))}
+        onChange={(e) => setDraft(e.target.value)}
+        onBlur={() => {
+          const raw = (draft ?? '').trim();
+          const n = raw === '' ? NaN : Number(raw);
+          const v = Math.min(max, Math.max(min, Math.round(Number.isFinite(n) ? n : value)));
+          setDraft(null);
+          if (v !== value) onCommit(v);
+        }}
+      />
+    </div>
+  );
+}
+
 export function Settings({ initialTab }: { initialTab?: string }) {
   const rt = useUi((x) => x.runtime);
   const ui = useUiCtx();
@@ -205,7 +231,7 @@ export function Settings({ initialTab }: { initialTab?: string }) {
   const vaultSpaces = Object.keys(rt.vault.spaces).length;
   const vaultTabs = Object.values(rt.vault.spaces).reduce((n, v) => n + v.tabCount, 0);
   const num = (key: 'vaultMaxLiveSpaces' | 'vaultMaxLiveTabs' | 'lazyThreshold', min: number, max: number) => (
-    <div className="inp" style={{ width: 90 }}><input key={st[key]} type="number" aria-label={key} min={min} max={max} defaultValue={st[key]} onBlur={(e) => { const raw = e.target.value.trim(); const n = raw === '' ? NaN : Number(raw); const v = Math.min(max, Math.max(min, Math.round(Number.isFinite(n) ? n : st[key]))); e.target.value = String(v); if (v !== st[key]) act.settings({ [key]: v }); }} /></div>
+    <NumberSetting label={key} value={st[key]} min={min} max={max} onCommit={(v) => act.settings({ [key]: v })} />
   );
   return (
     <Modal label="Settings" onClose={() => ui.open(null)}>
