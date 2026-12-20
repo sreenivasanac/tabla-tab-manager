@@ -85,9 +85,6 @@ export class GoogleDriveAppDataAdapter implements SyncBackend {
   /** Replaces a file's content, creating the file in the app folder first when it is new. */
   private async write(name: string, content: string, type: string): Promise<void> {
     let id = this.ids.get(name);
-    // Looked for by name once more before it is created: an earlier create may have gone through
-    // though its answer was lost, and Drive would happily keep two files of one name.
-    if (!id) { await this.list(); id = this.ids.get(name); }
     if (!id) {
       const made = (await (await this.call('/drive/v3/files?fields=id', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name, parents: ['appDataFolder'] }) })).json()) as { id: string };
       id = made.id;
