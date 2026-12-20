@@ -86,7 +86,7 @@ struct MenuBarPopoverView: View {
                 if !model.proposals.isEmpty {
                     row("\(model.proposals.count) change\(model.proposals.count == 1 ? "" : "s") waiting for approval…", action: onShowApproval)
                 }
-                row("API Keys…", action: onKeys)
+                row("API keys…", action: onKeys)
                 row("Open backups folder", action: onOpenBackups)
                 Divider().padding(.vertical, 4).padding(.horizontal, 14)
                 row("Quit Tabla Companion", shortcut: "⌘Q", action: onQuit)
@@ -198,14 +198,14 @@ struct ApprovalSheetView: View {
                 Spacer(minLength: 8)
                 Text(expired ? "Expired" : String(format: "%d:%02d", remaining / 60, remaining % 60))
                     .font(.callout.monospacedDigit()).padding(.horizontal, 8).padding(.vertical, 3)
-                    .overlay(Capsule().stroke(Color.secondary.opacity(0.4))).foregroundStyle(.secondary)
+                    .overlay(Capsule().strokeBorder(Color.secondary.opacity(0.4), lineWidth: 1)).foregroundStyle(.secondary)
                     .accessibilityLabel(expired ? "Expired" : "Time left to answer")
             }
             if stale || expired {
                 Text(stale ? "Your tabs changed after this was proposed. Ask again so it is reviewed against your spaces as they are now; this one can no longer be applied."
                            : "This request was not answered within 5 minutes. Ask again to see it here.")
                     .fixedSize(horizontal: false, vertical: true).padding(10).frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color.orange.opacity(0.14), in: RoundedRectangle(cornerRadius: 8)).overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.orange.opacity(0.5)))
+                    .background(Color.orange.opacity(0.14), in: RoundedRectangle(cornerRadius: 8)).overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.orange.opacity(0.5), lineWidth: 1))
             }
             VStack(alignment: .leading, spacing: 0) {
                 ForEach(Array(proposal.summary.enumerated()), id: \.offset) { index, line in
@@ -215,7 +215,7 @@ struct ApprovalSheetView: View {
                         .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 12).padding(.vertical, 8).help(line)
                 }
             }
-            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.secondary.opacity(0.3)))
+            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.secondary.opacity(0.3), lineWidth: 1))
             Text(destructive ? "Nothing is lost for good: you can undo this for 7 days from Tabla's History." : "You can undo this for 7 days from Tabla's History.").font(.callout).foregroundStyle(.secondary)
             HStack {
                 Spacer()

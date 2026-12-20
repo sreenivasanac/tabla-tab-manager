@@ -1,5 +1,5 @@
 import { mkdirSync } from 'node:fs';
-import type { Page } from '@playwright/test';
+import type { Locator, Page } from '@playwright/test';
 import { expect, nameWindow, openWindow, state, test, type Tabla } from './fixtures';
 import { homeOf } from './seed';
 import { useFakeHost, type Scenario } from './native-host';
@@ -43,6 +43,23 @@ async function seed(t: Tabla): Promise<{ windowId: number; inbox: string; home: 
   return { windowId, inbox, home };
 }
 
+/** True when the chosen option's text fits inside the select with room left for the menu arrow. */
+const selectTextFits = (select: Locator) => select.evaluate((el: HTMLSelectElement) => {
+  const style = getComputedStyle(el);
+  const ctx = document.createElement('canvas').getContext('2d')!;
+  ctx.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+  return ctx.measureText(el.selectedOptions[0]!.text).width <= el.clientWidth - 24;
+});
+/** True when a disabled primary button is not filled with the accent colour. */
+const quietWhenDisabled = (button: Locator) => button.evaluate((el) => {
+  const probe = document.createElement('span');
+  probe.style.background = 'var(--accent)';
+  el.parentElement!.append(probe);
+  const accent = getComputedStyle(probe).backgroundColor;
+  probe.remove();
+  return getComputedStyle(el).backgroundColor !== accent;
+});
+
 test('without the Mac app: nothing errors, AI controls say what is missing, search is keyword-only', async ({ tabla }) => {
   mkdirSync(SHOTS, { recursive: true });
   const errors: string[] = [];
@@ -77,7 +94,10 @@ test('without the Mac app: nothing errors, AI controls say what is missing, sear
   await expect(settings.getByText('Phase 2')).toHaveCount(0);
   await expect(settings.getByText('Tab titles and URLs are sent to api.anthropic.com only when you click an AI action.', { exact: false })).toBeVisible();
   await expect(settings.locator('#amodel')).toHaveValue('claude-haiku-5-5');
+  expect(await selectTextFits(settings.locator('#amodel'))).toBe(true);
   await expect(settings.getByRole('button', { name: 'Save and test' })).toBeDisabled();
+  // A disabled primary button is a quiet surface, not the accent colour at half strength.
+  expect(await quietWhenDisabled(settings.getByRole('button', { name: 'Save and test' }))).toBe(true);
   await still(home);
   await home.screenshot({ path: `${SHOTS}/settings-disconnected-dark-1440.png` });
 
@@ -164,6 +184,12 @@ test('with the Mac app: Suggest name, the reorganize preview with undo and a sta
   await expect(row).toBeVisible();
   await expect(row.locator('.mean')).toHaveText('by meaning');
   await expect(search.locator('.hyb')).toHaveText('Hybrid');
+  // At side-panel width only the mark is shown, so the title keeps its room.
+  await home.setViewportSize({ width: 390, height: 844 });
+  await expect(row.locator('.mean .i')).toBeVisible();
+  await expect(row.locator('.mean .hide-390')).toBeHidden();
+  await home.setViewportSize({ width: 1440, height: 900 });
+  await expect(row.locator('.mean .hide-390')).toBeVisible();
   // A keyword match is not marked, and the cursor stays where it was when meaning matches arrive.
   await search.getByRole('combobox').fill('Raft consensus');
   await expect(search.getByRole('option', { name: /Raft consensus explained/ })).toHaveAttribute('aria-selected', 'true');
@@ -208,6 +234,7 @@ test('with the Mac app: Suggest name, the reorganize preview with undo and a sta
   const narrow = panel.getByRole('dialog', { name: 'Settings' });
   await narrow.getByRole('tab', { name: 'AI & Integrations' }).click();
   await expect(narrow.getByText('Connected · 1 profile')).toBeVisible();
+  expect(await selectTextFits(narrow.locator('#amodel'))).toBe(true);
   expect(await panel.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true); // nothing spills sideways
   await still(panel);
   await panel.screenshot({ path: `${SHOTS}/settings-connected-dark-390.png` });

@@ -130,7 +130,7 @@ export function HybridBadge({ merging }: { merging?: boolean }) {
 
 /* ---------- Settings: AI & Integrations (shared pieces; the live pane is in Integrations.tsx) ---------- */
 
-export const ANTHROPIC_MODEL_LABELS: Record<string, string> = { 'claude-haiku-5-5': 'Claude Haiku 5.5 · fastest, about $0.0004 an action', 'claude-sonnet-5-5': 'Claude Sonnet 5.5 · stronger, about $0.007 an action' };
+export const ANTHROPIC_MODEL_LABELS: Record<string, string> = { 'claude-haiku-5-5': 'Haiku 5.5 · about $0.0004 an action', 'claude-sonnet-5-5': 'Sonnet 5.5 · about $0.007 an action' };
 
 export function StatusPill({ tone, children }: { tone: 'ok' | 'err' | 'off' | 'busy' | 'warn'; children: ReactNode }) {
   return <span className={`statpill ${tone}`}>{tone === 'busy' ? <span className="spin" /> : <span className={`led ${tone === 'warn' ? 'warn' : ''}`} />}{children}</span>;

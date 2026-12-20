@@ -111,7 +111,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func showKeys() {
         popover.performClose(nil)
         keysWindow?.close()
-        let window = floatingWindow("API Keys", ApiKeysSheetView(
+        let window = floatingWindow("API keys", ApiKeysSheetView(
             model: model,
             onSave: { [weak self] account, value in
                 // A key the Keychain would not take is reported, and stays in the field to try again.

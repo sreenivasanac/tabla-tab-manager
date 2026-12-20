@@ -149,7 +149,7 @@ It reaches the network only for what you set up in Settings, AI & Integrations, 
 
 Keys and tokens are kept in this browser profile's own storage; they are never written to a backup, a sync item or a log. A Tabla share link loses its key before anything is stored or sent.
 
-The Mac companion keeps a copy of each browser profile's library in `~/Library/Application Support/Tabla/`, one file per profile, and sends nothing anywhere unless you save a Claude or Jev key in its API Keys window (kept in your Keychain). Apple Intelligence and the embeddings used for search run on the Mac.
+The Mac companion keeps a copy of each browser profile's library in `~/Library/Application Support/Tabla/`, one file per profile, and sends nothing anywhere unless you save a Claude or Jev key in its API keys window (kept in your Keychain). Apple Intelligence and the embeddings used for search run on the Mac.
 
 ## Credits and licence
 

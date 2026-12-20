@@ -100,6 +100,8 @@ button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
 .btn.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
 .btn.ghost{background:transparent;border-color:transparent}
 .btn[disabled]{opacity:.5}
+/* A disabled primary button is a quiet surface with readable text, not the accent at half strength (muddy in Dark). */
+.btn.primary[disabled]{background:var(--chip);border-color:var(--border);color:var(--text-muted);opacity:.75}
 .btn.sm{height:28px;padding:0 10px;font-size:12.5px}
 .work{flex:1;min-height:0;overflow-y:auto;padding:26px 32px 24px}
 .tabsec{max-width:960px;margin:0 auto}
