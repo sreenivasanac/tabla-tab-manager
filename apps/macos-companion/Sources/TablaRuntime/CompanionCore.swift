@@ -10,6 +10,8 @@ public struct RuntimeOptions: Sendable {
     public var now: @Sendable () -> Int64
     /// How long the Mac app waits for the extension to answer a request.
     public var requestTimeoutMs: Int
+    /// About how many encoded bytes of another device's changes go to the browser in one request.
+    public var remoteDeltaBatchBytes = Tabla.remoteDeltaBatchBytes
 
     public init(supportDirectory: URL = Tabla.supportDirectory(), icloudDrive: URL? = RuntimeOptions.defaultICloudDrive(), now: @escaping @Sendable () -> Int64 = { Int64(Date().timeIntervalSince1970 * 1000) }, requestTimeoutMs: Int = Tabla.bridgeRpcTimeoutMs) {
         self.supportDirectory = supportDirectory
@@ -495,6 +497,21 @@ public actor CompanionCore {
         if pullAgain.remove(deviceId) != nil { await pullFromFolder(deviceId) }
     }
 
+    /// Sends one batch of another device's changes to the browser and, once it has them, merges them here.
+    private func deliverRemote(_ items: [SyncItem], to deviceId: String) async -> Bool {
+        guard let payload = try? JSON.value(from: JSON.encode(items)), let reply = try? await request(deviceId, type: "library.remoteDelta", payload: ["items": payload]) else { return false }
+        // The library may have moved while the extension answered: merge into what it is now.
+        profiles[deviceId]?.library.apply(items)
+        // The browser's revision after the merge. It moves on every accepted change, also one older
+        // than its newest clock, so an approval given before this merge no longer matches. It only
+        // ever moves forward here: a newer one may have arrived from the browser while this answer was on its way.
+        if let hlc = reply["libraryHlc"]?.stringValue, let current = profiles[deviceId]?.library.libraryHlc, HLC.compare(hlc, current.isEmpty ? nil : current) > 0 {
+            profiles[deviceId]?.library.libraryHlc = hlc
+        }
+        libraryChanged(deviceId)
+        return true
+    }
+
     private func pullOnce(_ deviceId: String) async {
         guard let folder = folderStore(deviceId), let profile = profiles[deviceId], profile.connection != nil else { return }
         let setting = config.folderSync[deviceId]
@@ -508,20 +525,29 @@ public actor CompanionCore {
         }
         incoming.append(contentsOf: folder.readNew(offsets: &offsets))
         var merged = profile.library
-        let changed = merged.apply(incoming)
-        if !changed.isEmpty {
-            let reply: JSONValue
-            do {
-                reply = try await request(deviceId, type: "library.remoteDelta", payload: ["items": try JSON.value(from: JSON.encode(changed))])
-            } catch {
-                return // offsets stay where they were: the same lines are read again on the next pass
-            }
-            // The library may have moved while the extension answered: merge into what it is now.
-            profiles[deviceId]?.library.apply(changed)
-            // The browser's revision after the merge. It moves on every accepted change, also one older
-            // than its newest clock, so an approval given before this merge no longer matches.
-            if let hlc = reply["libraryHlc"]?.stringValue, !hlc.isEmpty { profiles[deviceId]?.library.libraryHlc = hlc }
-            libraryChanged(deviceId)
+        // `apply` reports every step, so an entity edited five times is in there five times. Only where
+        // it ended up is sent.
+        var last: [String: SyncItem] = [:]
+        var order: [String] = []
+        for item in merged.apply(incoming) {
+            let key = "\(item.entityType)/\(item.entityId)"
+            if last[key] == nil { order.append(key) }
+            last[key] = item
+        }
+        let changed = order.compactMap { last[$0] }
+        // A device back after a long time away can have more to hear than fits one transfer, and a
+        // transfer that is refused for its size would be refused again on every retry. So it goes in
+        // batches; each one the browser takes is merged here at once, and is not sent again if a later one fails.
+        var batches: [[SyncItem]] = [[]]
+        var bytes = 0
+        for item in changed {
+            let size = (try? JSON.encode(item).count) ?? 0
+            if bytes + size > options.remoteDeltaBatchBytes, !batches[batches.count - 1].isEmpty { batches.append([]); bytes = 0 }
+            batches[batches.count - 1].append(item)
+            bytes += size
+        }
+        for batch in batches where !batch.isEmpty {
+            guard await deliverRemote(batch, to: deviceId) else { return } // offsets stay: the rest is read again on the next pass
         }
         // While the browser was answering, the person may have picked another folder or turned sync
         // off. What was read belongs to the old folder: its positions must not be written over the new one's.

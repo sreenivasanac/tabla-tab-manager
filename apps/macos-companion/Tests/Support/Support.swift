@@ -20,11 +20,15 @@ public actor FakeAI: AIProviding {
     public func setNothingEmbedded(_ value: Bool) { nothingEmbedded = value }
 
     public func setMoves(_ moves: [AIMove]) { self.moves = moves }
-    public func capabilities() async -> BridgeCapabilities { BridgeCapabilities(foundationModels: true, localEmbeddings: true) }
-    public func suggestSpaceName(_ space: AISpace) async throws -> (title: String, provider: AIProviderName) { (name, .appleIntelligence) }
+    /// Whether this stand-in has an on-device model. Without one it still answers (as a real engine with a cloud key would).
+    public var onDevice = true
+    public func setOnDevice(_ value: Bool) { onDevice = value }
+    public var asked = 0
+    public func capabilities() async -> BridgeCapabilities { BridgeCapabilities(foundationModels: onDevice, localEmbeddings: true, byoLlmConfigured: !onDevice) }
+    public func suggestSpaceName(_ space: AISpace) async throws -> (title: String, provider: AIProviderName) { asked += 1; return (name, onDevice ? .appleIntelligence : .anthropic) }
     /// The Spaces handed to `classify`, as they were handed over.
     public var classified: [AISpace] = []
-    public func classify(_ space: AISpace) async throws -> AIClassification { classified.append(space); return classification }
+    public func classify(_ space: AISpace) async throws -> AIClassification { asked += 1; classified.append(space); return classification }
     public func suggestMoves(in space: AISpace, candidates: [AISpace], mode: AIMoveMode) async throws -> (moves: [AIMove], provider: AIProviderName) {
         (moves.filter { move in space.tabs.contains { $0.id == move.tabId } }, .appleIntelligence)
     }
@@ -55,14 +59,16 @@ public final class Rig: @unchecked Sendable {
     public private(set) var core: CompanionCore
     public private(set) var server: SocketServer?
     private let requestTimeoutMs: Int
+    private let remoteDeltaBatchBytes: Int?
 
-    public init(requestTimeoutMs: Int = 5_000, start: Bool = true) throws {
+    public init(requestTimeoutMs: Int = 5_000, start: Bool = true, remoteDeltaBatchBytes: Int? = nil) throws {
         // Unix socket paths are short: keep the whole rig under /tmp.
         home = URL(fileURLWithPath: "/tmp/tabla-rig-\(UUID().uuidString.prefix(8))", isDirectory: true)
         try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
         socketPath = home.appendingPathComponent("b.sock").path
         self.requestTimeoutMs = requestTimeoutMs
-        core = Rig.makeCore(home: home, clock: clock, ai: ai, requestTimeoutMs: requestTimeoutMs)
+        self.remoteDeltaBatchBytes = remoteDeltaBatchBytes
+        core = Rig.makeCore(home: home, clock: clock, ai: ai, requestTimeoutMs: requestTimeoutMs, batchBytes: remoteDeltaBatchBytes)
         if start { try startServer() }
     }
 
@@ -76,11 +82,13 @@ public final class Rig: @unchecked Sendable {
     public func stopServer(fresh: Bool = false) {
         server?.stop()
         server = nil
-        if fresh { core = Rig.makeCore(home: home, clock: clock, ai: ai, requestTimeoutMs: requestTimeoutMs) }
+        if fresh { core = Rig.makeCore(home: home, clock: clock, ai: ai, requestTimeoutMs: requestTimeoutMs, batchBytes: remoteDeltaBatchBytes) }
     }
 
-    private static func makeCore(home: URL, clock: TestClock, ai: FakeAI, requestTimeoutMs: Int) -> CompanionCore {
-        CompanionCore(options: RuntimeOptions(supportDirectory: home.appendingPathComponent("support"), icloudDrive: nil, now: { clock.now() }, requestTimeoutMs: requestTimeoutMs), ai: ai)
+    private static func makeCore(home: URL, clock: TestClock, ai: FakeAI, requestTimeoutMs: Int, batchBytes: Int?) -> CompanionCore {
+        var options = RuntimeOptions(supportDirectory: home.appendingPathComponent("support"), icloudDrive: nil, now: { clock.now() }, requestTimeoutMs: requestTimeoutMs)
+        if let batchBytes { options.remoteDeltaBatchBytes = batchBytes }
+        return CompanionCore(options: options, ai: ai)
     }
 
     public var supportDirectory: URL { home.appendingPathComponent("support") }
@@ -261,7 +269,13 @@ public final class Peer: @unchecked Sendable {
 
     public func received(_ match: (BridgeMessage) -> Bool) -> Int { condition.withLock { inbox.filter(match).count } }
 
+    private var didClose = false
+
+    /// Ends the connection. Safe to call twice: a second close must do nothing, because by then the
+    /// descriptor's number may belong to another test's socket, which it would shut.
     public func close() {
+        let already = condition.withLock { () -> Bool in defer { didClose = true }; return didClose }
+        if already { return }
         if let process {
             pipes.first?.fileHandleForWriting.closeFile() // closing stdin is how the browser ends the host
             // Signalled by the termination handler set before launch. (`waitUntilExit` spins a run loop

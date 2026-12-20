@@ -1,6 +1,7 @@
 import {
   BRIDGE_BACKOFF_MAX_MS, BRIDGE_BACKOFF_MIN_MS, BRIDGE_CHUNK_RETRIES, BRIDGE_PROTOCOL_VERSION, BRIDGE_RPC_TIMEOUT_MS, NO_BRIDGE_CAPABILITIES, NativeBridgeMessageV1, SCHEMA_VERSION,
   type BridgeCapabilities, type BridgeDomainType, type BridgeErrorCode, type BridgePayloads, type NativeBridgeMessage,
+  redactShareKey,
 } from '@tabla/shared-schema';
 import type { Clock } from '../platform';
 import { ChunkAssembler, chunkFrames, needsChunking, sha256Hex, utf8 } from './chunker';
@@ -127,8 +128,11 @@ export class BridgeClient {
 
   /** Sends one message, in chunks when its JSON is large. */
   private async send(message: NativeBridgeMessage): Promise<boolean> {
-    const bytes = utf8(JSON.stringify(message));
-    if (!needsChunking(bytes.length)) return this.post(message);
+    // The one place a request or an answer becomes bytes. A share link's key is cut from every text
+    // in it here, whatever built the message: no key ever crosses to the Mac app.
+    const text = JSON.stringify(message, (_key, value: unknown) => (typeof value === 'string' ? redactShareKey(value) : value));
+    const bytes = utf8(text);
+    if (!needsChunking(bytes.length)) return this.post(JSON.parse(text) as NativeBridgeMessage);
     const transferId = `x${++this.seq}-${this.host.clock.now()}`;
     const frames = await chunkFrames(bytes, message.type, transferId);
     this.unacked.set(transferId, { frames, attempts: 0 });
@@ -170,6 +174,10 @@ export class BridgeClient {
         return;
       case 'hello':
         if (m.role === 'extension') return; // not ours to answer
+        // Our hello can go out twice (when the port opens, and again when the bridge reports the Mac
+        // app is there), and each is answered. The second answer is the same connection, not a new
+        // one: it must not start a second whole-library send.
+        if (this.state === 'connected') { this.capabilities = m.capabilities; this.version = m.version; return; }
         this.state = 'connected';
         this.backoff = BRIDGE_BACKOFF_MIN_MS;
         this.capabilities = m.capabilities;

@@ -37,6 +37,8 @@ export function AiIntegrations({ focusLog }: { focusLog?: boolean }) {
   const [tested, setTested] = useState<KoshaTestResult | null>(null);
   // The address shown follows what is saved until the person starts typing a different one.
   useEffect(() => { setKoshaUrl((cur) => (cur === '' ? rt.kosha.url : cur)); }, [rt.kosha.url]);
+  // Opening this page asks the worker to look again at what the Mac app holds (a key saved or removed there).
+  useEffect(() => { void rpc({ type: 'GET_SECRET_STATUS' }, { quiet: true }).catch(() => undefined); }, [rpc]);
 
   const companion = rt.companion;
   const status = companion.status;

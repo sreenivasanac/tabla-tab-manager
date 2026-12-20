@@ -181,6 +181,20 @@ Run `5fb1e138b9a7875a53b232de1cc440ff`, build step on branch `t3/native-companio
 9. **Deltas wait while a whole-library send is in progress,** and a refused first send is retried on the same connection.
 10. **Still not done: the Kosha backend change** (decision 11 above). It needs the owner's go-ahead to change `kosha-knowledge-library`, which this run may only read.
 
+### Changed in review round 3
+
+1. **A page resting out of sight whose tab another device re-addressed, removed or moved is moved into a window of its own,** whether it rested in the Vault, a parked group or as a kept pin. It stays listed until it is out, so the window it sat in never saves it as its own, and it is never closed. (Round 2 dropped the listing first and relied on the Vault sweep, which does not look at parked tabs.)
+2. **A remote change of address counts even when only the fragment differs,** and the tab stays out of page matching until it is loaded from its saved address.
+3. **Share-link keys are cut where a bridge message becomes bytes** (`BridgeClient.send`), so snapshots, deltas, AI requests and answers are all covered by one rule.
+4. **A change approved in the Mac app is refused if saving the window first changed the library** (a page went elsewhere after the approval). The person's own preview in Tabla keeps the earlier, lenient rule: they are looking at the live window.
+5. **A verdict is tied to exactly what the model was shown** (Space name, each tab's id, title and whole address), not to the coarse fingerprint used to decide when to look again.
+6. **A whole-Space archive carries the name and colour Kosha knew**, also on retries after the Space was renamed as a Work Space. An archive of tabs that is on its way when the close is undone is not retried.
+7. **`tabla_propose_organization` runs only with Apple Intelligence.** Without it the tool is refused; it never falls back to a Keychain key.
+8. **Field merge walks the field clocks too** (TypeScript and Swift), so the clock of a removal survives when the field is absent on both sides. Three shared vectors were added to `golden-hlc.json`.
+9. **Changes from the sync folder reach the browser in 4 MiB batches, each entity once;** a batch the browser took is not sent again.
+10. **"Back up now" first delivers pending edits to the Mac app;** whole-library sends run one at a time; the Mac app's abilities are asked again during searches and when Settings opens.
+11. **Still not done: the Kosha backend change** (decision 11 above), for the same reason.
+
 ### Live results (this Mac, macOS 26.7.4, Apple Intelligence available)
 
 - `TablaCompanion --smoke-ai`: name a 60-tab Space 3.3 s; classify 0.8–1.0 s; reorganize 60 tabs into 3 existing Spaces 23–26 s (20/20/20, matching the synthetic split); hybrid search for "distributed clock ordering" returned the clock papers first. Cost $0.00.

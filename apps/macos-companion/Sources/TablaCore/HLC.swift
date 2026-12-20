@@ -92,7 +92,8 @@ public enum Merge {
         let localClocks = local["fieldHlcs"]?.objectValue ?? [:]
         let incomingClocks = incoming["fieldHlcs"]?.objectValue ?? [:]
         var clocks = localClocks
-        for key in Set(local.keys).union(incoming.keys) {
+        // A field can be absent and still have a clock (it was removed then): the clocks' keys are walked too.
+        for key in Set(local.keys).union(incoming.keys).union(localClocks.keys).union(incomingClocks.keys) {
             if metaFields.contains(key) || Tabla.localOnlyFieldNames.contains(key) { continue }
             let l = localClocks[key]?.stringValue
             let r = incomingClocks[key]?.stringValue

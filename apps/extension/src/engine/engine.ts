@@ -229,7 +229,8 @@ export class Engine extends EngineCore {
    */
   private async bringIn(windowId: number, space: Space, created: number[], movedIn: number[], broughtIn: BroughtIn): Promise<{ tabMap: Record<string, string>; deferred: string[] }> {
     const records = await this.lib.tabsOf(space.id);
-    const liveEntries = [...this.vaultTabs, ...this.parked].filter(([, e]) => e.spaceId === space.id);
+    // A page that was let go of (its tab changed on another device) is neither bound again nor closed here.
+    const liveEntries = [...this.vaultTabs, ...this.parked].filter(([, e]) => e.spaceId === space.id && !e.detached);
     const tabMap: Record<string, string> = {};
     if (liveEntries.length) {
       const order = new Map(records.map((r, i) => [r.id, i]));
@@ -668,11 +669,17 @@ export class Engine extends EngineCore {
    * destructive commit itself must find. A change from anywhere else in between is therefore
    * caught before anything is closed or removed.
    */
-  private async saveGuarded(windowIds: number[], reason: string, expected: string | undefined): Promise<string | undefined> {
+  private async saveGuarded(windowIds: number[], reason: string, expected: string | undefined, strict = false): Promise<string | undefined> {
     let seen = expected;
     for (const windowId of windowIds) {
       const saved = await this.withWindow(windowId, () => this.saveWindow(windowId, reason, true, { guard: () => this.guard(seen) }));
-      if (seen !== undefined && saved) seen = saved.hlc;
+      if (seen === undefined || !saved) continue;
+      // `strict`: the revision was approved by someone who was not looking at this browser (a change
+      // approved in the Mac app). If saving what is on screen changed the library, a page went
+      // somewhere else after the approval: what would be closed or moved is no longer what was
+      // approved. The save stands, the change is refused, and a new approval is asked for.
+      if (strict && saved.hlc !== seen) throw new RpcError('STALE', 'Your tabs changed after this was approved. Ask again.');
+      seen = saved.hlc;
     }
     return seen;
   }
@@ -975,7 +982,7 @@ export class Engine extends EngineCore {
     const closing = ops.filter((op): op is Extract<McpWriteOp, { op: 'archive_space' | 'delete_space' }> => (op.op === 'archive_space' && op.archived) || op.op === 'delete_space').map((op) => op.spaceId);
     for (const id of closing) { const w = this.windowOfSpace(id); if (w !== undefined) await this.refuseUnsaveable(w, id); }
     // What is on screen is saved first, each save checking the revision the caller saw.
-    const seen = await this.saveGuarded(wins, 'apply-changes', opts.expectedLibraryHlc);
+    const seen = await this.saveGuarded(wins, 'apply-changes', opts.expectedLibraryHlc, opts.origin === 'mcp');
     const tabs = ops.reduce((n, op) => n + (op.op === 'move_tabs' || op.op === 'close_tabs' ? op.tabIds.length : 0), 0);
     const label = ops.length === 1 && ops[0]!.op === 'move_tabs' ? `Move ${tabs} tab${tabs === 1 ? '' : 's'}` : `${ops.length} change${ops.length === 1 ? '' : 's'}${opts.source ? ` from ${opts.source}` : ''}`;
     const touched = new Set<string>();
@@ -1305,7 +1312,7 @@ export class Engine extends EngineCore {
         // With a revision (an undo approved in the Mac app), each save and the undo itself check it,
         // as every other approved change does: nothing from elsewhere lands in between.
         this.guard(req.expectedLibraryHlc);
-        const seen = await this.saveGuarded([...this.bindings.keys()], 'undo', req.expectedLibraryHlc);
+        const seen = await this.saveGuarded([...this.bindings.keys()], 'undo', req.expectedLibraryHlc, true);
         const check = () => this.guard(seen);
         // An operation that finishes in its window after its record is listed (adoption saves its
         // tabs in a second step) holds that window's lock until it is done: undo waits for it, so it

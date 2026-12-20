@@ -28,7 +28,7 @@ private func connected() async throws -> (rig: Rig, peer: Peer) {
 
 private func move(_ n: Int) -> JSONValue { ["op": "move_tabs", "tabIds": .array((0..<n).map { .string("T\($0)") }), "fromSpaceId": "S1", "toSpaceId": "S2"] }
 
-@Suite struct ApprovalGateOverTheSocket {
+@Suite(.serialized) struct ApprovalGateOverTheSocket {
     @Test func fiveTabsApplyAtOnceAndSixNeedApproval() async throws {
         let (rig, peer) = try await connected()
         defer { peer.close(); rig.cleanUp() }
@@ -236,6 +236,22 @@ private func move(_ n: Int) -> JSONValue { ["op": "move_tabs", "tabIds": .array(
         await rig.core.resolveProposal(proposalId, .approve)
         #expect(isReply(classify(background: true)))
         #expect(await rig.core.callTool("tabla_apply_changes", arguments: ["proposalId": .string(proposalId)])["status"] == "applied")
+    }
+
+    /// Review round 3: with no on-device model, the general AI engine falls back to a key in the
+    /// Keychain. A proposal asked for by an MCP caller would then send tabs to a paid service unasked.
+    @Test func proposalsNeverLeaveThisMac() async throws {
+        let (rig, peer) = try await connected()
+        defer { peer.close(); rig.cleanUp() }
+        #expect(await rig.core.callTool("tabla_propose_organization", arguments: ["mode": "auto-name", "spaceIds": ["S1"]])["ok"] == true)
+        let before = await rig.ai.asked
+        #expect(before > 0)
+        await rig.ai.setOnDevice(false) // only a Claude key is there now
+        for mode in ["auto-name", "classify-kind", "move-misplaced", "reorganize"] {
+            let refused = await rig.core.callTool("tabla_propose_organization", arguments: ["mode": .string(mode), "spaceIds": ["S1"]])
+            #expect(refused["ok"] == false && refused["status"] == "unavailable", "\(mode)")
+        }
+        #expect(await rig.ai.asked == before)
     }
 
     @Test func undoThemeAndBadInputAreHandled() async throws {

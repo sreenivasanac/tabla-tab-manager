@@ -22,7 +22,7 @@ private func connected() async throws -> (rig: Rig, peer: Peer) {
 }
 
 /// Checks for the defects found in review round 1.
-@Suite struct ReviewRound1 {
+@Suite(.serialized) struct ReviewRound1 {
     @Test func aBackupFileNeverHoldsAShareLinkKey() async throws {
         let rig = try Rig()
         defer { rig.cleanUp() }
@@ -145,7 +145,7 @@ private func connected() async throws -> (rig: Rig, peer: Peer) {
     }
 }
 
-@Suite struct FolderWatcherTests {
+@Suite(.serialized) struct FolderWatcherTests {
     /// Review round 1: the old watch was on the `ops` directory, which reports files added or
     /// removed. Every ordinary change is a line appended to a file that already exists.
     @Test func aLineAppendedToAnExistingOpsFileIsNoticed() async throws {

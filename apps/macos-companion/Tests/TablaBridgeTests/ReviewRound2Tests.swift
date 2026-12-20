@@ -22,7 +22,7 @@ private func connected() async throws -> (rig: Rig, peer: Peer) {
 }
 
 /// Checks for the defects found in review round 2.
-@Suite struct ReviewRound2 {
+@Suite(.serialized) struct ReviewRound2 {
     /// The Mac app's copy of a Space can be one edit behind the browser's. A verdict about that copy
     /// was recorded by the browser against tabs the model never saw.
     @Test func aClassificationIsAboutTheTabsTheBrowserSent() async throws {

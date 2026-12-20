@@ -20,6 +20,10 @@ const originOf = (url: string): string | undefined => { try { return new URL(url
 /** After a delta the Mac app did not take, the whole library is sent again this much later. */
 const RESYNC_MS = 5_000;
 const STATUS_REFRESH_MS = 60_000;
+/** When Settings is opened, what the Mac app can do is asked again unless it was asked this recently. */
+const STATUS_FRESH_MS = 5_000;
+/** Exactly what a model is shown of a Space: its name and each tab's id, title and address. */
+const inputOf = (space: Pick<Space, 'title'>, tabs: Array<Pick<TabRecord, 'id' | 'title' | 'url'>>): string => JSON.stringify([space.title, tabs.map((t) => [t.id, t.title, t.url]).sort((a, b) => (a[0]! < b[0]! ? -1 : 1))]);
 const PROVIDER_LABEL: Record<string, string> = { 'apple-intelligence': 'Apple Intelligence', anthropic: 'Claude', jev: 'Jev' };
 /** The clocks of a Space's type and of who set it: they change whenever anyone, here or on another device, sets the type. */
 const kindChoice = (s: Space): string => `${s.fieldHlcs.spaceKind ?? ''}|${s.fieldHlcs.spaceKindSource ?? ''}|${s.fieldHlcs.koshaSyncEnabled ?? ''}`;
@@ -119,7 +123,15 @@ export class Integrations {
     }
   }
 
-  private async sendSnapshot(): Promise<void> {
+  /** One whole-library send at a time, in the order asked: a slower, older one can then never arrive last and win. */
+  private sendSnapshot(): Promise<void> {
+    const run = this.snapshots.then(() => this.sendSnapshotNow());
+    this.snapshots = run.catch(() => undefined);
+    return run;
+  }
+  private snapshots: Promise<unknown> = Promise.resolve();
+
+  private async sendSnapshotNow(): Promise<void> {
     // No delta goes out while a snapshot is being built and sent: one that overtook it would be
     // wiped when the (older) snapshot replaces the Mac app's copy. Edits made meanwhile wait in the
     // outbox and follow the snapshot.
@@ -160,16 +172,26 @@ export class Integrations {
     this.scheduleFlush();
   }
 
-  private async flushOutbox(): Promise<void> {
-    if (this.outbox.size === 0 || this.bridge.state !== 'connected' || this.snapshotting > 0) return;
+  /** Resolves to false when edits are still owed to the Mac app afterwards. */
+  private async flushOutbox(): Promise<boolean> {
+    if (this.outbox.size === 0) return true;
+    if (this.bridge.state !== 'connected' || this.snapshotting > 0) return false;
     const items = [...this.outbox.values()];
     this.outbox.clear();
-    try { await this.bridge.request('library.delta', { libraryHlc: this.e.lib.libraryHlc(), items }); } catch (err) {
+    try { await this.bridge.request('library.delta', { libraryHlc: this.e.lib.libraryHlc(), items }); return true; } catch (err) {
       if (!(err instanceof BridgeError)) this.e.p.log('library delta failed', err);
       // Not taken. If the link dropped, the next connection sends everything; if it is still up
       // (the Mac app refused or was slow), the whole library is sent again here until one arrives.
       this.scheduleResync();
+      return false;
     }
+  }
+
+  /** Asks the Mac app again what it can do, unless it was asked within `freshMs`. */
+  private refreshStatusSoon(freshMs: number): void {
+    if (this.bridge.state !== 'connected' || this.e.p.clock.now() - this.statusAt <= freshMs) return;
+    this.statusAt = this.e.p.clock.now();
+    this.e.spawn(this.refreshStatus().catch(() => undefined));
   }
 
   private scheduleResync(): void {
@@ -305,17 +327,17 @@ export class Integrations {
   }
 
   /** Asks for a verdict, and says which tabs it was asked about (`key`): the verdict is for those and no others. */
-  private async classifyWith(provider: AiProviderName, spaceId: string, background = false): Promise<{ result: AiClassifyResult; key: string; choice: string }> {
+  private async classifyWith(provider: AiProviderName, spaceId: string, background = false): Promise<{ result: AiClassifyResult; key: string; choice: string; input: string }> {
     const space = await this.e.lib.get('spaces', spaceId);
     if (!space || space.state === 2) throw new RpcError('NOT_FOUND', 'That space no longer exists.');
     // One read of the tabs gives both the fingerprint and what the model is shown, wherever it runs.
     const tabs = await this.e.lib.tabsOf(spaceId);
-    const [key, choice, mine] = [tabsKey(tabs), kindChoice(space), promptSpace(space, tabs)];
-    if (mine.tabs.length === 0) return { result: { skipped: 'empty', provider }, key, choice };
+    const [key, choice, mine, input] = [tabsKey(tabs), kindChoice(space), promptSpace(space, tabs), inputOf(space, tabs)];
+    if (mine.tabs.length === 0) return { result: { skipped: 'empty', provider }, key, choice, input };
     // The Mac app is given these tabs, not asked to use its own copy: that copy can be an edit behind
     // (a page opened a moment ago), and its verdict would then be about tabs it never saw.
-    if (this.viaMac(provider)) return { result: await this.bridge.request('ai.classifySpace', { spaceId, title: space.title, tabs: tabs.map((t) => ({ id: t.id, title: t.title, url: t.url })), ...(background ? { background: true } : {}) }), key, choice };
-    return { result: provider === 'anthropic' ? await this.anthropic().classify(mine) : await this.jev().classify(mine), key, choice };
+    if (this.viaMac(provider)) return { result: await this.bridge.request('ai.classifySpace', { spaceId, title: space.title, tabs: tabs.map((t) => ({ id: t.id, title: t.title, url: t.url })), ...(background ? { background: true } : {}) }), key, choice, input };
+    return { result: provider === 'anthropic' ? await this.anthropic().classify(mine) : await this.jev().classify(mine), key, choice, input };
   }
 
   /** Writes an AI verdict onto the Space, and mirrors a confident Knowledge verdict to Kosha. */
@@ -324,7 +346,7 @@ export class Integrations {
    * verdict on this Space, so it replaces their earlier choice; unasked, it never does.
    * Resolves to true when the verdict was written.
    */
-  private async applyClassification(spaceId: string, result: AiClassifyResult, key: string, choice: string, manual = false): Promise<boolean> {
+  private async applyClassification(spaceId: string, result: AiClassifyResult, key: string, choice: string, input: string, manual = false): Promise<boolean> {
     const autoSync = result.spaceKind === 'knowledge' && (result.confidence ?? 0) >= JEV_ACCEPT_THRESHOLD && this.kosha.automatic();
     const { result: written } = await this.e.lib.commit(async (w) => {
       const cur = await w.get('spaces', spaceId);
@@ -336,9 +358,11 @@ export class Integrations {
       // Unasked, it also waits for whatever paused the classifier meanwhile: an open reorganize
       // preview, the setting switched off, or the browser shutting down. The Space is looked at again later.
       if (!manual && (this.previewsOpen > 0 || !this.e.settings.autoClassifySpaces || this.e.frozen())) return false;
-      // Checked under the commit lock: if the tabs are no longer the ones the model saw, its answer
-      // is about a different Space. It is dropped, and the Space is looked at again as it is now.
-      if (tabsKey(await this.e.lib.tabsOf(spaceId)) !== key) return false;
+      // Checked under the commit lock, against exactly what the model was shown (names, titles and
+      // whole addresses; `key` is only the coarse fingerprint that decides when to look again): if
+      // anything of it differs now, the answer is about a different Space. It is dropped, and the
+      // Space is looked at again as it is.
+      if (inputOf(cur, await this.e.lib.tabsOf(spaceId)) !== input) return false;
       if (!result.spaceKind) { w.patch('spaces', cur, { spaceKindCheckedKey: key, spaceKindSkipReason: result.skipped === 'guardrail' ? 'the model declined these tabs' : result.skipped === 'unsupported-language' ? 'this language is not supported on-device yet' : 'no tabs' }); return true; }
       w.patch('spaces', cur, {
         spaceKind: result.spaceKind, spaceKindSource: 'ai', spaceKindConfidence: result.confidence, spaceKindRationale: result.rationale, spaceKindProvider: result.provider, spaceKindCheckedKey: key, spaceKindSkipReason: undefined,
@@ -409,8 +433,8 @@ export class Integrations {
     this.classifying = true;
     let again = CLASSIFY_PAUSE_MS;
     try {
-      const { result, key, choice } = await this.classifyWith('apple-intelligence', space.id, true);
-      await this.applyClassification(space.id, result, key, choice);
+      const { result, key, choice, input } = await this.classifyWith('apple-intelligence', space.id, true);
+      await this.applyClassification(space.id, result, key, choice, input);
       await this.e.emit();
     } catch (err) {
       // Busy, offline or failing: leave the Space as it is and come back later.
@@ -435,8 +459,8 @@ export class Integrations {
       case 'AI_SUGGEST_NAME': return this.suggestName(req.spaceId);
       case 'AI_CLASSIFY_SPACE': {
         const provider = this.pick('classify');
-        const { result, key, choice } = await this.run(() => this.classifyWith(provider, req.spaceId));
-        const written = await this.applyClassification(req.spaceId, result, key, choice, true);
+        const { result, key, choice, input } = await this.run(() => this.classifyWith(provider, req.spaceId));
+        const written = await this.applyClassification(req.spaceId, result, key, choice, input, true);
         // The note says what happened, and who answered: a cloud answer is never passed off as on-device.
         const who = PROVIDER_LABEL[result.provider] ?? 'AI';
         await this.e.emit({ message: !written ? 'Not classified: this space changed while it was being looked at. Try again.' : result.spaceKind ? `Classified as ${result.spaceKind === 'knowledge' ? 'Knowledge' : 'Work'} by ${who}` : `Not classified: ${who} would not look at these tabs` });
@@ -455,10 +479,11 @@ export class Integrations {
         if (this.previewsOpen === 0) this.scheduleClassify(CLASSIFY_PAUSE_MS);
         return { ok: true };
       case 'SEARCH_SEMANTIC': {
+        // What the Mac app can do changes while it runs (its language model arrives, a key is saved
+        // in it or removed): it is asked again now and then, whatever it said last time.
+        this.refreshStatusSoon(STATUS_REFRESH_MS);
         // No Mac app, or no on-device embeddings: the page keeps its keyword results. Nothing is sent to a cloud.
         if (!this.providers().localEmbeddings || !req.query.trim()) {
-          // The Mac app may have got its language model since it last said what it can do: ask again, now and then.
-          if (this.bridge.state === 'connected' && this.e.p.clock.now() - this.statusAt > STATUS_REFRESH_MS) { this.statusAt = this.e.p.clock.now(); this.e.spawn(this.refreshStatus().catch(() => undefined)); }
           return { hits: [], mode: 'keyword' } satisfies SemanticSearchResult;
         }
         try { return await this.bridge.request('search.semantic', { query: req.query, limit: req.limit }, 5_000); } catch { return { hits: [], mode: 'keyword' } satisfies SemanticSearchResult; }
@@ -509,7 +534,8 @@ export class Integrations {
         await this.e.emit();
         return this.secretStatus();
       }
-      case 'GET_SECRET_STATUS': return this.secretStatus();
+      // Settings asks this when it opens: the keys the Mac app holds are part of what it shows.
+      case 'GET_SECRET_STATUS': this.refreshStatusSoon(STATUS_FRESH_MS); return this.secretStatus();
       case 'CONFIGURE_FOLDER_SYNC':
         this.status = await this.run(() => this.bridge.request('folderSync.configure', { mode: req.mode }, 300_000)); // a folder picker may stay open a while
         await this.e.emit();
@@ -519,6 +545,10 @@ export class Integrations {
         await this.run(() => this.refreshStatus());
         return this.status?.folderSync;
       case 'COMPANION_BACKUP_NOW': {
+        // The Mac app backs up its own copy of the library: that copy must hold the latest edits first.
+        if (this.outboxTimer) { this.e.p.clock.clearTimeout(this.outboxTimer); this.outboxTimer = undefined; }
+        await this.snapshots;
+        if (!(await this.flushOutbox())) throw new RpcError('UNAVAILABLE', 'The Mac app has not received your latest changes yet. Try again in a moment.');
         const written = await this.run(() => this.bridge.request('backup.write', {}));
         await this.run(() => this.refreshStatus());
         return written;

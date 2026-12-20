@@ -47,6 +47,9 @@ export class FakeCompanion {
     return new Promise((resolve) => { this.waiting.set(id, resolve); this.deliver({ type, id, payload }); });
   }
 
+  /** The Mac app answers a hello once more (the extension's hello can reach it twice on one connection). */
+  helloAgain() { this.deliver({ protocolVersion: 1, type: 'hello', role: 'companion', schemaVersion: 1, deviceId: 'companion', profileLabel: 'Tabla Companion', capabilities: this.capabilities, version: '0.2.0' }); }
+
   of(type: string) { return this.received.filter((m) => m.type === type); }
   /** The Mac app quits. */
   drop() { for (const fn of this.drops) fn(); }

@@ -236,6 +236,11 @@ extension CompanionCore {
         guard let mode = args["mode"]?.stringValue, ["auto-name", "move-misplaced", "reorganize", "classify-kind"].contains(mode) else {
             throw ToolFailure(status: "bad_request", message: "mode is auto-name, move-misplaced, reorganize or classify-kind")
         }
+        // This tool says it runs on this Mac, and its caller is a program, not the person: it never
+        // falls back to a key in the Keychain, which would send tab titles and addresses to a paid service.
+        guard await ai.capabilities().foundationModels else {
+            throw ToolFailure(status: "unavailable", message: "tabla_propose_organization runs on this Mac with Apple Intelligence, which is not available here. Nothing was sent anywhere.")
+        }
         let wanted = (args["spaceIds"]?.arrayValue ?? []).compactMap(\.stringValue)
         let all = library.spaces(includeArchived: false)
         // Without a list, a handful of Spaces: each one is a model call.

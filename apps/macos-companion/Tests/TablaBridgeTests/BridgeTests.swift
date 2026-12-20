@@ -8,6 +8,11 @@ private func isStatus(_ status: String) -> (BridgeMessage) -> Bool { { $0 == .br
 private func isHello(_ message: BridgeMessage) -> Bool { if case .hello = message { true } else { false } }
 
 /// These tests start the real `tabla-bridge` binary and talk to it over its stdio, as a browser does.
+// Every test here talks to a socket with calls that wait on a thread. Swift Testing runs tests in
+// parallel on a pool with one thread per core. When more tests wait at once than there are threads,
+// none is left for the Mac app's side to answer them, and they all time out together (seen at 20
+// tests on 14 cores). So each suite here and in TablaMCPTests runs its tests one after another;
+// suites still run side by side.
 @Suite(.serialized) struct RealBridge {
     @Test func aFiveMegabyteLibraryCrossesTheBridgeInChunksAndIsVerified() async throws {
         let rig = try Rig()
@@ -145,7 +150,7 @@ extension BridgeMessage {
     var payloadForTest: JSONValue { if case .domain(_, _, let payload) = self { payload } else { .null } }
 }
 
-@Suite struct TwoProfiles {
+@Suite(.serialized) struct TwoProfiles {
     @Test func twoBrowserProfilesNeverSeeEachOthersLibrarySearchChangesOrBackups() async throws {
         let rig = try Rig()
         defer { rig.cleanUp() }

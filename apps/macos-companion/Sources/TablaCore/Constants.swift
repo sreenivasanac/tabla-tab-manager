@@ -18,6 +18,8 @@ public enum Tabla {
     /// A message whose JSON is larger than this (200 KiB) is sent in chunks.
     public static let bridgeChunkThresholdBytes = 204_800
     public static let bridgeMaxTransferBytes = 33_554_432
+    /// Changes from the sync folder go to the browser in batches of about this many encoded bytes, far under the transfer limit.
+    public static let remoteDeltaBatchBytes = 4_194_304
     public static let bridgeTransferTimeoutMs = 30_000
     public static let bridgeChunkRetries = 2
     public static let bridgeRpcTimeoutMs = 60_000

@@ -149,25 +149,28 @@ export class Library {
   async commit<T>(fn: (w: Writer) => Promise<T> | T, opts: CommitOptions = {}): Promise<{ result: T; batchId?: string }> {
     return this.p.locks.request(LOCK.commit, async () => {
       const w = new Writer(this);
-      // Every write mints a clock value. If the work is then refused or fails, nothing was written,
-      // so the clock goes back too: the library's revision must only move when the library did.
+      // Every write mints a clock value. If the work is then refused or fails, or the database does
+      // not take the transaction, nothing was written, so the clock goes back too: the library's
+      // revision must only move when the library did.
       const clock = this.hlc.state();
-      let result: T;
-      try { result = await fn(w); } catch (err) { this.hlc.restore(clock); throw err; }
-      if (w.ops.size === 0 && w.meta.size === 0) return { result };
-      const now = this.p.clock.now();
+      let result!: T;
       let batchId: string | undefined;
-      const tx = this.db.transaction(['spaceGroups', 'spaces', 'tabs', 'tabGroups', 'undoJournal', 'meta'], 'readwrite');
-      for (const { store, post } of w.ops.values()) void tx.objectStore(store).put(post as never);
-      if (opts.undoLabel && w.ops.size) {
-        batchId = newId(now); // monotonic, so two commits in one millisecond still list newest first
-        const ops: UndoOp[] = [...w.ops.values()].map(({ store, pre, post }) => ({ store, id: post.id, pre: pre as Record<string, unknown> | null, post: post as Record<string, unknown> }));
-        const row: UndoRow = { batchId, at: now, expiresAt: now + UNDO_RETENTION_DAYS * DAY_MS, label: opts.undoLabel, ops, windowContext: opts.windowContext };
-        void tx.objectStore('undoJournal').put(row);
-      }
-      for (const [k, v] of w.meta) void tx.objectStore('meta').put(v, k);
-      if (w.ops.size) void tx.objectStore('meta').put(this.libraryHlc(), 'libraryHlc');
-      await tx.done;
+      try {
+        result = await fn(w);
+        if (w.ops.size === 0 && w.meta.size === 0) return { result };
+        const now = this.p.clock.now();
+        const tx = this.db.transaction(['spaceGroups', 'spaces', 'tabs', 'tabGroups', 'undoJournal', 'meta'], 'readwrite');
+        for (const { store, post } of w.ops.values()) void tx.objectStore(store).put(post as never);
+        if (opts.undoLabel && w.ops.size) {
+          batchId = newId(now); // monotonic, so two commits in one millisecond still list newest first
+          const ops: UndoOp[] = [...w.ops.values()].map(({ store, pre, post }) => ({ store, id: post.id, pre: pre as Record<string, unknown> | null, post: post as Record<string, unknown> }));
+          const row: UndoRow = { batchId, at: now, expiresAt: now + UNDO_RETENTION_DAYS * DAY_MS, label: opts.undoLabel, ops, windowContext: opts.windowContext };
+          void tx.objectStore('undoJournal').put(row);
+        }
+        for (const [k, v] of w.meta) void tx.objectStore('meta').put(v, k);
+        if (w.ops.size) void tx.objectStore('meta').put(this.libraryHlc(), 'libraryHlc');
+        await tx.done;
+      } catch (err) { this.hlc.restore(clock); throw err; }
       for (const { store, post } of w.ops.values()) (this.changed[store] as Map<string, AnyEntity>).set(post.id, post);
       if (w.ops.size) {
         const event: CommitEvent = { ops: [...w.ops.values()], origin: opts.origin ?? 'engine', batchId, undoLabel: opts.undoLabel, undoOf: opts.undoOf };

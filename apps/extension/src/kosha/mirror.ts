@@ -7,7 +7,7 @@ import type { CommitEvent, Library } from '../storage/library';
 
 type Kind = KoshaCaptureEnvelope['kind'];
 /** A send waiting to go out (or to be retried). Kept in the database so a worker restart loses none. */
-interface QueuedSend { id: string; kind: Kind; spaceId: string; /** For an archive of tabs: each tab as it last was in this Space. */ items?: Left[]; attempts: number; nextAt: number; /** Asked for by the person ("Sync now"): sent even while automatic syncing is off. */ explicit?: true }
+interface QueuedSend { id: string; kind: Kind; spaceId: string; /** For the archive of a whole Space: the Space as Kosha knew it, when it stopped being mirrored. */ was?: { title: string; color: Space['color']; byAi: boolean }; /** For an archive of tabs: each tab as it last was in this Space. */ items?: Left[]; attempts: number; nextAt: number; /** Asked for by the person ("Sync now"): sent even while automatic syncing is off. */ explicit?: true }
 /** Tabs a person took out of a Knowledge Space, waiting out the undo window before Kosha is told. */
 interface PendingArchive { id: string; spaceId: string; items: Left[]; fireAt: number }
 /**
@@ -68,7 +68,7 @@ export class KoshaMirror {
     const m = <T>(k: string) => this.lib.getMeta<T>(k);
     // An archive saved by an earlier build named its tabs by id only. It is dropped: what it would
     // send can only be read from where those tabs are now, which is the very thing never to send.
-    this.queue = ((await m<QueuedSend[]>('koshaQueue')) ?? []).filter((q) => q.kind !== 'space_archive_items' || Array.isArray(q.items));
+    this.queue = ((await m<QueuedSend[]>('koshaQueue')) ?? []).filter((q) => (q.kind !== 'space_archive_items' || Array.isArray(q.items)) && (q.kind !== 'space_archive' || !!q.was));
     this.pending = ((await m<PendingArchive[]>('koshaPendingArchives')) ?? []).filter((x) => Array.isArray(x.items));
     this.log = (await m<KoshaLogEntry[]>('koshaSyncLog')) ?? [];
     this.unsupported = (await m<boolean>('koshaServerUnsupported')) ?? false;
@@ -130,7 +130,9 @@ export class KoshaMirror {
       this.pending = this.pending.map((x) => ({ ...x, items: x.items.filter((i) => back.get(i.tabId) !== x.spaceId) })).filter((x) => x.items.length > 0);
       // An archive already past its window but not delivered yet (the server was down) is withdrawn
       // the same way. Left queued, it would go out the moment the tab is closed again, inside the new undo window.
-      for (const q of this.queue) if (q.kind === 'space_archive_items' && q !== this.sending) q.items = (q.items ?? []).filter((i) => back.get(i.tabId) !== q.spaceId);
+      // The one on its way this moment is withdrawn too: its request cannot be called back, but if
+      // it fails there must be nothing left of the restored tab to try again with (see drain).
+      for (const q of this.queue) if (q.kind === 'space_archive_items') q.items = (q.items ?? []).filter((i) => back.get(i.tabId) !== q.spaceId);
       this.queue = this.queue.filter((q) => q.kind !== 'space_archive_items' || q === this.sending || (q.items ?? []).length > 0);
     }
     if (!this.automatic()) { await this.persist(); this.arm(); return; }
@@ -144,7 +146,11 @@ export class KoshaMirror {
           // Back to Work, archived or deleted: the whole Space leaves Kosha, and nothing about it is still owed.
           this.pending = this.pending.filter((x) => x.spaceId !== post.id);
           this.queue = this.queue.filter((x) => x.spaceId !== post.id);
+          // Kosha is told under the name it knows. What the Space is called or coloured afterwards, as a
+          // Work Space, is not Kosha's to learn from a retry.
           this.enqueue('space_archive', post.id);
+          const queued = this.queue.at(-1)!;
+          if (queued.kind === 'space_archive' && queued.spaceId === post.id) queued.was = { title: pre!.title, color: pre!.color, byAi: pre!.spaceKindSource === 'ai' };
         } else if (byPerson && mirrored(post) && (!mirrored(pre) || pre!.title !== post.title || pre!.color !== post.color)) {
           if (!mirrored(pre)) this.announce.add(post.id);
           // Mirrored again: an archive of it that never went out is no longer wanted.
@@ -234,6 +240,8 @@ export class KoshaMirror {
       this.sending = next;
       let outcome: 'ok' | 'dropped' | 'retry';
       try { outcome = await this.send(next); } finally { this.sending = undefined; }
+      // Every tab of this archive was brought back while it was on its way: nothing is left to retry.
+      if (outcome === 'retry' && next.kind === 'space_archive_items' && (next.items ?? []).length === 0) outcome = 'dropped';
       if (outcome === 'retry') {
         next.attempts += 1;
         const base = Math.min(SYNC_RETRY_BASE_MS * 2 ** (next.attempts - 1), SYNC_RETRY_MAX_MS);
@@ -270,7 +278,7 @@ export class KoshaMirror {
     if (!space || space.isTemporary) return null;
     if (q.kind === 'space_upsert' && !mirrored(space)) return null;
     // Checked again at every try: an archive that failed earlier must not go out after the Space or the tab came back.
-    if (q.kind === 'space_archive' && mirrored(space)) return null;
+    if (q.kind === 'space_archive' && (mirrored(space) || !q.was)) return null;
     if (q.kind === 'space_archive_items' && !mirrored(space)) return null;
     const now = new Date(this.p.clock.now()).toISOString();
     let tabs: Left[] = [];
@@ -284,7 +292,7 @@ export class KoshaMirror {
       .filter((t) => /^https?:\/\//i.test(t.url))
       .map((t) => { const url = redactShareKey(t.url); return { tabId: t.tabId, url, strictUrlKey: redactShareKey(t.strictUrlKey), title: redactShareKey(t.title), capturedAt: now }; });
     if (q.kind === 'space_archive_items' && items.length === 0) return null;
-    const built = { source: 'tabla' as const, kind: q.kind, meta: { captured_at: now, client: BRAND.clientId, schema_version: SCHEMA_VERSION }, payload: { spaceId: space.id, spaceTitle: redactShareKey(space.title), spaceColor: space.color, spaceKindSource: space.spaceKindSource === 'ai' ? 'ai' as const : 'user' as const, items } };
+    const built = { source: 'tabla' as const, kind: q.kind, meta: { captured_at: now, client: BRAND.clientId, schema_version: SCHEMA_VERSION }, payload: { spaceId: space.id, spaceTitle: redactShareKey(q.was?.title ?? space.title), spaceColor: q.was?.color ?? space.color, spaceKindSource: (q.was ? q.was.byAi : space.spaceKindSource === 'ai') ? 'ai' as const : 'user' as const, items } };
     // The schema is the last gate: an envelope that still carries a share key is never sent.
     const checked = KoshaCaptureEnvelopeV1.safeParse(built);
     return checked.success ? checked.data : null;
