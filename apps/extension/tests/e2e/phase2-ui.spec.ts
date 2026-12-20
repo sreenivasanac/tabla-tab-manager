@@ -142,6 +142,19 @@ test('with the Mac app: Suggest name, the reorganize preview with undo and a sta
   await expect(home.locator('.titlerow h1')).toHaveText('Inbox');
 
   // Reorganize: moves grouped by the existing Space they go to.
+  // By keyboard first: the menu button, Enter, arrow keys to the item, Enter. Escape, once the moves
+  // are shown, puts focus back on the menu button and not on the page body.
+  const menuButton = home.getByRole('button', { name: 'Space menu' }).last();
+  await menuButton.focus();
+  await home.keyboard.press('Enter');
+  const reorganizeItem = home.getByRole('menuitem', { name: 'Reorganize tabs…' });
+  for (let i = 0; i < 30 && !(await reorganizeItem.evaluate((el) => el.classList.contains('on'))); i++) await home.keyboard.press('ArrowDown');
+  await home.keyboard.press('Enter');
+  await expect(home.getByRole('dialog', { name: 'Reorganize Inbox' }).locator('.rg').first()).toBeVisible();
+  await home.keyboard.press('Escape');
+  await expect(home.getByRole('dialog', { name: 'Reorganize Inbox' })).toHaveCount(0);
+  await expect(menuButton).toBeFocused();
+
   await home.getByRole('button', { name: 'Space menu' }).last().click();
   await home.getByRole('menuitem', { name: 'Reorganize tabs…' }).click();
   const modal = home.getByRole('dialog', { name: 'Reorganize Inbox' });

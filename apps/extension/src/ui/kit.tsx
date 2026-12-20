@@ -86,6 +86,10 @@ export function Menu({ anchor, items, onClose, width = 250, align = 'left', labe
     if (typeof it !== 'object' || !('label' in it) || it.disabled) return;
     if (it.submenu) { setStack([...stack, it.submenu]); setActive(-1); return; }
     onClose();
+    // Focus goes back to what opened the menu before the item runs. Whatever the item then opens (a
+    // dialog) takes that as the place to return focus to when it closes; left on the vanishing
+    // menu, focus would end up on the page body.
+    (opener.current as HTMLElement | null)?.focus?.();
     it.onSelect?.();
   };
   const onKey = (e: ReactKeyboardEvent) => {
