@@ -2,7 +2,7 @@ import { ulid } from 'ulid';
 import {
   ALARM, BRAND, DEFAULT_SETTINGS, DEFAULT_THEME_ID, HOME_TAB_REPIN_MAX, HOME_TAB_REPIN_WINDOW_MS, LOCK, NEW_WINDOW_CLASSIFY_FIRST_MS, NEW_WINDOW_CLASSIFY_MS,
   REBIND_COVERAGE, REBIND_POST_BOOT_COVERAGE, SAVE_DEBOUNCE_MS, SCHEMA_VERSION, SHUTDOWN_EARLY_CHECK_MS, SHUTDOWN_FREEZE_MS, SOFT_CLOSE_MS, STARTUP_MAX_MS, STARTUP_QUIET_MS,
-  SWITCH_QUEUE_WATCHDOG_MS, MAX_URL_LENGTH, PARKED_GROUP_MARKER, SettingsSchema, isNewTabUrl, isRealWebsite, looseUrlKey, redactShareKey, smartSessionTitle, strictUrlKey,
+  SWITCH_QUEUE_WATCHDOG_MS, MAX_URL_LENGTH, PARKED_GROUP_MARKER, SettingsSchema, fromSyncItem, mergeEntity, isNewTabUrl, isRealWebsite, looseUrlKey, redactShareKey, smartSessionTitle, strictUrlKey,
   type BackupStatus, type BindingView, type FirstRunOffer, type FullState, type RuntimeView, type Settings, type SnapshotTab, type SnapshotTabGroup, type Space, type StatePatch,
   type TabGroupRecord, type TabRecord, type ThemeConfig, type UiIntent, type UndoToast, type VaultSpaceView,
 } from '@tabla/shared-schema';
@@ -23,6 +23,12 @@ export interface Binding {
   tabMap: Record<string, string>;
   /** Saved tabs of the Space that are not loaded in the window. */
   deferredTabIds: string[];
+  /**
+   * Not-loaded tabs whose address another device set. Until one is loaded from its saved address, no
+   * page already open is taken to be it, however alike the two addresses are (they may differ in the
+   * fragment only): that page would be saved over the address that was just accepted.
+   */
+  remoteAddressed?: string[];
   /** Saved tabs the shrink guard refused to drop; kept until the person chooses. */
   heldRemovals?: string[];
   shrink?: { from: number; to: number };
@@ -30,7 +36,7 @@ export interface Binding {
   homeTabId?: number;
   updatedAt: number;
 }
-export interface VaultEntry { spaceId: string; tabId: string }
+export interface VaultEntry { spaceId: string; tabId: string; /** Let go of by a change from another device: about to be moved into a window of its own. Until then it stays listed, so no Space takes it in. */ detached?: true }
 /** Where a browser tab belongs right now: in its Space's own window, in the Vault, or parked in another window. */
 export interface TabOwner { spaceId: string; tabId: string; where: 'window' | 'vault' | 'parked' }
 /** A binding kept for a short while after its window closed (see SOFT_CLOSE_MS). */
@@ -405,9 +411,19 @@ export class EngineCore {
     }
     return {
       ...(await this.previousTab(byId)),
+      ...this.integrationsView(),
       bindings, vault: { windowId: this.vaultWindowId, spaces: vault }, settings: this.settings, themeConfig: this.themeConfig,
       recoveryPending: this.recoveryPending, restoring: this.restoring, backup: this.backupStatus, firstRunOffer: offer,
       lastActiveContentTabByWindow: this.lastActive, profileLabel: this.profileLabel, deviceId8: this.lib.deviceId8, libraryHlc: this.lib.libraryHlc(), storage: this.storageInfo,
+    };
+  }
+
+  /** The Mac companion, AI and Kosha part of the view. The engine fills it in; on its own the core has none of them. */
+  protected integrationsView(): Pick<RuntimeView, 'companion' | 'ai' | 'kosha'> {
+    return {
+      companion: { state: 'disconnected' },
+      ai: { providers: { appleIntelligence: false, anthropic: false, jev: false, localEmbeddings: false }, can: {}, anthropicModel: this.settings.anthropicModel, keysInMacApp: { anthropic: false, jev: false }, permissionRemoved: [] },
+      kosha: { url: this.settings.koshaUrl, tokenSaved: false, state: 'unset', autoSync: this.settings.koshaAutoSync, pending: 0, log: [] },
     };
   }
 
@@ -623,6 +639,7 @@ export class EngineCore {
    * never closed: closing the Vault later cannot lose it.
    */
   async sweepVaultStrays(): Promise<void> {
+    await this.releaseDetached(); // any left over from a worker that stopped half-way
     if (this.vaultWindowId === null || this.fences.size > 0) return;
     const tabs = (await soft(() => this.c.tabs.query({ windowId: this.vaultWindowId! }))) ?? [];
     const strays = tabs.filter((t) => !this.isVaultSentinel(t) && !this.vaultTabs.has(t.id!) && !isNewTabUrl(this.tabUrl(t)));
@@ -1052,6 +1069,108 @@ export class EngineCore {
     }, SAVE_DEBOUNCE_MS));
   }
 
+  /**
+   * Merges changes that arrived from another device (through the Mac app's sync folder) into the
+   * library, field by field. An open window is the source of truth for its Space, and the next
+   * autosave removes any saved tab it does not see in the window; so, in the same commit, a tab
+   * another device added to a Space that is bound here (to a window, or to one that just closed) is
+   * marked "saved, not loaded" for that binding, and a tab another device removed is let go of.
+   * No browser tab is ever opened or closed by this: a page that is on screen stays on screen.
+   */
+  async applyRemoteDelta(items: unknown[]): Promise<{ applied: number; libraryHlc: string; acceptedKeys: string[] }> {
+    let applied = 0;
+    let detached = false;
+    const acceptedKeys: string[] = [];
+    const syncType = { spaceGroups: 'group', spaces: 'space', tabs: 'tab', tabGroups: 'tabGroup' } as const;
+    await this.lib.commit(async (w) => {
+      const touched: TabRecord[] = [];
+      const readdressed = new Set<string>();
+      for (const raw of items) {
+        const parsed = fromSyncItem(raw);
+        if (!parsed) continue; // damaged or encrypted: skipped, never written
+        const { store, entity } = parsed;
+        acceptedKeys.push(`${syncType[store]}/${entity.id}`);
+        this.lib.hlc.receive(entity.hlc);
+        const local = await w.get(store, entity.id);
+        const merged = local ? mergeEntity(local as never, entity as never) : entity;
+        if (local && JSON.stringify(merged) === JSON.stringify(local)) continue;
+        w.putRaw(store, merged as never, (local ?? null) as never);
+        applied += 1;
+        if (store === 'tabs') {
+          touched.push(merged as TabRecord);
+          // The other device pointed this tab at another page. A page on screen here still shows the
+          // old one: it is let go of (the next save keeps it as a tab of its own) and the saved tab
+          // waits as "not loaded" with its new address, instead of being overwritten by the old page.
+          // The whole address is compared, fragment included: on a hash-routed site that is another document.
+          if (local && (local as TabRecord).url !== (merged as TabRecord).url) readdressed.add(entity.id);
+        }
+      }
+      // The library's revision is what an approval is tied to. A merged field can be older than the
+      // newest clock seen here, so receiving it alone may leave the revision where it was: every
+      // accepted change moves it.
+      if (applied) this.lib.hlc.tick();
+      if (touched.length === 0) return;
+      // A page resting in the Vault, a parked group or as a kept pin, whose tab now points elsewhere
+      // or is no longer in its Space (removed or moved on the other device), is let go of as well:
+      // switching back would otherwise bind it again and save the old page over the new address, or
+      // close it for want of a saved tab. It is only marked here. It stays listed until it has been
+      // moved into a window of its own (below), so the window it sits in never takes it for its own.
+      const byId = new Map(touched.map((t) => [t.id, t]));
+      for (const registry of [this.vaultTabs, this.parked]) for (const e of registry.values()) {
+        const now = byId.get(e.tabId);
+        if (now && (readdressed.has(e.tabId) || now.state !== 0 || now.spaceId !== e.spaceId)) { e.detached = true; detached = true; }
+      }
+      const holders: Array<{ spaceId: string; deferredTabIds: string[]; tabMap?: Record<string, string>; remoteAddressed?: string[] }> = [...this.bindings.values(), ...this.softClosed];
+      for (const tab of touched) {
+        for (const b of holders) {
+          const here = tab.state === 0 && tab.spaceId === b.spaceId;
+          if (b.tabMap && readdressed.has(tab.id)) {
+            for (const [cid, rid] of Object.entries(b.tabMap)) if (rid === tab.id) delete b.tabMap[cid];
+            if (tab.state === 0 && tab.spaceId === b.spaceId) b.remoteAddressed = [...new Set([...(b.remoteAddressed ?? []), tab.id])];
+          }
+          const loaded = b.tabMap ? Object.values(b.tabMap).includes(tab.id) : false;
+          if (here) {
+            if (!loaded && !b.deferredTabIds.includes(tab.id)) b.deferredTabIds = [...b.deferredTabIds, tab.id];
+          } else {
+            // Deleted, archived away or moved to another Space on the other device.
+            b.deferredTabIds = b.deferredTabIds.filter((id) => id !== tab.id);
+            if (b.tabMap) for (const [cid, rid] of Object.entries(b.tabMap)) if (rid === tab.id) delete b.tabMap[cid];
+          }
+        }
+      }
+      this.persistRuntime(w);
+    }, { origin: 'sync' });
+    if (detached) await this.releaseDetached();
+    if (applied) await this.emit();
+    return { applied, libraryHlc: this.lib.libraryHlc(), acceptedKeys };
+  }
+
+  /**
+   * Pages a change from another device let go of (see applyRemoteDelta) are moved, together, into a
+   * window of their own, where they are tracked like any new window. Never closed: one may hold
+   * unsaved work. Only once a page is out is it dropped from its registry.
+   */
+  async releaseDetached(): Promise<void> {
+    const gone = [...this.vaultTabs, ...this.parked].filter(([, e]) => e.detached);
+    if (gone.length === 0) return;
+    let home: number | undefined;
+    for (const [cid] of gone) {
+      const t = await soft(() => this.c.tabs.get(cid));
+      if (t) {
+        const kept = this.parked.get(cid);
+        if (kept && !kept.pin) await soft(() => this.c.tabs.ungroup(cid));
+        if (home === undefined) {
+          const win = await soft(() => this.c.windows.create({ tabId: cid, focused: false }));
+          if (win?.id === undefined) continue; // still listed: tried again at the next sweep
+          home = win.id;
+        } else if (!(await soft(() => this.c.tabs.move(cid, { windowId: home!, index: -1 })))) continue;
+      }
+      this.vaultTabs.delete(cid);
+      this.parked.delete(cid);
+    }
+    await this.persistRuntime();
+  }
+
   /** Hook for work that follows a successful save (the first backup). */
   protected afterSave(): void { /* overridden */ }
 
@@ -1129,7 +1248,12 @@ export class EngineCore {
       await this.syncGroups(b.spaceId, tabs, w);
       await this.syncSplits(b, tabs, records);
       const live = tabs.map((t) => this.toLive(t));
-      const plan = planReconcile(live, records, b.tabMap, new Set(b.deferredTabIds));
+      // A tab whose address came from another device and that is not loaded yet takes no part in the
+      // matching: it stays as saved, and the page that used to show it is saved as a tab of its own.
+      const loadedIds = new Set(Object.values(b.tabMap));
+      const apart = new Set((b.remoteAddressed ?? []).filter((id) => !loadedIds.has(id)));
+      b.remoteAddressed = apart.size ? [...apart] : undefined;
+      const plan = planReconcile(live, records.filter((r) => !apart.has(r.id)), b.tabMap, new Set(b.deferredTabIds));
       // After a restart, pages that did not come back are kept as not loaded, never dropped.
       if (opts.missingAsDeferred && plan.removed.length) { b.deferredTabIds = [...new Set([...b.deferredTabIds, ...plan.removed])]; plan.removed = []; }
       // Tab-loss guard. Tabs seen closing are removed; tabs that vanished unseen are held back
@@ -1293,15 +1417,26 @@ export class EngineCore {
   async syncBackgroundTab(chromeTabId: number, known?: Tab, entry?: { tabId: string }): Promise<boolean> {
     // `entry` names the saved tab for a tab that is in no registry yet (one about to be closed out of its window).
     const e = entry ?? this.vaultTabs.get(chromeTabId) ?? this.parked.get(chromeTabId);
-    if (!e) return false;
+    // A page let go of no longer speaks for its saved tab: that tab's address came from another device.
+    if (!e || (e as VaultEntry).detached) return false;
     const t = known ?? (await soft(() => this.c.tabs.get(chromeTabId)));
     const rec = await this.lib.get('tabs', e.tabId);
     if (!t || !rec || rec.state !== 0) return false;
     const url = this.tabUrl(t);
     if (url === rec.url || isNewTabUrl(url)) return true;
     if (url.length > MAX_URL_LENGTH) return false;
-    await this.lib.commit(async (w) => { const cur = await w.get('tabs', rec.id); if (cur) w.patch('tabs', cur, { url, strictUrlKey: strictUrlKey(url), looseUrlKey: looseUrlKey(url), title: redactShareKey(t.title ?? cur.title).slice(0, 2048) }); });
-    return true;
+    let saved = false;
+    await this.lib.commit(async (w) => {
+      const cur = await w.get('tabs', rec.id);
+      // While this waited for its turn, another device may have set the tab's address (the page is
+      // then let go of) or removed the tab: the page's old address must not be written over that.
+      // A listed page is told by its mark; a page named by the caller (`entry`) has none, so its tab's
+      // address is compared. (Comparing it for listed pages too would drop the second of two quick navigations.)
+      if (!cur || cur.state !== 0 || (e as VaultEntry).detached || (entry && cur.url !== rec.url)) return;
+      w.patch('tabs', cur, { url, strictUrlKey: strictUrlKey(url), looseUrlKey: looseUrlKey(url), title: redactShareKey(t.title ?? cur.title).slice(0, 2048) });
+      saved = true;
+    });
+    return saved;
   }
 
   /** The Home Tab guard looks at the live tabs, so it works the same after a worker restart. */

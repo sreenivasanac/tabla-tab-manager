@@ -1,0 +1,110 @@
+/* Phase 2 (AI, search by meaning, Kosha, Mac companion) on top of base.css and app.css.
+   ThemeSchemaV1 tokens only; no text-transform. */
+
+/* Suggest name: a pill that can be busy, and a tooltip that names what is missing */
+.pill .spin{width:11px;height:11px;border-width:1.5px}
+.pill.busy{color:var(--text);cursor:progress}
+.tipwrap{position:relative;display:inline-flex}
+.tip{position:absolute;z-index:31;top:calc(100% + 6px);left:0;width:max-content;max-width:260px;padding:6px 9px;border-radius:6px;background:var(--text);color:var(--canvas);font-size:12px;line-height:1.35;box-shadow:var(--mode-shadow);white-space:normal}
+.titlerow input.ed.sugg-ed{flex:0 1 560px}
+.titlerow .sugg{font-size:12.5px;color:var(--text-muted);white-space:nowrap}
+.titlerow .sugg b{font-weight:500;color:var(--text)}
+
+/* Space type popover: what the AI decided, and the Kosha mirror state */
+.aiwhy{margin-top:10px;padding:10px 12px;border-radius:8px;background:var(--chip);display:flex;flex-direction:column;gap:4px}
+.aiwhy .by{display:flex;align-items:center;gap:6px;font-weight:500}
+.aiwhy .by .i{color:var(--accent)}
+.aiwhy p{color:var(--text-muted);font-size:12.5px;line-height:1.45;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.aiwhy .conf{font-size:12px;color:var(--text-muted)}
+.ksync{display:flex;align-items:center;gap:8px;margin-top:10px;font-size:12.5px;color:var(--text-muted)}
+.ksync .sp{flex:1}
+
+/* Reorganize: moves grouped by the Space they go to */
+.rmodal{position:absolute;z-index:30;left:50%;top:50%;transform:translate(-50%,-50%);width:640px;max-width:calc(100vw - 32px);max-height:min(720px,calc(100vh - 48px));display:flex;flex-direction:column;background:var(--surface-raised);border:1px solid var(--border);border-radius:12px;box-shadow:var(--mode-shadow);overflow:hidden}
+.rm-h{display:flex;align-items:flex-start;gap:12px;padding:18px 18px 14px 20px;border-bottom:1px solid var(--border)}
+.rm-h .tx{flex:1;min-width:0}
+.rm-h h2{font-size:16px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rm-h .by{display:flex;align-items:flex-start;gap:6px;margin-top:3px;color:var(--text-muted);font-size:12.5px}
+.rm-h .by .i{color:var(--accent);flex:none;margin-top:2px}
+.rm-body{flex:1;min-height:0;overflow-y:auto;padding:6px 8px 10px;scrollbar-width:thin;scrollbar-color:color-mix(in oklab,var(--text) 22%,transparent) transparent}
+.rg+.rg{margin-top:4px}
+.rg-h{display:flex;align-items:center;gap:8px;height:40px;padding:0 12px;font-size:13px;color:var(--text-muted)}
+.rg-h .cb{margin-right:4px}
+.rg-h .to,.rg-h .n{white-space:nowrap;flex:none}
+.rg-h b{font-weight:600;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.rg-h .n{margin-left:auto;font-size:12px}
+.mv{display:flex;align-items:flex-start;gap:12px;width:100%;padding:8px 12px;border-radius:7px;text-align:left;cursor:pointer}
+.mv:hover,.mv:focus-within{background:var(--row-hover)}
+.mv .cb{margin-top:2px}
+.mv .fav{margin-top:1px}
+.mv .tx{flex:1;min-width:0}
+.mv .tx b{display:block;font-weight:400;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mv .tx span{display:block;color:var(--text-muted);font-size:12.5px;line-height:1.4;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mv.off .tx b{color:var(--text-muted)}
+.rm-f{display:flex;align-items:center;gap:10px;padding:12px 18px;border-top:1px solid var(--border)}
+.rm-f .sp{flex:1}
+.rm-f .hint{display:flex;align-items:center;gap:6px}
+.rm-bn{margin:12px 14px 4px}
+.rm-empty{display:flex;flex-direction:column;align-items:center;gap:6px;padding:52px 24px;text-align:center;color:var(--text-muted)}
+.rm-empty strong{color:var(--text);font-size:15px;font-weight:600}
+.rm-empty>.i{width:22px;height:22px;color:var(--accent);margin-bottom:4px}
+.skrow{display:flex;align-items:center;gap:12px;padding:12px}
+.skrow .skel:first-child{width:15px;height:15px;border-radius:4px;flex:none}
+
+
+/* Universal search: matches by meaning */
+.pal-f .hyb{margin-left:auto;display:flex;align-items:center;gap:6px;height:22px;padding:0 8px;border-radius:11px;background:var(--chip);color:var(--text)}
+.pal-f .hyb .i{width:12px;height:12px;color:var(--accent)}
+.pal-f .hyb .spin{width:10px;height:10px;border-width:1.5px}
+.pi .spill{display:inline-block;flex:none;max-width:34%;overflow:hidden;text-overflow:ellipsis;line-height:20px}
+.pi .mean{display:inline-flex;align-items:center;gap:4px;color:var(--text-muted);font-size:12px;white-space:nowrap}
+.pi .mean .i{width:12px;height:12px;color:var(--accent)}
+
+/* Toasts that link somewhere other than Undo */
+.toast .btn.link{border-color:transparent;text-decoration:underline;text-underline-offset:3px;padding:0 6px}
+
+/* Settings: AI & Integrations */
+.isec{display:flex;flex-direction:column;gap:12px;padding-bottom:18px;border-bottom:1px solid var(--border)}
+.isec:last-child{border-bottom:0}
+.isec-h{display:flex;align-items:center;gap:10px}
+.isec-h h4{flex:1;font-size:14px;font-weight:600;display:flex;align-items:center;gap:8px;min-width:0}
+.isec-h h4 .i{color:var(--text-muted)}
+.statpill.ok{color:var(--text)}
+.statpill .led{flex:none}
+.statpill.err{color:var(--text);background:var(--danger-bg)}
+.statpill.err .led{background:var(--status-danger)}
+.statpill.off .led{background:color-mix(in oklab,var(--text-muted) 60%,transparent)}
+.caps{display:flex;flex-wrap:wrap;gap:6px}
+.cap{display:inline-flex;align-items:center;gap:5px;height:24px;padding:0 9px;border-radius:12px;border:1px solid var(--border);font-size:12px;color:var(--text)}
+.cap .i{width:12px;height:12px;color:var(--status-open)}
+.cap.no{color:var(--text-muted);border-style:dashed}
+.cap.no .i{color:var(--text-muted)}
+.row2{display:flex;gap:16px;flex-wrap:wrap}
+.row2>.fld{flex:1;min-width:220px}
+.saved{display:inline-flex;align-items:center;gap:4px;font-size:11.5px;color:var(--text);padding:0 7px;line-height:20px;border-radius:10px;background:var(--chip);flex:none}
+.saved .i{width:11px;height:11px;color:var(--status-open)}
+.btnrow{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.fld .err-text{display:flex;gap:6px;align-items:flex-start}
+.fld .err-text .i{margin-top:1px}
+.disc{display:flex;gap:8px;align-items:flex-start;color:var(--text-muted);font-size:12.5px}
+.disc .i{margin-top:1px}
+.klog{width:100%;border-collapse:collapse;font-size:12.5px}
+.klog td{padding:7px 8px 7px 0;border-bottom:1px solid var(--line);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:260px}
+.klog td:first-child{color:var(--text-muted);width:84px}
+.klog td.r{text-align:right;color:var(--text-muted)}
+.klog .bad{color:var(--status-danger)}
+details.more-log summary{cursor:pointer;color:var(--text-muted);font-size:12.5px;list-style:none;display:flex;align-items:center;gap:6px}
+details.more-log summary::-webkit-details-marker{display:none}
+
+
+@media (max-width:640px){
+  .rmodal{inset:0;transform:none;width:auto;max-width:none;max-height:none;border-radius:0;left:0;top:0}
+  .rm-f{flex-wrap:wrap}
+  .rm-f .hint{flex:1 1 100%}
+  .rm-f .sp{display:none}
+  .rm-f .btn{flex:1;justify-content:center}
+  .mv{padding:10px 8px}
+  .tip{left:auto;right:0}
+  .row2>.fld{min-width:0;flex:1 1 100%}
+  .klog td{max-width:120px}
+}

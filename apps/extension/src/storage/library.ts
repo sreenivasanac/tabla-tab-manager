@@ -58,16 +58,30 @@ export class Writer {
   }
 }
 
+/**
+ * Who caused a commit. `user`: a person's action in Tabla. `engine`: Tabla following the browser
+ * (autosave, switching, recovery). `sync`: a change that arrived from another device. `ai` and
+ * `mcp`: applied on behalf of the AI or an MCP caller.
+ */
+export type CommitOrigin = 'user' | 'engine' | 'sync' | 'ai' | 'mcp';
 export interface CommitOptions {
   /** When set, the commit is recorded in the 7-day undo journal under this label. */
   undoLabel?: string;
   windowContext?: number;
+  /** Left out, the commit is the engine's own. */
+  origin?: CommitOrigin;
+  /** Set on the commit that undoes an earlier batch. */
+  undoOf?: string;
 }
+/** One committed change set, as the listeners (the Mac bridge, the Kosha mirror) see it. */
+export interface CommitEvent { ops: Array<{ store: EntityStore; pre: AnyEntity | null; post: AnyEntity }>; origin: CommitOrigin; batchId?: string; undoLabel?: string; undoOf?: string }
 
 export class Library {
   hlc!: HlcClock;
   deviceId = '';
   private changed: { [S in EntityStore]: Map<string, EntityByStore[S]> } = { spaceGroups: new Map(), spaces: new Map(), tabs: new Map(), tabGroups: new Map() };
+  /** Called after each commit that wrote an entity, once it is durable. A listener must not throw or commit. */
+  readonly commitListeners: Array<(event: CommitEvent) => void> = [];
 
   constructor(readonly db: Db, private readonly p: Platform) {}
 
@@ -135,22 +149,33 @@ export class Library {
   async commit<T>(fn: (w: Writer) => Promise<T> | T, opts: CommitOptions = {}): Promise<{ result: T; batchId?: string }> {
     return this.p.locks.request(LOCK.commit, async () => {
       const w = new Writer(this);
-      const result = await fn(w);
-      if (w.ops.size === 0 && w.meta.size === 0) return { result };
-      const now = this.p.clock.now();
+      // Every write mints a clock value. If the work is then refused or fails, or the database does
+      // not take the transaction, nothing was written, so the clock goes back too: the library's
+      // revision must only move when the library did.
+      const clock = this.hlc.state();
+      let result!: T;
       let batchId: string | undefined;
-      const tx = this.db.transaction(['spaceGroups', 'spaces', 'tabs', 'tabGroups', 'undoJournal', 'meta'], 'readwrite');
-      for (const { store, post } of w.ops.values()) void tx.objectStore(store).put(post as never);
-      if (opts.undoLabel && w.ops.size) {
-        batchId = newId(now); // monotonic, so two commits in one millisecond still list newest first
-        const ops: UndoOp[] = [...w.ops.values()].map(({ store, pre, post }) => ({ store, id: post.id, pre: pre as Record<string, unknown> | null, post: post as Record<string, unknown> }));
-        const row: UndoRow = { batchId, at: now, expiresAt: now + UNDO_RETENTION_DAYS * DAY_MS, label: opts.undoLabel, ops, windowContext: opts.windowContext };
-        void tx.objectStore('undoJournal').put(row);
-      }
-      for (const [k, v] of w.meta) void tx.objectStore('meta').put(v, k);
-      if (w.ops.size) void tx.objectStore('meta').put(this.libraryHlc(), 'libraryHlc');
-      await tx.done;
+      try {
+        result = await fn(w);
+        if (w.ops.size === 0 && w.meta.size === 0) return { result };
+        const now = this.p.clock.now();
+        const tx = this.db.transaction(['spaceGroups', 'spaces', 'tabs', 'tabGroups', 'undoJournal', 'meta'], 'readwrite');
+        for (const { store, post } of w.ops.values()) void tx.objectStore(store).put(post as never);
+        if (opts.undoLabel && w.ops.size) {
+          batchId = newId(now); // monotonic, so two commits in one millisecond still list newest first
+          const ops: UndoOp[] = [...w.ops.values()].map(({ store, pre, post }) => ({ store, id: post.id, pre: pre as Record<string, unknown> | null, post: post as Record<string, unknown> }));
+          const row: UndoRow = { batchId, at: now, expiresAt: now + UNDO_RETENTION_DAYS * DAY_MS, label: opts.undoLabel, ops, windowContext: opts.windowContext };
+          void tx.objectStore('undoJournal').put(row);
+        }
+        for (const [k, v] of w.meta) void tx.objectStore('meta').put(v, k);
+        if (w.ops.size) void tx.objectStore('meta').put(this.libraryHlc(), 'libraryHlc');
+        await tx.done;
+      } catch (err) { this.hlc.restore(clock); throw err; }
       for (const { store, post } of w.ops.values()) (this.changed[store] as Map<string, AnyEntity>).set(post.id, post);
+      if (w.ops.size) {
+        const event: CommitEvent = { ops: [...w.ops.values()], origin: opts.origin ?? 'engine', batchId, undoLabel: opts.undoLabel, undoOf: opts.undoOf };
+        for (const listener of this.commitListeners) { try { listener(event); } catch (err) { this.p.log('commit listener failed', err); } }
+      }
       return { result, batchId };
     });
   }
@@ -159,13 +184,15 @@ export class Library {
    * Forward undo: writes new mutations with fresh clocks, field by field, and only where the
    * current value is still what the original operation left. Fields edited since are skipped.
    */
-  async undo(batchId: string): Promise<{ reverted: number; skipped: number; affectedSpaceIds: string[] } | null> {
+  async undo(batchId: string, check?: () => void): Promise<{ reverted: number; skipped: number; affectedSpaceIds: string[] } | null> {
     const row = await this.db.get('undoJournal', batchId);
     if (!row || row.undoneAt || row.expiresAt < this.p.clock.now()) return null;
     let reverted = 0;
     let skipped = 0;
     const spaces = new Set<string>();
     await this.commit(async (w) => {
+      // The caller's own condition (the revision an approval was given for), tested under the commit lock.
+      check?.();
       const changedSince = (cur: Record<string, unknown>, op: UndoOp, fields: string[]) => fields.some((f) => (cur.fieldHlcs as Record<string, string>)[f] !== (op.post.fieldHlcs as Record<string, string>)[f]);
       // First decide which of the Spaces this operation created must stay. A Space that was renamed,
       // recoloured or retyped later is someone's work now. So is one that holds a tab this operation
@@ -248,7 +275,7 @@ export class Library {
           reverted += 1;
         }
       }
-    });
+    }, { origin: 'user', undoOf: batchId });
     // Read again under the commit lock: ops appended meanwhile (appendUndoOps) are kept, not overwritten.
     await this.p.locks.request(LOCK.commit, async () => {
       const latest = (await this.db.get('undoJournal', batchId)) ?? row;

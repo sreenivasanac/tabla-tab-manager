@@ -84,6 +84,14 @@ export class FakeChrome {
   unremovable = new Set<number>();
   /** Download ids whose file is no longer on disk. */
   missingFiles = new Set<number>();
+  /** Stands in for the Mac app's Native Messaging host. Unset, the host is "not installed". */
+  nativeHost: (() => import('../../src/bridge/client').NativePort) | undefined;
+  /** Origin patterns (`https://host/*`) the person has granted. */
+  grantedOrigins = new Set<string>();
+  /** Answers network requests. Unset, every request fails as if offline. */
+  fetchHandler: ((url: string, init?: RequestInit) => Response | Promise<Response>) | undefined;
+  fetchLog: Array<{ url: string; init?: RequestInit }> = [];
+  logs: unknown[][] = [];
   private failures: Array<{ method: string; error: string; times: number; match?: (args: unknown[]) => boolean }> = [];
   private ids = { tab: 100, window: 1, group: 500, download: 1, split: 900 };
   private pendingPromises: Promise<unknown>[] = [];
@@ -92,7 +100,7 @@ export class FakeChrome {
     startup: new Ev(), installed: new Ev(), connect: new Ev(), message: new Ev(),
     tabCreated: new Ev(), tabUpdated: new Ev(), tabRemoved: new Ev(), tabMoved: new Ev(), tabAttached: new Ev(), tabDetached: new Ev(), tabActivated: new Ev(), tabReplaced: new Ev(),
     winCreated: new Ev(), winRemoved: new Ev(), winFocus: new Ev(), groupUpdated: new Ev(), groupCreated: new Ev(), groupRemoved: new Ev(),
-    alarm: new Ev(), command: new Ev(), actionClicked: new Ev(), downloadChanged: new Ev(),
+    alarm: new Ev(), command: new Ev(), actionClicked: new Ev(), downloadChanged: new Ev(), permissionsRemoved: new Ev(),
   };
 
   // ---- test controls ----
@@ -266,7 +274,11 @@ export class FakeChrome {
       makeBlobUrl: async (json) => { const url = `blob:fake/${this.blobs.size + 1}`; this.blobs.set(url, json); return url; },
       revokeBlobUrl: async () => undefined,
       browserBrand: () => 'Chromium',
-      log: () => undefined,
+      connectNative: (hostName) => { this.calls.push({ method: 'runtime.connectNative', args: [hostName] }); return this.nativeHost ? this.nativeHost() : null; },
+      lastError: () => undefined,
+      hasOriginPermission: async (pattern) => this.grantedOrigins.has(pattern),
+      fetch: async (url, init) => { this.fetchLog.push({ url, init }); if (!this.fetchHandler) throw new TypeError('Failed to fetch'); return this.fetchHandler(url, init); },
+      log: (...args) => { this.logs.push(args); },
     };
   }
 
@@ -525,7 +537,14 @@ export class FakeChrome {
       setUiOptions: async (p: { enabled: boolean }) => { this.calls.push({ method: 'downloads.setUiOptions', args: [p] }); },
     },
     offscreen: { createDocument: async () => undefined, closeDocument: async () => undefined, hasDocument: async () => false },
+    permissions: { onRemoved: this.ev.permissionsRemoved, contains: async (p: { origins?: string[] }) => (p.origins ?? []).every((o) => this.grantedOrigins.has(o)) },
   };
+
+  /** The person takes a site permission away in the browser's settings. */
+  async revokeOrigin(pattern: string) {
+    this.grantedOrigins.delete(pattern);
+    await this.fire(this.ev.permissionsRemoved, { origins: [pattern] });
+  }
 }
 
 function pick(store: Record<string, unknown>, keys?: string | string[] | null) {

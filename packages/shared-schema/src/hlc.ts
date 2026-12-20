@@ -38,7 +38,11 @@ export interface HlcClock {
   /** Fold in a timestamp seen from another device so later ticks sort after it. */
   receive(remote: HlcTimestamp): void;
   last(): HlcTimestamp | undefined;
+  /** The clock's whole state, to put back with `restore` when the work that ticked it was abandoned. */
+  state(): HlcClockState;
+  restore(state: HlcClockState): void;
 }
+export interface HlcClockState { lastMs: number; counter: number; last: HlcTimestamp | undefined }
 
 export function createHlcClock(deviceId8: string, now: () => number = Date.now, seed?: HlcTimestamp): HlcClock {
   let lastMs = 0;
@@ -73,6 +77,8 @@ export function createHlcClock(deviceId8: string, now: () => number = Date.now, 
     },
     receive: absorb,
     last: () => last,
+    state: () => ({ lastMs, counter, last }),
+    restore(state) { ({ lastMs, counter, last } = state); },
   };
 }
 
@@ -138,7 +144,9 @@ export function stampNew<T extends HlcEntity>(fields: Omit<T, 'hlc' | 'fieldHlcs
  */
 export function mergeEntity<T extends HlcEntity>(local: T, incoming: T): T {
   const out = { ...local, fieldHlcs: { ...local.fieldHlcs } } as T;
-  const keys = new Set([...Object.keys(local), ...Object.keys(incoming)]);
+  // A field can be absent and still have a clock: it was removed at that time. The clocks' own keys
+  // are walked too, or the removal's clock is lost and an older assignment brings the field back.
+  const keys = new Set([...Object.keys(local), ...Object.keys(incoming), ...Object.keys(local.fieldHlcs), ...Object.keys(incoming.fieldHlcs)]);
   for (const key of keys) {
     if (META_FIELDS.has(key) || isLocalOnly(key)) continue;
     const l = local.fieldHlcs[key];
@@ -146,7 +154,8 @@ export function mergeEntity<T extends HlcEntity>(local: T, incoming: T): T {
     const cmp = compareHlc(r, l);
     const localHas = key in local;
     if (cmp > 0 || (!localHas && r === undefined && l === undefined)) {
-      (out as Record<string, unknown>)[key] = (incoming as Record<string, unknown>)[key];
+      if (key in incoming) (out as Record<string, unknown>)[key] = (incoming as Record<string, unknown>)[key];
+      else delete (out as Record<string, unknown>)[key];
       if (r !== undefined) out.fieldHlcs[key] = r;
     }
   }

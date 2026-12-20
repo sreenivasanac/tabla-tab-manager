@@ -1,14 +1,15 @@
 import { z } from 'zod';
-import { LAZY_MATERIALIZE_THRESHOLD, SCHEMA_VERSION, VAULT_MAX_LIVE_SPACES, VAULT_MAX_LIVE_TABS, DEFAULT_APPEARANCE, DEFAULT_THEME_ID } from './constants';
-import { EntityStateSchema, HlcSchema, SpaceColorSchema, SpaceGroupSchema, SpaceKindSchema, SpaceSchema, TabGroupColorSchema, TabGroupRecordSchema, TabRecordSchema, stripLocalOnly } from './entities';
+import { ANTHROPIC_DEFAULT_MODEL, ANTHROPIC_MODELS, BRIDGE_PROTOCOL_VERSION, LAZY_MATERIALIZE_THRESHOLD, MCP_CONFIRM_THRESHOLD_TABS, SCHEMA_VERSION, VAULT_MAX_LIVE_SPACES, VAULT_MAX_LIVE_TABS, DEFAULT_APPEARANCE, DEFAULT_THEME_ID } from './constants';
+import { EntityStateSchema, HlcSchema, SpaceColorSchema, SpaceGroupSchema, SpaceKindSchema, SpaceSchema, TabGroupColorSchema, TabGroupRecordSchema, TabRecordSchema, localOnlyDefaults, stripLocalOnly } from './entities';
 import type { EntityByStore, EntityStore, Space, SpaceGroup, TabGroupRecord, TabRecord } from './entities';
 import { redactShareKey } from './url';
 import { ThemeSchemaV1, type ThemeV1 } from './theme';
 
 // ---------------------------------------------------------------------------------------------
-// Phase 3: sync server and cloud adapters. DRAFT (v1-draft): these shapes, the bridge, the share
-// bundle and the Kosha envelope are typed so Phase 1 data stays compatible, but none is frozen
-// until its phase ships. Their fixtures live in tests/fixtures/draft-*.json.
+// Phase 3: sync server and cloud adapters. DRAFT (v1-draft): these shapes and the share bundle are
+// typed so today's data stays compatible, but none is frozen until its phase ships. Their fixtures
+// live in tests/fixtures/draft-*.json. The bridge and the Kosha envelope shipped with Phase 2 and
+// are frozen: tests/fixtures/golden-bridge.json and golden-kosha.json.
 // ---------------------------------------------------------------------------------------------
 
 export const EncryptedPayloadV1 = z.object({
@@ -58,34 +59,127 @@ export function toSyncItem<S extends EntityStore>(store: S, entity: EntityByStor
   return { entityType: SYNC_ENTITY_TYPE[store], entityId: id, hlc, state, encrypted: false as const, payload };
 }
 
+const STORE_OF_SYNC_TYPE: Record<z.infer<typeof SyncEntityTypeSchema>, EntityStore> = { group: 'spaceGroups', space: 'spaces', tab: 'tabs', tabGroup: 'tabGroups' };
+const ENTITY_SCHEMA = { spaceGroups: SpaceGroupSchema, spaces: SpaceSchema, tabs: TabRecordSchema, tabGroups: TabGroupRecordSchema } as const;
+
+/**
+ * The entity a plain sync item describes, with this profile's own defaults for the fields that
+ * never travel. Returns null for an encrypted item or one that does not pass the entity's schema,
+ * so a damaged line in a sync folder is skipped instead of written.
+ */
+export function fromSyncItem(raw: unknown): { store: EntityStore; entity: EntityByStore[EntityStore] } | null {
+  const item = SyncItemV1.safeParse(raw);
+  if (!item.success || item.data.encrypted) return null;
+  const store = STORE_OF_SYNC_TYPE[item.data.entityType];
+  const payload = item.data.payload as Record<string, unknown>;
+  const candidate = { ...localOnlyDefaults(store, payload), ...payload, id: item.data.entityId, hlc: item.data.hlc, state: item.data.state };
+  const parsed = ENTITY_SCHEMA[store].safeParse(candidate);
+  return parsed.success ? { store, entity: parsed.data as EntityByStore[EntityStore] } : null;
+}
+
 // ---------------------------------------------------------------------------------------------
 // Phase 2: native messaging bridge to the Mac companion, and local folder sync
 // ---------------------------------------------------------------------------------------------
 
-const bridgeDomain = ['library.syncSnapshot', 'library.delta', 'library.remoteDelta', 'ai.suggestSpaceName', 'ai.suggestMoves', 'ai.classifySpace', 'ai.reorganize', 'search.semantic', 'mcp.request', 'mcp.response'] as const;
+/** Every bridge message that carries a request: `{ type, id, payload }`. */
+export const BRIDGE_DOMAIN_TYPES = [
+  // extension -> companion
+  'library.syncSnapshot', 'library.delta', 'ai.suggestSpaceName', 'ai.suggestMoves', 'ai.classifySpace', 'ai.reorganize', 'search.semantic',
+  'backup.write', 'status.get', 'folderSync.configure', 'mcp.response',
+  // companion -> extension
+  'library.remoteDelta', 'mcp.request', 'theme.get', 'theme.set',
+  // the answer to any request, either way: `id` names the request
+  'reply',
+] as const;
+export type BridgeDomainType = (typeof BRIDGE_DOMAIN_TYPES)[number];
+export const BRIDGE_ERROR_CODES = ['ERR_FRAME_TOO_LARGE', 'ERR_SCHEMA_VERSION', 'ERR_UNAVAILABLE', 'ERR_TIMEOUT', 'ERR_BAD_REQUEST', 'ERR_AI_UNAVAILABLE', 'ERR_INTERNAL'] as const;
+export type BridgeErrorCode = (typeof BRIDGE_ERROR_CODES)[number];
+export const BridgeCapabilitiesSchema = z.object({ foundationModels: z.boolean(), localEmbeddings: z.boolean(), jevConfigured: z.boolean(), byoLlmConfigured: z.boolean(), icloudAvailable: z.boolean() });
+export type BridgeCapabilities = z.infer<typeof BridgeCapabilitiesSchema>;
+export const NO_BRIDGE_CAPABILITIES: BridgeCapabilities = { foundationModels: false, localEmbeddings: false, jevConfigured: false, byoLlmConfigured: false, icloudAvailable: false };
+
+/**
+ * One frame between the extension, `tabla-bridge` and the Mac companion. A message whose JSON is
+ * larger than BRIDGE_CHUNK_THRESHOLD_BYTES travels as chunk.begin, chunk.data (base64 of at most
+ * BRIDGE_CHUNK_DATA_BYTES raw bytes each), chunk.commit; the receiver checks the SHA-256 of the
+ * joined bytes and answers chunk.ack or chunk.error before it acts on the message.
+ */
 export const NativeBridgeMessageV1 = z.discriminatedUnion('type', [
   z.object({
-    protocolVersion: z.literal(1),
+    protocolVersion: z.literal(BRIDGE_PROTOCOL_VERSION),
     type: z.literal('hello'),
+    /** Who is speaking. Left out by an extension built before roles existed. */
+    role: z.enum(['extension', 'companion', 'mcp']).optional(),
+    schemaVersion: z.literal(SCHEMA_VERSION).optional(),
     deviceId: z.string(),
     profileLabel: z.string(),
-    capabilities: z.object({ foundationModels: z.boolean(), localEmbeddings: z.boolean(), jevConfigured: z.boolean(), byoLlmConfigured: z.boolean(), icloudAvailable: z.boolean() }),
+    capabilities: BridgeCapabilitiesSchema,
+    version: z.string().optional(),
   }),
   z.object({ type: z.literal('chunk.begin'), transferId: z.string(), messageType: z.string(), totalBytes: z.number().int(), totalChunks: z.number().int(), sha256: z.string() }),
   z.object({ type: z.literal('chunk.data'), transferId: z.string(), index: z.number().int(), dataB64: z.string() }),
   z.object({ type: z.literal('chunk.commit'), transferId: z.string() }),
   z.object({ type: z.literal('chunk.ack'), transferId: z.string() }),
   z.object({ type: z.literal('chunk.error'), transferId: z.string(), code: z.string(), message: z.string() }),
-  z.object({ type: z.literal('error'), id: z.string(), code: z.enum(['ERR_FRAME_TOO_LARGE', 'ERR_SCHEMA_VERSION', 'ERR_UNAVAILABLE', 'ERR_TIMEOUT']), message: z.string() }),
+  z.object({ type: z.literal('error'), id: z.string(), code: z.enum(BRIDGE_ERROR_CODES), message: z.string() }),
+  /** Sent by `tabla-bridge` itself whenever its link to the Mac app comes up or goes down. */
+  z.object({ type: z.literal('bridge.status'), companion: z.enum(['connected', 'absent']) }),
   // A domain payload may carry its own schemaVersion; one from a newer major version is refused.
-  ...bridgeDomain.map((type) => z.object({ type: z.literal(type), id: z.string(), payload: z.looseObject({ schemaVersion: z.literal(SCHEMA_VERSION).optional() }) })),
+  ...BRIDGE_DOMAIN_TYPES.map((type) => z.object({ type: z.literal(type), id: z.string(), payload: z.looseObject({ schemaVersion: z.literal(SCHEMA_VERSION).optional() }) })),
 ]);
 export type NativeBridgeMessage = z.infer<typeof NativeBridgeMessageV1>;
+
+// Payloads of the bridge requests and their replies. Both sides (TypeScript here, Swift in
+// TablaCore/BridgeProtocol.swift) are written against these shapes.
+/** One suggested move of a tab into an existing Space. */
+export interface AiMove { tabId: string; fromSpaceId: string; toSpaceId: string; rationale: string; confidence: number }
+export type AiProviderName = 'apple-intelligence' | 'anthropic' | 'jev';
+export interface AiNameResult { title: string; provider: AiProviderName }
+/** `skipped` is set, and `spaceKind` absent, when the model would not look at this Space. */
+export interface AiClassifyResult { spaceKind?: 'work' | 'knowledge'; confidence?: number; rationale?: string; skipped?: 'guardrail' | 'unsupported-language' | 'empty'; provider: AiProviderName }
+export interface AiMovesResult { moves: AiMove[]; provider: AiProviderName }
+export interface SemanticHit { tabId: string; spaceId: string; score: number }
+export interface SemanticSearchResult { hits: SemanticHit[]; mode: 'hybrid' | 'keyword' }
+export type FolderSyncMode = 'off' | 'folder' | 'icloud';
+export interface CompanionStatus {
+  version: string;
+  capabilities: BridgeCapabilities;
+  /** Browser profiles connected to the Mac app right now. */
+  profiles: number;
+  folderSync: { mode: FolderSyncMode; path?: string; lastSyncedAt?: number; error?: string };
+  nativeBackup: { lastAt?: number; path?: string };
+  embeddings: { indexed: number; total: number };
+}
+export interface BridgePayloads {
+  'library.syncSnapshot': { req: { libraryHlc: string; backup: Backup }; res: { libraryHlc: string; sha256: string } };
+  'library.delta': { req: { libraryHlc: string; items: unknown[] }; res: { applied: number } };
+  /** `libraryHlc`: the library's revision once the items are merged, which the Mac app adopts. */
+  'library.remoteDelta': { req: { items: unknown[] }; res: { applied: number; libraryHlc?: string; acceptedKeys?: string[] } };
+  'ai.suggestSpaceName': { req: { spaceId: string }; res: AiNameResult };
+  /** `background`: asked by Tabla itself, not a person. The Mac app refuses it while an MCP change is waiting for approval. */
+  /**
+   * `title` and `tabs`: exactly what the extension fingerprinted. The Mac app classifies these and not
+   * its own copy of the Space, which can be an edit behind; the verdict is then about known tabs.
+   */
+  'ai.classifySpace': { req: { spaceId: string; background?: boolean; title?: string; tabs?: Array<{ id: string; title: string; url: string }> }; res: AiClassifyResult };
+  'ai.suggestMoves': { req: { spaceId: string }; res: AiMovesResult };
+  'ai.reorganize': { req: { spaceId: string }; res: AiMovesResult };
+  'search.semantic': { req: { query: string; limit?: number }; res: SemanticSearchResult };
+  'backup.write': { req: Record<string, never>; res: { at: number; path: string; bytes: number } };
+  'status.get': { req: Record<string, never>; res: CompanionStatus };
+  /** `choose` opens the Mac folder picker; `icloud` uses iCloud Drive/Tabla; `off` stops syncing. */
+  'folderSync.configure': { req: { mode: 'off' | 'icloud' | 'choose' | 'path'; path?: string }; res: CompanionStatus };
+  'theme.get': { req: Record<string, never>; res: ThemeConfig };
+  'theme.set': { req: { presetId?: string; customTheme?: unknown }; res: ThemeConfig };
+  'mcp.request': { req: McpBridgeRequest; res: unknown };
+}
 
 export const FolderSyncV1 = z.object({
   manifest: z.object({ schemaVersion: z.literal(SCHEMA_VERSION), devices: z.record(z.string(), z.object({ label: z.string(), lastSeenAt: z.number() })) }),
   /** One line of ops/<deviceId>.jsonl: each device appends only to its own file. */
   op: z.object({ deviceId: z.string(), hlc: HlcSchema, item: SyncItemV1 }),
+  /** snapshots/<deviceId>-latest.json: everything that device holds, replaced atomically (written beside it, then renamed). */
+  snapshot: z.object({ schemaVersion: z.literal(SCHEMA_VERSION), deviceId: z.string(), libraryHlc: z.string(), writtenAt: z.number(), items: z.array(SyncItemV1) }),
 });
 
 // Loose at every level: fields a newer build adds survive a round trip through this one.
@@ -121,6 +215,13 @@ const settingsFields = {
   lazyThreshold: z.number().int().min(1).max(500),
   backupEnabled: z.boolean(),
   shortcuts: z.record(z.string(), ShortcutBindingSchema),
+  /** Let the free on-Mac AI sort Spaces nobody has typed yet into Work or Knowledge. Never uses a paid key. */
+  autoClassifySpaces: z.boolean(),
+  /** Kosha server address. With a saved token, this is the consent to mirror Knowledge Spaces. Secrets are stored apart. */
+  koshaUrl: z.string().max(2048),
+  /** Mirror a Space to Kosha as soon as it becomes Knowledge. */
+  koshaAutoSync: z.boolean(),
+  anthropicModel: z.enum(ANTHROPIC_MODELS),
 };
 const SettingsShape = z.object({
   hostMode: settingsFields.hostMode.default('homeTab'),
@@ -133,6 +234,10 @@ const SettingsShape = z.object({
   lazyThreshold: settingsFields.lazyThreshold.default(LAZY_MATERIALIZE_THRESHOLD),
   backupEnabled: settingsFields.backupEnabled.default(true),
   shortcuts: settingsFields.shortcuts.default({}),
+  autoClassifySpaces: settingsFields.autoClassifySpaces.default(true),
+  koshaUrl: settingsFields.koshaUrl.default(''),
+  koshaAutoSync: settingsFields.koshaAutoSync.default(true),
+  anthropicModel: settingsFields.anthropicModel.default(ANTHROPIC_DEFAULT_MODEL),
 });
 export const SettingsPatchSchema = z.object(settingsFields).partial();
 export const SettingsSchema = SettingsShape.loose();
@@ -165,7 +270,42 @@ export interface VaultSpaceView { tabCount: number; audible: boolean; muted: boo
 export interface BackupStatus { state: 'idle' | 'running' | 'ok' | 'interrupted'; lastAt?: number; path?: string; bytes?: number; error?: string; priorFolders: string[] }
 export interface FirstRunOffer { at: number; dismissed: boolean; windows: Array<{ windowId: number; title: string; tabCount: number; adoptedSpaceId?: string }> }
 export interface UiIntent { windowId: number; intent: 'search' | 'switcher' | 'new-space' | 'quick-move' | 'palette' | 'close-space'; subjectTabId?: number; at: number }
+/** What is stored under a secret name: shown as saved or not, never the value. */
+export type SecretName = 'anthropic' | 'jev' | 'kosha';
+export type AiAction = 'suggestName' | 'classify' | 'moves' | 'reorganize';
+export interface CompanionView {
+  state: 'disconnected' | 'connecting' | 'connected';
+  /** Present while connected. */
+  status?: CompanionStatus;
+  /** The last full library sent to the Mac app: its size, its checksum, and whether the Mac app verified the same checksum. */
+  snapshot?: { bytes: number; sha256: string; verified: boolean };
+}
+export interface AiView {
+  providers: { appleIntelligence: boolean; anthropic: boolean; jev: boolean; localEmbeddings: boolean };
+  /** Which provider would run each action right now; absent when none can. */
+  can: Partial<Record<AiAction, AiProviderName>>;
+  anthropicModel: string;
+  /** Keys that only the Mac app holds (in its Keychain): used through it, with its own model, and removed there. */
+  keysInMacApp: { anthropic: boolean; jev: boolean };
+  /** Saved keys whose site permission the person took away in the browser's settings. */
+  permissionRemoved: SecretName[];
+}
+export interface KoshaLogEntry { at: number; spaceId: string; spaceTitle: string; kind: 'space_upsert' | 'space_archive_items' | 'space_archive' | 'probe'; count: number; status: 'ok' | 'error' | 'retry'; error?: string }
+export interface KoshaView {
+  url: string;
+  tokenSaved: boolean;
+  /** `unset`: no address or token yet. `unsupported`: the server answered that it does not take Tabla captures. */
+  state: 'unset' | 'connected' | 'unsupported' | 'unauthorized' | 'network' | 'permissionRemoved';
+  message?: string;
+  autoSync: boolean;
+  lastSyncAt?: number;
+  pending: number;
+  log: KoshaLogEntry[];
+}
 export interface RuntimeView {
+  companion: CompanionView;
+  ai: AiView;
+  kosha: KoshaView;
   bindings: Record<string, BindingView>;
   vault: { windowId: number | null; spaces: Record<string, VaultSpaceView> };
   settings: Settings;
@@ -190,7 +330,7 @@ export interface LibraryView { spaceGroups: SpaceGroup[]; spaces: Space[]; tabs:
 export interface FullState extends LibraryView { stateRev: number; runtime: RuntimeView; intent?: UiIntent }
 /** Committed change set. Entities are replaced by id; anything with state 2 is dropped by the UI. */
 export interface StatePatch { type: 'STATE_PATCH'; stateRev: number; changed: Partial<LibraryView>; runtime: RuntimeView; toast?: UndoToast }
-export interface UndoToast { message: string; batchId?: string }
+export interface UndoToast { message: string; batchId?: string; /** Opens the Kosha sync log in Settings. */ action?: 'kosha-log' }
 
 export interface SnapshotTab { id: string; url: string; title: string; pinned: boolean; tabGroupId?: string; splitViewPairId?: string; importedFrom?: 'workona-resource' }
 export interface SnapshotTabGroup { id: string; title: string; color: TabGroupRecord['color']; collapsed: boolean }
@@ -246,7 +386,7 @@ export const SwRpcRequestSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('LIST_SNAPSHOTS'), spaceId: id }),
   z.object({ type: z.literal('RESTORE_SNAPSHOT'), spaceId: id, snapshotId: id, tabIds: z.array(id).optional(), expectedLibraryHlc: hlcGuard }),
   z.object({ type: z.literal('LIST_UNDO_JOURNAL') }),
-  z.object({ type: z.literal('UNDO_BATCH'), batchId: id }),
+  z.object({ type: z.literal('UNDO_BATCH'), batchId: id, expectedLibraryHlc: z.string().optional() }),
   z.object({ type: z.literal('PREVIEW_WORKONA'), rawJson: z.string() }),
   z.object({ type: z.literal('IMPORT_WORKONA'), rawJson: z.string(), options: z.object({ includeEmptyArchived: z.boolean(), importLegacyResourcesAsTabs: z.boolean() }) }),
   z.object({ type: z.literal('LIST_DUPLICATES'), spaceId: id.optional() }),
@@ -260,31 +400,110 @@ export const SwRpcRequestSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('UPDATE_SETTINGS'), patch: SettingsPatchSchema.extend({ profileLabel: z.string().min(1).max(40).optional() }) }),
   z.object({ type: z.literal('UPDATE_THEME'), presetId: z.string().optional(), customTheme: z.unknown().optional() }),
   z.object({ type: z.literal('UI_READY'), windowId: win, persisted: z.boolean().optional(), usageBytes: z.number().optional() }),
+  // Phase 2: AI, search by meaning, the Mac companion and the Kosha mirror.
+  z.object({ type: z.literal('AI_SUGGEST_NAME'), spaceId: id }),
+  z.object({ type: z.literal('AI_CLASSIFY_SPACE'), spaceId: id }),
+  z.object({ type: z.literal('AI_SUGGEST_MOVES'), spaceId: id }),
+  z.object({ type: z.literal('AI_REORGANIZE'), spaceId: id }),
+  z.object({ type: z.literal('AI_APPLY_MOVES'), moves: z.array(z.object({ tabId: id, fromSpaceId: id, toSpaceId: id })).min(1), expectedLibraryHlc: hlcRequired }),
+  /** The reorganize preview is open (or closed): background classification waits while it is. */
+  z.object({ type: z.literal('AI_PREVIEW_OPEN'), open: z.boolean() }),
+  z.object({ type: z.literal('SEARCH_SEMANTIC'), query: z.string().max(500), limit: z.number().int().min(1).max(200).optional() }),
+  z.object({ type: z.literal('KOSHA_SYNC_SPACE'), spaceId: id }),
+  z.object({ type: z.literal('KOSHA_TEST_CONNECTION') }),
+  /** Saves a key or token in this browser profile only. The page asks for the site permission first, inside the click. */
+  z.object({ type: z.literal('SAVE_SECRET_CONFIG'), name: z.enum(['anthropic', 'jev', 'kosha']), value: z.string().min(1).max(4096).nullable(), koshaUrl: z.string().max(2048).optional() }),
+  z.object({ type: z.literal('GET_SECRET_STATUS') }),
+  z.object({ type: z.literal('CONFIGURE_FOLDER_SYNC'), mode: z.enum(['off', 'icloud', 'choose']) }),
+  z.object({ type: z.literal('TRIGGER_FOLDER_SYNC') }),
+  z.object({ type: z.literal('COMPANION_BACKUP_NOW') }),
 ]);
 export type SwRpcRequest = z.infer<typeof SwRpcRequestSchema>;
 export type SwRpcType = SwRpcRequest['type'];
 
-export type ErrorCode = 'BAD_REQUEST' | 'NOT_FOUND' | 'STALE' | 'BUSY' | 'RECOVERING' | 'SCHEMA_VERSION' | 'INVALID_FILE' | 'PARTIAL' | 'INTERNAL';
+export type ErrorCode = 'BAD_REQUEST' | 'NOT_FOUND' | 'STALE' | 'BUSY' | 'RECOVERING' | 'SCHEMA_VERSION' | 'INVALID_FILE' | 'PARTIAL' | 'INTERNAL' | 'PERMISSION_MISSING' | 'UNAVAILABLE';
 export type SwRpcResponse<T = unknown> = { ok: true; data: T } | { ok: false; code: ErrorCode; message: string };
 
-/** Typed for Phases 2–3; the Phase 1 service worker answers these with BAD_REQUEST. */
-export const FutureSwRpcTypes = ['SYNC_NOW', 'CREATE_SHARE', 'LIST_SHARES', 'REVOKE_SHARE', 'KOSHA_SYNC_SPACE'] as const;
+/** Typed for Phase 3; today's service worker answers these with BAD_REQUEST. */
+export const FutureSwRpcTypes = ['SYNC_NOW', 'CREATE_SHARE', 'LIST_SHARES', 'REVOKE_SHARE'] as const;
+
+/** One move as the reorganize preview shows it. */
+export interface AiMoveView extends AiMove { title: string; url: string; toSpaceTitle: string; toSpaceColor: string }
+export interface AiMovesView { moves: AiMoveView[]; provider: AiProviderName; libraryHlc: string }
+export interface SecretStatus { anthropic: boolean; jev: boolean; kosha: boolean }
+export interface KoshaTestResult { state: KoshaView['state']; message?: string }
+
+/** `https://host:port` of an address, or undefined when it is not one. */
+export function originOf(url: string): string | undefined {
+  try { return new URL(url).origin; } catch { return undefined; }
+}
+
+/** The origin pattern to ask the browser for before a key for this address is saved (`https://host/*`). */
+export function originPattern(rawUrl: string): string | null {
+  try {
+    const u = new URL(rawUrl);
+    if (u.protocol === 'https:') return `https://${u.hostname}/*`;
+    // Plain http only for a server on this machine.
+    if (u.protocol === 'http:' && (u.hostname === 'localhost' || u.hostname === '127.0.0.1')) return `http://${u.hostname}/*`;
+    return null;
+  } catch { return null; }
+}
 
 // ---------------------------------------------------------------------------------------------
 // Phase 2: MCP tool contracts (`tabla-mcp`)
 // ---------------------------------------------------------------------------------------------
 
+const tabIds = z.array(z.string().min(1)).min(1);
+/** A change an MCP caller may ask for. Closing tabs, archiving and deleting are destructive. */
+export const McpWriteOpSchema = z.discriminatedUnion('op', [
+  z.object({ op: z.literal('move_tabs'), tabIds, fromSpaceId: id, toSpaceId: id }),
+  z.object({ op: z.literal('rename_space'), spaceId: id, title: z.string().min(1).max(200) }),
+  z.object({ op: z.literal('set_space_kind'), spaceId: id, spaceKind: SpaceKindSchema }),
+  z.object({ op: z.literal('close_tabs'), spaceId: id, tabIds }),
+  z.object({ op: z.literal('archive_space'), spaceId: id, archived: z.boolean() }),
+  z.object({ op: z.literal('delete_space'), spaceId: id }),
+]);
+export type McpWriteOp = z.infer<typeof McpWriteOpSchema>;
+
+export function isDestructiveOp(op: McpWriteOp): boolean {
+  return op.op === 'close_tabs' || op.op === 'delete_space' || (op.op === 'archive_space' && op.archived);
+}
+/** Tabs named by the ops (a Space-level op counts the tabs it names, which is none). */
+export function tabsTouched(ops: McpWriteOp[]): number {
+  return ops.reduce((n, op) => n + (op.op === 'move_tabs' || op.op === 'close_tabs' ? op.tabIds.length : 0), 0);
+}
+/** The one approval rule for every MCP write: more than 5 tabs, anything destructive, or a restore. */
+export function requiresApproval(ops: McpWriteOp[], restore = false): boolean {
+  return restore || tabsTouched(ops) > MCP_CONFIRM_THRESHOLD_TABS || ops.some(isDestructiveOp);
+}
+
+/** What the Mac app asks the extension to do for an MCP caller, after any approval it needed. */
+export const McpBridgeRequestSchema = z.discriminatedUnion('action', [
+  z.object({ action: z.literal('apply'), ops: z.array(McpWriteOpSchema).min(1), expectedLibraryHlc: z.string().optional() }),
+  z.object({ action: z.literal('restore_snapshot'), spaceId: id, snapshotId: id, tabIds: z.array(id).optional(), expectedLibraryHlc: z.string().optional() }),
+  z.object({ action: z.literal('undo'), batchId: id, expectedLibraryHlc: z.string().optional() }),
+  /** What undoing a batch would do, so the Mac app can apply the same approval rule to an undo as to any change. */
+  z.object({ action: z.literal('describe_undo'), batchId: id }),
+  z.object({ action: z.literal('list_snapshots'), spaceId: id }),
+]);
+export type McpBridgeRequest = z.infer<typeof McpBridgeRequestSchema>;
+
+/** Every tool takes `profile`: a device id or profile label. Left out, the most recently active connected profile answers. */
+const profile = z.string().optional();
+// There is no caller-held approval token: approval is given in the Mac app and recorded there
+// against `proposalId`. The caller repeats the call with `proposalId` alone.
 export const McpTools = {
-  tabla_list_spaces: z.object({ includeArchived: z.boolean().optional(), groupId: z.string().optional() }),
-  tabla_search: z.object({ query: z.string(), scope: z.array(z.enum(['tabs', 'snapshots', 'archived'])).optional(), limit: z.number().int().optional() }),
-  tabla_get_space: z.object({ spaceId: z.string() }),
-  tabla_propose_organization: z.object({ spaceIds: z.array(z.string()).optional(), mode: z.enum(['auto-name', 'move-misplaced', 'reorganize', 'classify-kind']) }),
-  tabla_apply_changes: z.object({ ops: z.array(z.record(z.string(), z.unknown())), proposalId: z.string().optional(), confirmToken: z.string().optional() }),
-  tabla_restore_snapshot: z.object({ spaceId: z.string(), snapshotId: z.string(), tabIds: z.array(z.string()).optional(), proposalId: z.string().optional(), confirmToken: z.string().optional() }),
-  tabla_undo_batch: z.object({ batchId: z.string() }),
-  tabla_get_theme: z.object({}),
-  tabla_set_theme: z.object({ presetId: z.string().optional(), customTheme: ThemeSchemaV1.optional() }),
+  tabla_list_spaces: z.object({ includeArchived: z.boolean().optional(), groupId: z.string().optional(), profile }),
+  tabla_search: z.object({ query: z.string(), scope: z.array(z.enum(['tabs', 'snapshots', 'archived'])).optional(), limit: z.number().int().optional(), profile }),
+  tabla_get_space: z.object({ spaceId: z.string(), profile }),
+  tabla_propose_organization: z.object({ spaceIds: z.array(z.string()).optional(), mode: z.enum(['auto-name', 'move-misplaced', 'reorganize', 'classify-kind']), profile }),
+  tabla_apply_changes: z.object({ ops: z.array(McpWriteOpSchema).optional(), proposalId: z.string().optional(), profile }),
+  tabla_restore_snapshot: z.object({ spaceId: z.string().optional(), snapshotId: z.string().optional(), tabIds: z.array(z.string()).optional(), proposalId: z.string().optional(), profile }),
+  tabla_undo_batch: z.object({ batchId: z.string().optional(), proposalId: z.string().optional(), profile }),
+  tabla_get_theme: z.object({ profile }),
+  tabla_set_theme: z.object({ presetId: z.string().optional(), customTheme: ThemeSchemaV1.optional(), profile }),
 } as const;
+export const MCP_TOOL_NAMES = Object.keys(McpTools) as Array<keyof typeof McpTools>;
 
 // ---------------------------------------------------------------------------------------------
 // Backup file

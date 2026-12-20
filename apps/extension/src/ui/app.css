@@ -66,6 +66,8 @@ input.ed{outline:none;width:100%}
 .titlerow input.ed{background:none;border:0;border-bottom:2px solid var(--accent);font-size:27px;font-weight:600;letter-spacing:-.015em;padding:0 2px;min-width:0;flex:1}
 .pal-in input{flex:1;background:none;border:0;outline:none;font-size:inherit;min-width:0}
 .inp input,.inp select{flex:1;background:none;border:0;outline:none;min-width:0;height:100%}
+/* A long option is cut with an ellipsis, short of the menu arrow, never under it. */
+.inp select{padding-right:6px;text-overflow:ellipsis}
 .inp:focus-within{border-color:var(--accent)}
 .fav.img{background:none;border-radius:4px;object-fit:contain}
 .swt{cursor:pointer;position:relative}

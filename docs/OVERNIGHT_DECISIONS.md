@@ -132,7 +132,81 @@ Cost of paid services: $0.00.
 
 ## 5. Harness Run 3 — Phase 2: Native Swift macOS Companion + Apple Intelligence + Semantic Search + Jev + MCP
 
-*(Pending execution — will populate with Run ID, PR link, merge status, `decidedForYou` options/rationales, live `FoundationModels` + Jev + MCP test results, and API-price cost.)*
+Run `5fb1e138b9a7875a53b232de1cc440ff`, build step on branch `t3/native-companion-ai-search-1` (2026-12-19). The PR link, merge status and review rounds are added by the later harness steps.
+
+### Options the harness picked while the owner was away
+
+| Screen | Picked | Why |
+|---|---|---|
+| Reorganize / move suggestions preview | Modal, moves grouped by destination Space | One checkbox per move and one per destination; fits 390 px as a full-screen sheet. The drawer variant was not built. |
+| Settings → AI & Integrations | Three stacked sections (Mac app, Kosha, your own AI keys) | Every status is visible without opening anything. The connections-list variant was not built. |
+
+### Decisions made during the build
+
+1. **A sixth Swift target, `TablaRuntime`.** The plan named five targets. The socket server, profiles, folder sync, backups and the approval gate live in a library of their own so tests drive them without starting the menu bar app. `TablaCompanion` is the window and the CLI modes around it.
+2. **`tabla-bridge` is a relay only.** Chunking and SHA-256 verification are end to end between the extension and the Mac app; the bridge copies frames, announces `bridge.status` when its socket comes up or goes down, and never exits on a large frame (a single frame over 32 MiB is refused with an error frame). The Unix socket uses the same 4-byte length framing as Chrome.
+3. **No frame over 256 KiB.** `BRIDGE_CHUNK_BYTES` is the frame limit; each `chunk.data` carries base64 of at most 189,000 raw bytes, so the encoded frame stays under it.
+4. **`LanguageModelError` does not exist on macOS 26.** It is macOS 27+. On this Mac (26.7.4) the on-device model throws `LanguageModelSession.GenerationError`; both are mapped to the same four outcomes. `tokenCount(for:)` is 26.4+; before that the prompt is sized at three characters a token.
+5. **The MCP SDK's 1.0.0 API is `addTool` / `waitUntilFinished`,** not the `withMethodHandler` form the plan quoted. Checked against the resolved package.
+6. **No test-only approval hook is compiled at all.** Tests answer proposals through the same in-process call the approval window makes. The packaging script fails if a shipped binary contains `confirmToken` or an auto-approve string.
+7. **The Anthropic call in the extension is a plain `fetch`, not the SDK.** It goes through the service worker's injected `fetch` (so it is permission-gated and testable) and adds no dependency. No structured-output schema is sent: the reply is asked for as JSON and parsed defensively.
+8. **`pushedHlcByBackend` CAS was not built.** Edits go to the Mac app as debounced deltas from an in-memory outbox; every (re)connection sends the whole library, so a dropped delta is repaired by the next snapshot. Simpler, and nothing reads the per-backend clock yet.
+9. **Kosha archive only for a person's own action in Tabla.** A tab closed in the browser's tab strip is saved by autosave (the engine), so it does not archive in Kosha; closing or moving it in Tabla does. MCP-applied changes do not archive either. This is the rule as written in §0.11.
+10. **A shouted name is put in sentence case.** The on-device model answered `BAKING AND TRAVEL`; Tabla shows `Baking and travel` (normal writing everywhere).
+11. **The Kosha backend change was not made in this step.** The step's brief lists `kosha-knowledge-library` as read-only and says everything outside the worktree stays as it is. The extension's 422 probe ("This Kosha server does not accept Tabla yet") is what a real Kosha answers until `source: "tabla"` is added there.
+12. **Nothing was installed on this Mac.** `packaging/package_app.sh` was run into a scratch folder with an ad hoc signature and `--no-manifests`. The Developer ID signing run, the copy to `/Applications` and the browser host manifests are the owner's step (each `codesign` call can raise a Keychain prompt).
+
+### Changed in review round 1
+
+1. **An undo through MCP is judged like any other change.** `tabla_undo_batch` first asks the browser what the undo would do (`describe_undo`: tabs touched, and whether anything would be removed or archived). Over 5 tabs, or destructive, it needs approval in the Mac app and is then called again with the `proposalId`. An answer the Mac app cannot read counts as needing approval.
+2. **A Kosha token belongs to the server it was saved for.** It is stored with that server's origin and is not sent anywhere else; changing the Kosha address asks for the token again.
+3. **`koshaLastSyncedAt` and `spaceKindProvider` are local only.** A Kosha send no longer moves the library's revision or reaches other devices, so it cannot make a waiting MCP approval stale.
+4. **Pages opened in the browser reach Kosha too.** Autosaved changes in a mirrored Space are sent (batched over 5 s). Archiving in Kosha is still only for what the person removes in Tabla (decision 9 above).
+5. **"Sync automatically" off means nothing is sent by itself**, including retries and catch-up. Turning it on, or connecting Kosha, enrolls the Knowledge Spaces that exist already.
+6. **Tabla does not classify Spaces on its own while a change waits for approval** in the Mac app; a classification the person asks for still runs.
+7. **Folder sync uses FSEvents on the sync folder**, keeps changes the folder refused until a write succeeds (across restarts), and runs one pull at a time per profile.
+8. **Packaging signs with any code-signing certificate before falling back to ad hoc** (hardened runtime only with Developer ID), and stops only a copy running from the bundle it replaces.
+9. **Still not done: the Kosha backend change** (decision 11 above), for the same reason.
+
+### Changed in review round 2
+
+1. **Kosha is told about a removed tab as it was in the Knowledge Space.** The page's address and title are kept from the moment it left; where the tab went and what it shows afterwards is never read for an archive. An undo also withdraws an archive that was waiting for a retry.
+2. **The Mac app classifies the tabs the extension sends** (`ai.classifySpace` carries `title` and `tabs`), not its own copy of the Space, which can be an edit behind.
+3. **An AI verdict yields to a newer choice.** It is applied only if the Space's type has not been set since the question was asked, and an unasked verdict is dropped if a reorganize preview opened or automatic classification was switched off meanwhile.
+4. **The library revision moves on every accepted change from another device,** including one older than this browser's newest clock, and the Mac app adopts the revision the browser reports after a merge. A refused or failed commit puts the clock back.
+5. **An approved undo checks its revision under the commit lock,** as other approved changes do.
+6. **A page resting in the Vault for a tab another device re-addressed is let go of** and moved into a window of its own; the saved tab keeps the new address.
+7. **A key kept only by the Mac app is shown as "Saved in the Mac app"** with the model the Mac app uses (`ANTHROPIC_DEFAULT_MODEL`); the model picker is disabled and there is no Remove button in the browser for it.
+8. **Turning folder sync back on writes what changed since this device's last snapshot in that folder into its change log,** because other devices read a snapshot only once.
+9. **Deltas wait while a whole-library send is in progress,** and a refused first send is retried on the same connection.
+10. **Still not done: the Kosha backend change** (decision 11 above). It needs the owner's go-ahead to change `kosha-knowledge-library`, which this run may only read.
+
+### Changed in review round 3
+
+1. **A page resting out of sight whose tab another device re-addressed, removed or moved is moved into a window of its own,** whether it rested in the Vault, a parked group or as a kept pin. It stays listed until it is out, so the window it sat in never saves it as its own, and it is never closed. (Round 2 dropped the listing first and relied on the Vault sweep, which does not look at parked tabs.)
+2. **A remote change of address counts even when only the fragment differs,** and the tab stays out of page matching until it is loaded from its saved address.
+3. **Share-link keys are cut where a bridge message becomes bytes** (`BridgeClient.send`), so snapshots, deltas, AI requests and answers are all covered by one rule.
+4. **A change approved in the Mac app is refused if saving the window first changed the library** (a page went elsewhere after the approval). The person's own preview in Tabla keeps the earlier, lenient rule: they are looking at the live window.
+5. **A verdict is tied to exactly what the model was shown** (Space name, each tab's id, title and whole address), not to the coarse fingerprint used to decide when to look again.
+6. **A whole-Space archive carries the name and colour Kosha knew**, also on retries after the Space was renamed as a Work Space. An archive of tabs that is on its way when the close is undone is not retried.
+7. **`tabla_propose_organization` runs only with Apple Intelligence.** Without it the tool is refused; it never falls back to a Keychain key.
+8. **Field merge walks the field clocks too** (TypeScript and Swift), so the clock of a removal survives when the field is absent on both sides. Three shared vectors were added to `golden-hlc.json`.
+9. **Changes from the sync folder reach the browser in 4 MiB batches, each entity once;** a batch the browser took is not sent again.
+10. **"Back up now" first delivers pending edits to the Mac app;** whole-library sends run one at a time; the Mac app's abilities are asked again during searches and when Settings opens.
+11. **Still not done: the Kosha backend change** (decision 11 above), for the same reason.
+
+### After the reviews: the Kosha backend and backups
+
+1. **The Kosha backend change now exists, on a local branch only.** Branch `tabla-capture-source` (commit `9b15698`) of `kosha-knowledge-library`, in its own checkout at `~/.t3/worktrees/kosha-knowledge-library/tabla-capture-source`; the main checkout was not touched, nothing was pushed or deployed. It accepts `source: "tabla"`, adds `kosha/parsers/tabla.py`, archives through `archived_at` with `raw.tabla.tabla_archived`, and never un-archives what the person archived in Kosha. `uv run pytest`: 280 passed (271 before, 9 new). This replaces decisions 11 and "still not done" above.
+2. **The real end-to-end check was run:** the extension's own `KoshaMirror` posted to that Kosha app running locally on its test database, and the items were read back through Kosha's API (mirror, archive of a closed tab, archive of the whole Space, re-mirror, a manual archive kept). It is `tests/unit/kosha-live.test.ts`, skipped unless `KOSHA_LIVE_URL` and `KOSHA_LIVE_TOKEN` are set.
+3. **Kosha's tests expect Postgres on port 5544, which did not exist on this Mac.** A container `kosha-test-pg` (`pgvector/pgvector:pg17`, bound to 127.0.0.1, holding only `kosha_test`) was created for them and left stopped; OrbStack was started for it and stopped again.
+4. **Every text in a backup is cleaned of share-link keys** (`BackupManager.payload`), so a key typed into a Space or group name reaches neither the Downloads backup nor the copy sent to the Mac app.
+
+### Live results (this Mac, macOS 26.7.4, Apple Intelligence available)
+
+- `TablaCompanion --smoke-ai`: name a 60-tab Space 3.3 s; classify 0.8–1.0 s; reorganize 60 tabs into 3 existing Spaces 23–26 s (20/20/20, matching the synthetic split); hybrid search for "distributed clock ordering" returned the clock papers first. Cost $0.00.
+- `--live-jev`: one classification and one three-tab move request against `jev-latest`, all three tabs placed correctly. At most $0.004 by the code's stated ceiling (the API's own charge was not read back), under the $0.10 cap.
+- Other paid services: $0.00.
 
 ---
 

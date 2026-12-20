@@ -1,8 +1,9 @@
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import * as fc from 'fast-check';
 import {
-  BACKUP_EXCLUDED_KEYS, BUILT_IN_THEMES, BackupV1, EncryptedPayloadV1, KoshaCaptureEnvelopeV1, LOCAL_ONLY_FIELDS, NativeBridgeMessageV1, SchemaVersionError, ShareBundleV1, SpaceKindSchema, SpaceKindSourceSchema, SpaceSchema,
+  ANTHROPIC_DEFAULT_MODEL, ANTHROPIC_MODELS, BACKUP_EXCLUDED_KEYS, BRIDGE_CHUNK_BYTES, BRIDGE_CHUNK_DATA_BYTES, BRIDGE_CHUNK_THRESHOLD_BYTES, BUILT_IN_THEMES, BackupV1, DEFAULT_SETTINGS, FolderSyncV1, MCP_TOOL_NAMES, McpBridgeRequestSchema, McpTools, McpWriteOpSchema, PINNED_EXTENSION_ID, SpaceGroupSchema, TabGroupRecordSchema, fromSyncItem, originPattern, requiresApproval, EncryptedPayloadV1, KoshaCaptureEnvelopeV1, LOCAL_ONLY_FIELDS, NativeBridgeMessageV1, SchemaVersionError, ShareBundleV1, SpaceKindSchema, SpaceKindSourceSchema, SpaceSchema,
   SwRpcRequestSchema, SyncEnvelopeV1, SyncItemV1, TabRecordSchema, ThemeSchemaV1, WorkonaExportSchema, accentInkFor, compareHlc, createHlcClock, domainOf, formatHlc,
   hasShareKey, isRestorableUrl, looseUrlKey, mergeEntity, parseHlc, parseTheme, patchChanges, patchChangesSynced, redactShareKey, smartSessionTitle, stampNew, stampPatch, strictUrlKey, stripLocalOnly, themeCssVars, themeSpaceColors, toSyncItem, displayTitle,
   type HlcEntity, type Space, type TabRecord,
@@ -145,16 +146,72 @@ describe('URL keys', () => {
 });
 
 describe('fixtures', () => {
-  // Only the theme is a frozen ("golden") contract: Phase 1 ships it. The bridge, share, encrypted,
-  // sync and Kosha shapes belong to Phases 2 to 4 and are drafts until their phase ships, so their
-  // fixtures are named draft-*: they show that today's schemas accept today's examples, no more.
-  it('the Phase 2 to 4 draft fixtures still pass their draft schemas', () => {
+  // The theme (Phase 1) and the bridge and Kosha envelope (Phase 2) are frozen ("golden")
+  // contracts, checked in Swift as well. The share, encrypted and sync shapes belong to Phases 3
+  // and 4 and stay drafts: their fixtures show that today's schemas accept today's examples, no more.
+  it('the Phase 3 and 4 draft fixtures still pass their draft schemas', () => {
     const cases: Array<[string, { parse: (v: unknown) => unknown }]> = [
-      ['draft-sync.json', SyncEnvelopeV1], ['draft-encrypted.json', EncryptedPayloadV1], ['draft-share.json', ShareBundleV1], ['draft-kosha.json', KoshaCaptureEnvelopeV1],
+      ['draft-sync.json', SyncEnvelopeV1], ['draft-encrypted.json', EncryptedPayloadV1], ['draft-share.json', ShareBundleV1],
     ];
     for (const [file, schema] of cases) expect(schema.parse(fixture(file)), file).toEqual(fixture(file));
-    const bridge = fixture('draft-bridge.json') as unknown[];
+  });
+
+  it('the golden bridge and Kosha fixtures round-trip through their schemas unchanged', () => {
+    expect(KoshaCaptureEnvelopeV1.parse(fixture('golden-kosha.json'))).toEqual(fixture('golden-kosha.json'));
+    const bridge = fixture('golden-bridge.json') as Array<Record<string, any>>;
     expect(bridge.map((m) => NativeBridgeMessageV1.parse(m))).toEqual(bridge);
+    // Every kind of frame is in the fixture, so neither side can drop one unnoticed.
+    for (const type of ['hello', 'bridge.status', 'chunk.begin', 'chunk.data', 'chunk.commit', 'chunk.ack', 'chunk.error', 'reply', 'error', 'mcp.request', 'library.remoteDelta']) expect(bridge.some((m) => m.type === type), type).toBe(true);
+  });
+
+  it('the chunked transfer in the golden bridge fixture carries the checksum of its own bytes', () => {
+    const bridge = fixture('golden-bridge.json') as Array<Record<string, any>>;
+    const begin = bridge.find((m) => m.type === 'chunk.begin')!;
+    const parts = bridge.filter((m) => m.type === 'chunk.data' && m.transferId === begin.transferId).sort((a, b) => a.index - b.index);
+    const bytes = Buffer.concat(parts.map((m) => Buffer.from(m.dataB64, 'base64')));
+    expect(parts.length).toBe(begin.totalChunks);
+    expect(bytes.length).toBe(begin.totalBytes);
+    expect(createHash('sha256').update(bytes).digest('hex')).toBe(begin.sha256);
+    // What was carried is itself a valid bridge message of the announced type.
+    expect(NativeBridgeMessageV1.parse(JSON.parse(bytes.toString('utf8'))).type).toBe(begin.messageType);
+  });
+
+  it('fields a newer build added survive a read and a write of every entity', () => {
+    const loose = fixture('golden-loose-entities.json');
+    expect(SpaceSchema.parse(loose.space)).toEqual(loose.space);
+    expect(TabRecordSchema.parse(loose.tab)).toEqual(loose.tab);
+    expect(SpaceGroupSchema.parse(loose.spaceGroup)).toEqual(loose.spaceGroup);
+    expect(TabGroupRecordSchema.parse(loose.tabGroup)).toEqual(loose.tabGroup);
+    // And they travel: out as a sync item, back in as the same entity (local-only fields at their defaults).
+    const back = fromSyncItem(toSyncItem('spaces', loose.space))!;
+    expect(back.store).toBe('spaces');
+    expect(back.entity).toMatchObject({ futureField: 'kept', futureList: [1, { deep: true }], title: 'Reading list' });
+    expect(back.entity.fieldHlcs.futureField).toBe(loose.space.fieldHlcs.futureField);
+  });
+
+  it('the shared HLC vectors hold: clock steps, ordering and field-level merges', () => {
+    const v = fixture('golden-hlc.json');
+    for (const run of v.clock) {
+      let wall = 0;
+      const clock = createHlcClock(run.deviceId8, () => wall);
+      for (const step of run.steps) {
+        if (step.receive) { clock.receive(step.receive); continue; }
+        wall = step.now;
+        expect(clock.tick()).toBe(step.tick);
+      }
+    }
+    for (const c of v.compare) expect(compareHlc(c.a ?? undefined, c.b ?? undefined), `${c.a} vs ${c.b}`).toBe(c.expected);
+    for (const m of v.merge) expect(mergeEntity(m.local, m.incoming), m.name).toEqual(m.expected);
+  });
+
+  it('a sync item that is encrypted, malformed or fails its entity schema is refused, not written', () => {
+    const loose = fixture('golden-loose-entities.json');
+    const item = toSyncItem('tabs', loose.tab);
+    expect(fromSyncItem(item)?.entity).toMatchObject({ id: loose.tab.id, url: loose.tab.url, lastActiveAt: 0 });
+    expect(fromSyncItem({ ...item, encrypted: true, payload: fixture('draft-encrypted.json') })).toBeNull();
+    expect(fromSyncItem({ ...item, payload: { ...item.payload, url: 42 } })).toBeNull();
+    expect(fromSyncItem({ ...item, hlc: 'not-a-clock' })).toBeNull();
+    expect(fromSyncItem('garbage')).toBeNull();
   });
 
   it('the golden theme round-trips through its schema unchanged', () => {
@@ -172,7 +229,7 @@ describe('fixtures', () => {
   });
 
   it('rejects a Kosha capture from any other source', () => {
-    expect(KoshaCaptureEnvelopeV1.safeParse({ ...fixture('draft-kosha.json'), source: 'chrome' }).success).toBe(false);
+    expect(KoshaCaptureEnvelopeV1.safeParse({ ...fixture('golden-kosha.json'), source: 'chrome' }).success).toBe(false);
   });
 });
 
@@ -442,7 +499,7 @@ describe('review round 3 and the approved design-review changes', () => {
     // Capture already strips the key; this is a record that somehow still carries one.
     const leaky = { ...tab(share, `Shared: ${share}`), strictUrlKey: share, looseUrlKey: share };
     expect(JSON.stringify(toSyncItem('tabs', leaky))).not.toContain(SENTINEL);
-    const envelope = fixture('draft-kosha.json');
+    const envelope = fixture('golden-kosha.json');
     const withUrl = structuredClone(envelope); withUrl.payload.items[0].url = share;
     const withTitle = structuredClone(envelope); withTitle.payload.items[0].title = `Shared: ${share}`;
     expect(KoshaCaptureEnvelopeV1.safeParse(withUrl).success).toBe(false);
@@ -468,5 +525,85 @@ describe('review round 3 and the approved design-review changes', () => {
     expect(ok({ type: 'APPLY_DUPLICATE_CLEANUP', removals: ['a'] })).toBe(false);
     expect(ok({ type: 'APPLY_DUPLICATE_CLEANUP', removals: ['a'], expectedLibraryHlc: hlc })).toBe(true);
     for (const dropped of ['CUSTOM_BACKUP_DIR_SET', 'REOPEN_ALL_UNSAVED', 'EMPTY_ARCHIVE', 'SEARCH_HISTORY']) expect(ok({ type: dropped }), dropped).toBe(false);
+  });
+
+  it('one chunk frame always fits under the frame limit, and chunking starts below it', () => {
+    // base64 grows 4/3; the envelope (type, transfer id, index) is well under 2 KiB.
+    expect(Math.ceil(BRIDGE_CHUNK_DATA_BYTES / 3) * 4 + 2048).toBeLessThanOrEqual(BRIDGE_CHUNK_BYTES);
+    expect(BRIDGE_CHUNK_THRESHOLD_BYTES).toBeLessThan(BRIDGE_CHUNK_BYTES);
+    expect(BRIDGE_CHUNK_BYTES).toBe(256 * 1024);
+  });
+
+  it('the pinned extension id is the one Chrome derives from the manifest key', () => {
+    const config = readFileSync(new URL('../../../apps/extension/wxt.config.ts', import.meta.url), 'utf8');
+    const key = /MANIFEST_KEY = '([^']+)'/.exec(config)![1]!;
+    // Chrome: SHA-256 of the DER public key, first 16 bytes, each hex digit mapped 0-f -> a-p.
+    const hex = createHash('sha256').update(Buffer.from(key, 'base64')).digest('hex').slice(0, 32);
+    expect([...hex].map((c) => String.fromCharCode(97 + parseInt(c, 16))).join('')).toBe(PINNED_EXTENSION_ID);
+  });
+
+  it('MCP writes need approval for more than 5 tabs, anything destructive, or a restore', () => {
+    const move = (n: number) => McpWriteOpSchema.parse({ op: 'move_tabs', tabIds: Array.from({ length: n }, (_, i) => `t${i}`), fromSpaceId: 'a', toSpaceId: 'b' });
+    expect(requiresApproval([move(5)])).toBe(false);
+    expect(requiresApproval([move(6)])).toBe(true);
+    expect(requiresApproval([move(3), move(3)])).toBe(true); // counted across the whole call
+    expect(requiresApproval([{ op: 'close_tabs', spaceId: 'a', tabIds: ['t'] }])).toBe(true);
+    expect(requiresApproval([{ op: 'delete_space', spaceId: 'a' }])).toBe(true);
+    expect(requiresApproval([{ op: 'archive_space', spaceId: 'a', archived: true }])).toBe(true);
+    expect(requiresApproval([{ op: 'archive_space', spaceId: 'a', archived: false }])).toBe(false);
+    expect(requiresApproval([{ op: 'rename_space', spaceId: 'a', title: 'x' }, { op: 'set_space_kind', spaceId: 'a', spaceKind: 'knowledge' }])).toBe(false);
+    expect(requiresApproval([], true)).toBe(true);
+    expect(McpWriteOpSchema.safeParse({ op: 'create_space', title: 'x' }).success).toBe(false); // existing Spaces only
+    expect(McpWriteOpSchema.safeParse({ op: 'move_tabs', tabIds: [], fromSpaceId: 'a', toSpaceId: 'b' }).success).toBe(false);
+  });
+
+  it('no MCP tool takes a caller-held approval token, and all nine tools are declared', () => {
+    expect(MCP_TOOL_NAMES).toEqual(['tabla_list_spaces', 'tabla_search', 'tabla_get_space', 'tabla_propose_organization', 'tabla_apply_changes', 'tabla_restore_snapshot', 'tabla_undo_batch', 'tabla_get_theme', 'tabla_set_theme']);
+    for (const name of MCP_TOOL_NAMES) expect(Object.keys(McpTools[name].shape), name).not.toContain('confirmToken');
+    expect(McpBridgeRequestSchema.safeParse({ action: 'apply', ops: [] }).success).toBe(false);
+  });
+
+  it('Phase 2 settings default to the cheapest model, free auto-classify, and no Kosha address', () => {
+    expect(DEFAULT_SETTINGS).toMatchObject({ autoClassifySpaces: true, koshaUrl: '', koshaAutoSync: true, anthropicModel: 'claude-haiku-5-5' });
+    expect(ANTHROPIC_MODELS[0]).toBe(ANTHROPIC_DEFAULT_MODEL);
+    const ok = (req: unknown) => SwRpcRequestSchema.safeParse(req).success;
+    expect(ok({ type: 'AI_APPLY_MOVES', moves: [{ tabId: 't', fromSpaceId: 'a', toSpaceId: 'b' }] })).toBe(false); // needs the revision it was previewed at
+    expect(ok({ type: 'AI_APPLY_MOVES', moves: [{ tabId: 't', fromSpaceId: 'a', toSpaceId: 'b' }], expectedLibraryHlc: hlc })).toBe(true);
+    expect(ok({ type: 'SAVE_SECRET_CONFIG', name: 'openai', value: 'k' })).toBe(false);
+    expect(ok({ type: 'SAVE_SECRET_CONFIG', name: 'kosha', value: null })).toBe(true);
+  });
+
+  it('the permission asked for a saved address is its origin, https only (plain http only on this machine)', () => {
+    expect(originPattern('https://kosha.example.com/some/path?x=1')).toBe('https://kosha.example.com/*');
+    expect(originPattern('https://kosha.example.com:8443')).toBe('https://kosha.example.com/*');
+    expect(originPattern('http://localhost:8000')).toBe('http://localhost/*');
+    expect(originPattern('http://127.0.0.1:8000/api')).toBe('http://127.0.0.1/*');
+    expect(originPattern('http://kosha.example.com')).toBeNull();
+    expect(originPattern('ftp://x')).toBeNull();
+    expect(originPattern('not a url')).toBeNull();
+  });
+
+  it('a folder-sync line and snapshot hold plain sync items', () => {
+    const item = toSyncItem('tabs', fixture('golden-loose-entities.json').tab);
+    expect(FolderSyncV1.shape.op.safeParse({ deviceId: 'd', hlc: item.hlc, item }).success).toBe(true);
+    expect(FolderSyncV1.shape.snapshot.safeParse({ schemaVersion: 1, deviceId: 'd', libraryHlc: item.hlc, writtenAt: 1, items: [item] }).success).toBe(true);
+    expect(FolderSyncV1.shape.snapshot.safeParse({ schemaVersion: 2, deviceId: 'd', libraryHlc: item.hlc, writtenAt: 1, items: [] }).success).toBe(false);
+  });
+});
+
+describe('a clock put back after abandoned work', () => {
+  it('issues the same next timestamp as if the abandoned ticks had never happened', () => {
+    let now = 1_766_000_000_000;
+    const clock = createHlcClock('dev0000a', () => now);
+    clock.tick();
+    const before = clock.last();
+    const saved = clock.state();
+    clock.tick(); clock.tick();
+    clock.receive('1766000009999:0003:otherdev');
+    clock.restore(saved);
+    expect(clock.last()).toBe(before);
+    expect(clock.tick()).toBe('1766000000000:0001:dev0000a');
+    now += 5;
+    expect(clock.tick()).toBe('1766000000005:0000:dev0000a');
   });
 });

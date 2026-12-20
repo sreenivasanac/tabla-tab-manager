@@ -80,7 +80,7 @@ export type SpaceColor = (typeof SPACE_COLORS)[number];
  */
 export const LOCAL_ONLY_FIELDS = {
   spaceGroups: ['pushedHlcByBackend'],
-  spaces: ['pushedHlcByBackend', 'activeTabId', 'lastOpenedAt', 'spaceKindConfidence', 'spaceKindRationale'],
+  spaces: ['pushedHlcByBackend', 'activeTabId', 'lastOpenedAt', 'spaceKindConfidence', 'spaceKindRationale', 'spaceKindProvider', 'spaceKindSkipReason', 'spaceKindCheckedKey', 'koshaLastSyncedAt'],
   tabs: ['pushedHlcByBackend', 'lastActiveAt'],
   tabGroups: ['pushedHlcByBackend'],
 } as const;
@@ -94,6 +94,8 @@ export const ALARM = {
   parkedGrace: 'tabla:parked-grace',
   softClose: 'tabla:soft-close',
   prune: 'tabla:prune',
+  /** Recovery sweep for Kosha archives whose 8 s timer died with the service worker. */
+  koshaSweep: 'tabla:kosha-sweep',
 } as const;
 
 export const LOCK = {
@@ -102,3 +104,57 @@ export const LOCK = {
   /** Reserves a Space while a window is switching to it, so it cannot be opened twice at once. */
   space: (spaceId: string) => `tabla:space:${spaceId}`,
 } as const;
+
+// ---------------------------------------------------------------------------------------------
+// Phase 2: Mac companion bridge, AI, hybrid search, MCP, Kosha mirror
+// ---------------------------------------------------------------------------------------------
+
+/** Native Messaging host name; also the companion's bundle id and Keychain service. */
+export const NATIVE_HOST_NAME = 'com.pragnyalabs.tabla';
+/** The extension id that follows from MANIFEST_KEY in apps/extension/wxt.config.ts. */
+export const PINNED_EXTENSION_ID = 'lpddibbbijjicelbhnfbhaakkpncedjj';
+export const BRIDGE_PROTOCOL_VERSION = 1;
+/** No frame on the bridge is larger than this (256 KiB), in either direction. */
+export const BRIDGE_CHUNK_BYTES = 262_144;
+/** Raw bytes carried by one chunk.data frame: base64 of this, plus the envelope, stays under BRIDGE_CHUNK_BYTES. */
+export const BRIDGE_CHUNK_DATA_BYTES = 189_000;
+/** A message whose JSON is larger than this (200 KiB) is sent in chunks. */
+export const BRIDGE_CHUNK_THRESHOLD_BYTES = 204_800;
+/** A transfer larger than this (32 MiB) is refused with ERR_FRAME_TOO_LARGE. */
+export const BRIDGE_MAX_TRANSFER_BYTES = 33_554_432;
+export const BRIDGE_TRANSFER_TIMEOUT_MS = 30_000;
+export const BRIDGE_CHUNK_RETRIES = 2;
+export const BRIDGE_RPC_TIMEOUT_MS = 60_000;
+export const BRIDGE_BACKOFF_MIN_MS = 1_000;
+export const BRIDGE_BACKOFF_MAX_MS = 30_000;
+
+/** Reciprocal rank fusion of keyword and meaning results. */
+export const RRF_K = 60;
+export const RRF_CANDIDATE_LIMIT = 200;
+
+/** An MCP change touching more tabs than this, or any destructive one, needs approval in the Mac app. */
+export const MCP_CONFIRM_THRESHOLD_TABS = 5;
+export const MCP_PROPOSAL_TTL_MS = 300_000;
+
+export const JEV_ENDPOINT = 'https://api.typesafe.ai/v1/systemone';
+export const JEV_MODEL = 'jev-latest';
+/** Confidence at or above which an AI classification is acted on (Kosha auto-sync, a suggested move). */
+export const JEV_ACCEPT_THRESHOLD = 0.8;
+export const JEV_SMOKE_BUDGET_USD = 0.1;
+/** How many candidate Spaces an AI prompt may list. */
+export const AI_SHORTLIST = 8;
+/** The most tabs of one Space an AI prompt describes. */
+export const AI_MAX_TABS_PER_PROMPT = 60;
+
+export const ANTHROPIC_ENDPOINT = 'https://api.anthropic.com/v1/messages';
+export const ANTHROPIC_MODELS = ['claude-haiku-5-5', 'claude-sonnet-5-5'] as const;
+export type AnthropicModel = (typeof ANTHROPIC_MODELS)[number];
+export const ANTHROPIC_DEFAULT_MODEL: AnthropicModel = 'claude-haiku-5-5';
+/** How each AI provider is named to the person. */
+export const AI_PROVIDER_LABELS: Record<string, string> = { 'apple-intelligence': 'Apple Intelligence', anthropic: 'Claude', jev: 'Jev' };
+
+export const SYNC_RETRY_BASE_MS = 2_000;
+export const SYNC_RETRY_MAX_MS = 60_000;
+export const KOSHA_LOG_MAX = 50;
+/** Chrome alarms cannot fire sooner than 30 s: the upper bound for an archive after a worker restart. */
+export const KOSHA_SWEEP_MIN = 0.5;

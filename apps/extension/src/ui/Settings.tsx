@@ -2,12 +2,13 @@ import { useEffect, useState, type CSSProperties } from 'react';
 import { BUILT_IN_THEMES, THEME_FONTS, themeSpaceColors, type ShortcutBinding, type ThemeMode, type ThemeRole, type ThemeV1 } from '@tabla/shared-schema';
 import { DEFAULT_SHORTCUTS, SHORTCUT_LABELS, bindingsWith, conflictOf, formatShortcut, fromEvent, isModifierOnly, type ShortcutAction } from '../config/shortcuts';
 import { act, useUiCtx } from './context';
-import { Icon, Modal, Seg, Toggle, downloadText, pickTextFile, plural, relativeTime } from './kit';
+import { Icon, Modal, Seg, Toggle, downloadText, pickTextFile, relativeTime } from './kit';
 import type { IconName } from './icon-paths';
-import { RpcFailure, getState, rpc, showToast, useUi } from './store';
+import { RpcFailure, rpc, showToast, useUi } from './store';
+import { AiIntegrations } from './phase2/Integrations';
 import { activeTheme, resolveMode } from './theme';
 
-const TABS: Array<[IconName, string]> = [['window', 'General'], ['palette', 'Appearance'], ['layers', 'Tabs'], ['keyboard', 'Shortcuts'], ['download', 'Backups and import'], ['plug', 'Integrations']];
+const TABS: Array<[IconName, string]> = [['window', 'General'], ['palette', 'Appearance'], ['layers', 'Tabs'], ['keyboard', 'Shortcuts'], ['download', 'Backups and import'], ['plug', 'AI & Integrations']];
 const ROLES: Array<[string, ThemeRole]> = [['Sidebar', 'sidebar'], ['Canvas', 'canvas'], ['Surface', 'surface'], ['Text', 'text'], ['Muted text', 'textMuted'], ['Border', 'border'], ['Accent', 'accent']];
 const mb = (bytes: number) => `${(bytes / 1_048_576).toFixed(1)} MB`;
 
@@ -191,7 +192,7 @@ function Backups() {
         <button className="btn" onClick={() => void restore()}><Icon name="upload" sm />Restore from a Tabla backup…</button>
         <button className="btn" onClick={() => ui.open({ kind: 'import' })}>Import from Workona…</button>
       </div>
-      <div className="note"><strong>Uninstalling keeps your backups.</strong> Tabla never deletes {shownPath}/. In Phase 2 the Mac companion moves backups to ~/Library/Application Support/Tabla/backups/.</div>
+      <div className="note"><strong>Uninstalling keeps your backups.</strong> Tabla never deletes {shownPath}/. With the Mac app running, a second copy is written hourly to ~/Library/Application Support/Tabla/backups/.</div>
     </>
   );
 }
@@ -228,7 +229,7 @@ function NumberSetting({ label, value, min, max, onCommit }: { label: string; va
   );
 }
 
-export function Settings({ initialTab }: { initialTab?: string }) {
+export function Settings({ initialTab, focusLog }: { initialTab?: string; focusLog?: boolean }) {
   const rt = useUi((x) => x.runtime);
   const ui = useUiCtx();
   const [tab, setTab] = useState(initialTab ?? 'General');
@@ -243,7 +244,7 @@ export function Settings({ initialTab }: { initialTab?: string }) {
     <Modal label="Settings" onClose={() => ui.open(null)}>
       <nav className="mnav" aria-label="Settings sections">
         <h2>Settings</h2>
-        {TABS.map(([icon, l]) => <a key={l} href="#" role="tab" aria-selected={l === tab} className={l === tab ? 'on' : ''} onClick={(e) => { e.preventDefault(); setTab(l); }}><Icon name={icon} />{l}{l === 'Integrations' && <span className="soon">Phase 2</span>}</a>)}
+        {TABS.map(([icon, l]) => <a key={l} href="#" role="tab" aria-selected={l === tab} className={l === tab ? 'on' : ''} onClick={(e) => { e.preventDefault(); setTab(l); }}><Icon name={icon} />{l}</a>)}
       </nav>
       <div className="mbody" style={{ position: 'relative' }}>
         <button className="ib" aria-label="Close settings" style={{ position: 'absolute', right: 14, top: 14 }} onClick={() => ui.open(null)}><Icon name="x" /></button>
@@ -281,17 +282,7 @@ export function Settings({ initialTab }: { initialTab?: string }) {
         )}
         {tab === 'Shortcuts' && <Shortcuts />}
         {tab === 'Backups and import' && <Backups />}
-        {tab === 'Integrations' && (
-          <>
-            <h3>Integrations</h3>
-            <div className="line" style={{ alignItems: 'flex-start' }}><span style={{ marginTop: 2 }}><Icon name="library" /></span><div className="tx"><b style={{ fontWeight: 600 }}>Kosha knowledge library</b><span>Knowledge spaces will mirror to Kosha: a tab you add shows up there, and one you close is archived there. Pausing a window keeps everything, and nothing done in Kosha closes a tab here.</span></div><span className="statpill">Phase 2</span></div>
-            <div className="fld"><label htmlFor="kosha">Kosha server</label><div className="inp ro"><input id="kosha" disabled placeholder="Set up in Phase 2" /></div></div>
-            <Line title="Sync Knowledge spaces" note="Mirroring to Kosha arrives in Phase 2"><Toggle on={false} disabled label="Sync Knowledge spaces" /></Line>
-            <Line title="Classify spaces automatically" note="Local Apple Intelligence first, then your own AI key"><Toggle on={false} disabled label="Classify spaces automatically" /></Line>
-            <Line title="Mac companion and sync" note="Phase 2 and 3"><span className="statpill">Not connected</span></Line>
-            <p className="hint">{plural([...getState().spaces.values()].filter((x) => x.spaceKind === 'knowledge' && x.state === 0).length, 'Knowledge space')} marked so far. Set a space's type from its header.</p>
-          </>
-        )}
+        {tab === 'AI & Integrations' && <AiIntegrations focusLog={focusLog} />}
       </div>
     </Modal>
   );

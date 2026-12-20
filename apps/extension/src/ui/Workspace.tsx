@@ -1,24 +1,36 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import type { Space, SpaceKind, TabRecord } from '@tabla/shared-schema';
-import { displayTitle, domainOf, isRestorableUrl } from '@tabla/shared-schema';
-import { act, beginTabDrag, currentTabDrag, endTabDrag, kindLabel, spaceMenuItems, useUiCtx } from './context';
-import { Check, Favicon, Icon, InlineEdit, Kbd, anchorOf, copyText, plural, useDismiss, useFloating, type Anchor } from './kit';
+import { AI_PROVIDER_LABELS, displayTitle, domainOf, isRestorableUrl } from '@tabla/shared-schema';
+import { missingFor } from '../ai/router';
+import { act, beginTabDrag, currentTabDrag, endTabDrag, kindLabel, spaceMenuItems, suggestName, useUiCtx } from './context';
+import { KindPopoverBody, SuggestNameChip, type KindInfo } from './phase2/views';
+import { Check, Favicon, Icon, InlineEdit, Kbd, anchorOf, copyText, plural, relativeTime, useDismiss, useFloating, type Anchor } from './kit';
 import { currentSpace, myBinding, rpc, showToast, tabsBySpace, useUi } from './store';
 
 const KIND_ICON: Record<SpaceKind, 'briefcase' | 'library'> = { work: 'briefcase', knowledge: 'library' };
 
-/** Explains the two Space types and lets the person pick one. */
+
+/** Explains the two Space types, lets the person pick one, and shows what the AI decided and the Kosha mirror. */
 function KindPopover({ space, anchor, onClose }: { space: Space; anchor: Anchor; onClose: () => void }) {
   const { ref, pos } = useFloating(anchor, 330);
   useDismiss(ref, onClose);
+  const kosha = useUi((x) => x.runtime?.kosha);
+  const [syncing, setSyncing] = useState(false);
   const pick = (k: SpaceKind) => { act.update(space.id, { spaceKind: k }); onClose(); };
+  const lastEntry = kosha?.log.find((e) => e.spaceId === space.id);
+  const koshaState: KindInfo['koshaState'] = !kosha || kosha.state === 'unset' ? 'off' : syncing ? 'syncing' : lastEntry?.status === 'error' || (space.koshaSyncEnabled && kosha.state !== 'connected') ? 'failed' : !space.koshaSyncEnabled ? 'paused' : space.koshaLastSyncedAt ? 'synced' : 'syncing';
+  const info: KindInfo = {
+    kind: space.spaceKind, source: space.spaceKindSource, confidence: space.spaceKindConfidence, rationale: space.spaceKindRationale,
+    // Who answered is kept with the verdict. Without it the wording stays neutral: a cloud answer is never called on-device.
+    classifiedBy: AI_PROVIDER_LABELS[space.spaceKindProvider ?? ''] ?? 'AI',
+    skippedReason: space.spaceKindSource === 'default' ? space.spaceKindSkipReason : undefined, koshaState, koshaSyncedAt: space.koshaLastSyncedAt ?? null,
+  };
+  const syncNow = async () => { setSyncing(true); try { await rpc({ type: 'KOSHA_SYNC_SPACE', spaceId: space.id }); } catch { /* shown as a toast */ } setSyncing(false); };
   return (
     <div ref={ref} className="pop" style={pos} role="dialog" aria-label="Space type">
-      <h4>Space type</h4>
-      <button className={`opt ${space.spaceKind === 'work' ? 'on' : ''}`} style={{ width: '100%', textAlign: 'left' }} onClick={() => pick('work')}><Icon name="briefcase" /><div><b>Work</b><span>An active task or project. Its tabs stay in Tabla.</span></div></button>
-      <button className={`opt ${space.spaceKind === 'knowledge' ? 'on' : ''}`} style={{ width: '100%', textAlign: 'left' }} onClick={() => pick('knowledge')}><Icon name="library" /><div><b>Knowledge</b><span>Reference and reading. Mirrors to Kosha once sync is on.</span></div></button>
-      <div className="foot">{space.spaceKindSource === 'default' ? 'Work is the starting type for every space. ' : ''}Kosha sync and automatic typing arrive in Phase 2.</div>
+      <KindPopoverBody info={info} ago={space.koshaLastSyncedAt ? relativeTime(space.koshaLastSyncedAt) : undefined} onPick={pick} onSyncNow={() => void syncNow()} />
+      {space.spaceKindSource === 'default' && !space.spaceKindSkipReason && <div className="foot">Work is the starting type for every space.</div>}
     </div>
   );
 }
@@ -288,6 +300,10 @@ export function Workspace({ onMenuButton }: { onMenuButton: () => void }) {
   const space = currentSpace(s);
   const tabs = space ? tabsBySpace(s).get(space.id) ?? [] : [];
   const [kindAnchor, setKindAnchor] = useState<Anchor | null>(null);
+  const suggested = space && ui.suggestion?.spaceId === space.id ? ui.suggestion : null;
+  const canName = !!s.runtime?.ai.can.suggestName;
+  // The reason a disabled chip is disabled shows on hover and on keyboard focus, not only as a title.
+  const [tipOpen, setTipOpen] = useState(false);
   // "Saving" is the service worker's own state: a change in this window is waiting to be written.
   const saving = !!myBinding(s)?.saving;
   const saveFailed = !!myBinding(s)?.saveFailed;
@@ -350,9 +366,11 @@ export function Workspace({ onMenuButton }: { onMenuButton: () => void }) {
         {space && <button className="ib" aria-label="Space menu" aria-haspopup="menu" style={{ color: 'var(--text)' }} onClick={(e) => spaceMenu(e.currentTarget)}><Icon name="more" /></button>}
       </div>
       {space && (
-        <div className="titlerow">
+        <div className="titlerow" onPointerOver={(e) => setTipOpen(!!(e.target as Element).closest('.tipwrap'))} onPointerLeave={() => setTipOpen(false)}>
           {editing ? (
-            <><InlineEdit label="Space name" initial={space.isTemporary ? '' : space.title} placeholder="Name this space" onCommit={(title) => { ui.setRenaming(null); act.update(space.id, { title }); }} onCancel={() => ui.setRenaming(null)} /><span className="hint hide-sm">Enter to save</span></>
+            suggested?.title
+              ? <><InlineEdit key={suggested.title} className="ed sugg-ed" label="Space name" initial={suggested.title} saved={space.title} placeholder="Name this space" onCommit={(title) => { ui.setRenaming(null); act.update(space.id, { title }); }} onCancel={() => ui.setRenaming(null)} /><span className="sugg hide-sm">Suggested by <b>{AI_PROVIDER_LABELS[suggested.provider ?? ''] ?? 'AI'}</b> · Enter to keep, Esc to cancel</span></>
+              : <><InlineEdit label="Space name" initial={space.isTemporary ? '' : space.title} placeholder="Name this space" onCommit={(title) => { ui.setRenaming(null); act.update(space.id, { title }); }} onCancel={() => ui.setRenaming(null)} /><span className="hint hide-sm">Enter to save</span></>
           ) : space.isTemporary ? (
             <><h1 className="unsaved" title="Click to name this space" role="button" tabIndex={0} onClick={() => ui.setRenaming(space.id)} onKeyDown={(e) => { if (e.key === 'Enter') ui.setRenaming(space.id); }}>Unsaved</h1><span className="hint hide-sm">{tabs[0] ? domainOf(tabs[0].url) : space.title} · {plural(tabs.length, 'tab')}</span></>
           ) : (
@@ -363,7 +381,14 @@ export function Workspace({ onMenuButton }: { onMenuButton: () => void }) {
               <Icon name={KIND_ICON[space.spaceKind]} sm />{kindLabel(space.spaceKind)}
             </button>
           )}
-          {!editing && <button className="pill hide-sm" disabled title="AI naming arrives in Phase 2"><Icon name="sparkles" sm />Suggest name</button>}
+          {/* An unnamed window is where a suggested name helps most: it gets the chip too. */}
+          {!editing && (
+            <SuggestNameChip
+              state={suggested?.busy ? 'busy' : canName && tabs.length > 0 ? 'idle' : 'disabled'}
+              reason={canName ? 'This space has no tabs to name it from' : missingFor('suggestName', s.runtime!.ai.providers)}
+              showTip={tipOpen} onClick={() => void suggestName(space.id, ui)}
+            />
+          )}
         </div>
       )}
       {body}
