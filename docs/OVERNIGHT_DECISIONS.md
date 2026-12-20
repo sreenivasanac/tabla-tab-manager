@@ -240,7 +240,7 @@ Run `d42538b1d2807f816749cf5f3f194bdb`, branch `t3/phase-3-sync-share-server-1`.
 
 ### Verified in this build step (this Mac)
 
-- `pnpm -r typecheck` clean; `pnpm -r test` 62 schema + 390 extension; `cargo test` 23; `swift test` 108.
+- `pnpm -r typecheck` clean; `pnpm -r test` 62 schema + 391 extension; `cargo test` 23; `swift test` 114.
 - `pnpm test:e2e` including three tests that run the built extension against the built server on `localhost` with a throwaway database: two browser profiles syncing, encryption switched on from Settings (the server's rows checked with `sqlite3` for plaintext), a share created from the Space menu, opened at 390 and 1440 px in Dark and Light, imported with one click, a forged-origin import refused, the link revoked, the passcode page and its limit, and the `.tabla-share.json` fallback in a browser without Tabla.
 - 9 server rules and 20 extension rules were each broken on purpose and the tests failed as expected (two gaps found this way were closed with new tests).
 - Cost: $0.00.
