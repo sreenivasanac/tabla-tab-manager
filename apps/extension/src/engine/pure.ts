@@ -56,13 +56,14 @@ export function assignWindows(windows: Array<{ id: number; keys: string[] }>, sp
   return out;
 }
 
-/** Fewest removed tabs for the guard to step in at all: a person closing a few tabs is not a wipe. */
-export const MASS_SHRINK_MIN_REMOVED = 5;
-
-/** True when one save would drop so many loaded tabs that it looks like a wipe, not a choice. */
-export function isMassShrink(loadedBefore: number, removed: number): boolean {
-  if (removed < MASS_SHRINK_MIN_REMOVED || loadedBefore === 0) return false;
-  return removed / loadedBefore >= MASS_SHRINK_PERCENT || removed > MASS_SHRINK_ABS_TABS;
+/**
+ * True when one save would drop 30% of the loaded tabs, or more than 20. `unexplained` counts only
+ * tabs that vanished without Tabla seeing them close: tabs a person closes arrive as close events
+ * and are never held back, so the threshold needs no minimum size.
+ */
+export function isMassShrink(loadedBefore: number, unexplained: number): boolean {
+  if (unexplained <= 0 || loadedBefore === 0) return false;
+  return unexplained / loadedBefore >= MASS_SHRINK_PERCENT || unexplained > MASS_SHRINK_ABS_TABS;
 }
 
 export interface LiveTab { chromeId: number; url: string; title: string; pinned: boolean; favIconUrl?: string; tabGroupId?: string }

@@ -60,9 +60,14 @@ export function looseUrlKey(raw: string): string {
  */
 export function redactShareKey(raw: string, hosts: readonly string[] = SHARE_LINK_HOSTS): string {
   if (!raw.includes('#')) return raw;
-  const u = tryParse(raw);
-  if (!u || !hosts.includes(u.hostname.toLowerCase()) || !u.pathname.startsWith('/s/')) return raw;
-  return raw.slice(0, raw.indexOf('#'));
+  let out = raw;
+  // Found anywhere in the text, with or without a scheme: a tab title is often "host/s/id#k=..."
+  // or a label followed by the link.
+  for (const host of hosts) {
+    const link = new RegExp(`((?:https?:\\/\\/)?${host.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?::\\d+)?\\/s\\/[^\\s#]*)#\\S*`, 'gi');
+    out = out.replace(link, '$1');
+  }
+  return out;
 }
 
 /** chrome:// pages that are plain UI and safe to reopen. Everything else under chrome:// is refused. */

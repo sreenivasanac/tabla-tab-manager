@@ -89,6 +89,15 @@ export class EngineCore {
   mirror = new Map<number, Tab[]>();
   /** During a restart: tabs left over from a parked group, not part of any window's Space. */
   private restartFixtures = new Set<number>();
+  /**
+   * Tabs Tabla saw leave a window through a close or drag event since its last save. Their saved
+   * tabs are removed without question; only tabs that vanish unseen can trip the tab-loss guard.
+   */
+  private explained = new Map<number, Set<number>>();
+  /** Windows whose last save failed, with the number of tries. */
+  private saveErrors = new Map<number, number>();
+  /** Most recently active content tabs across windows, newest first (session only, never synced). */
+  recent: Array<{ chromeTabId: number; windowId: number; title: string }> = [];
   private homeRepins: number[] = [];
   private saveTimers = new Map<number, unknown>();
   private emitTimer: unknown;
@@ -173,12 +182,18 @@ export class EngineCore {
     for (const [k, v] of Object.entries((await m<Record<string, VaultEntry>>('parkedTabs')) ?? {})) this.parked.set(Number(k), v);
     this.unmanaged = new Set((await m<number[]>('unmanagedWindowIds')) ?? []);
 
-    const s = await this.c.storage.session.get(['bootId', 'startup', 'lastActive', 'pendingClass', 'groupMap']);
+    const s = await this.c.storage.session.get(['bootId', 'startup', 'lastActive', 'pendingClass', 'groupMap', 'recent']);
+    this.recent = (s.recent as typeof this.recent) ?? [];
     this.lastActive = (s.lastActive as typeof this.lastActive) ?? {};
     if (s.bootId) {
       // The worker was only asleep: tab and window ids are still valid.
       this.restoring = !!s.startup;
-      for (const [k, v] of Object.entries((s.pendingClass as Record<string, number>) ?? {})) this.pendingClass.set(Number(k), v);
+      for (const [k, v] of Object.entries((s.pendingClass as Record<string, number>) ?? {})) {
+        const windowId = Number(k);
+        this.pendingClass.set(windowId, v);
+        // The timers that would have classified this window died with the previous worker: arm them again.
+        this.p.clock.setTimeout(() => this.spawn(this.classifyWindow(windowId, true)), Math.max(0, NEW_WINDOW_CLASSIFY_MS - (this.now() - v)));
+      }
       for (const [k, v] of Object.entries((s.groupMap as Record<string, string>) ?? {})) this.groupMap.set(Number(k), v);
     } else {
       this.freshSession = true;
@@ -277,7 +292,7 @@ export class EngineCore {
   }
 
   private persistSession(): Promise<void> {
-    return this.c.storage.session.set({ pendingClass: Object.fromEntries(this.pendingClass), lastActive: this.lastActive, groupMap: Object.fromEntries(this.groupMap) });
+    return this.c.storage.session.set({ pendingClass: Object.fromEntries(this.pendingClass), lastActive: this.lastActive, groupMap: Object.fromEntries(this.groupMap), recent: this.recent });
   }
 
   // ------------------------------------------------------------------------------------------
@@ -295,7 +310,7 @@ export class EngineCore {
         if (!t) continue;
         live[rid] = { chromeTabId: t.id!, ...(t.audible ? { audible: true as const } : {}), ...(t.discarded ? { discarded: true as const } : {}), ...(t.mutedInfo?.muted ? { muted: true as const } : {}), ...(t.active ? { active: true as const } : {}) };
       }
-      bindings[b.windowId] = { windowId: b.windowId, spaceId: b.spaceId, deferredTabIds: b.deferredTabIds, live, ...(b.shrink ? { shrinkPending: b.shrink } : {}), ...(this.saveTimers.has(b.windowId) ? { saving: true as const } : {}) };
+      bindings[b.windowId] = { windowId: b.windowId, spaceId: b.spaceId, deferredTabIds: b.deferredTabIds, live, ...(b.shrink ? { shrinkPending: b.shrink } : {}), ...(this.saveTimers.has(b.windowId) ? { saving: true as const } : {}), ...(this.saveErrors.has(b.windowId) ? { saveFailed: true as const } : {}) };
     }
     const vault: Record<string, VaultSpaceView> = {};
     for (const [cid, e] of [...this.vaultTabs, ...this.parked]) {
@@ -312,7 +327,9 @@ export class EngineCore {
       // Only windows that show at least one real page are worth offering.
       offer = { ...offer, windows: wins.map((w) => { const t = (w.tabs ?? []).filter((x) => !this.isFixture(x) && !isNewTabUrl(this.tabUrl(x))); return { windowId: w.id!, title: smartSessionTitle(t.map((x) => this.tabUrl(x))), tabCount: t.length, real: t.some((x) => isRealWebsite(this.tabUrl(x))) }; }).filter((x) => x.real).map(({ real: _real, ...x }) => x) };
     }
+    const prev = this.recent.find((r, i) => i > 0 && byId.has(r.chromeTabId));
     return {
+      ...(prev ? { previousTab: { ...prev, title: byId.get(prev.chromeTabId)?.title ?? prev.title, spaceId: this.bindings.get(prev.windowId)?.spaceId } } : {}),
       bindings, vault: { windowId: this.vaultWindowId, spaces: vault }, settings: this.settings, themeConfig: this.themeConfig,
       recoveryPending: this.recoveryPending, restoring: this.restoring, backup: this.backupStatus, firstRunOffer: offer,
       lastActiveContentTabByWindow: this.lastActive, profileLabel: this.profileLabel, deviceId8: this.lib.deviceId8, libraryHlc: this.lib.libraryHlc(), storage: this.storageInfo,
@@ -419,8 +436,12 @@ export class EngineCore {
         if ((g.title ?? '').endsWith(PARKED_GROUP_MARKER)) for (const t of w.tabs ?? []) if (t.groupId === g.id) this.restartFixtures.add(t.id!);
       }
     }
-    // A restored Vault window is only a cache of what IndexedDB already holds.
-    for (const w of everything) if (this.isVaultWindow(w)) await this.dissolveVaultWindow(w, savedKeys);
+    // A restored Vault window is only a cache of what IndexedDB already holds: the tabs it was
+    // recorded as holding are closed, anything else in it is kept.
+    const vaultKeys: string[] = (await this.lib.getMeta<string[]>('closedVaultKeys')) ?? [];
+    await this.lib.setMeta('closedVaultKeys', []);
+    for (const e of this.vaultTabs.values()) { const r = await this.lib.get('tabs', e.tabId); if (r?.state === 0) vaultKeys.push(r.strictUrlKey); }
+    for (const w of everything) if (this.isVaultWindow(w)) await this.dissolveVaultWindow(w, vaultKeys);
     const old = [...this.bindings.values()];
     this.bindings.clear();
     this.vaultTabs.clear();
@@ -473,13 +494,38 @@ export class EngineCore {
    * (their Space reopens from the saved copy). If any page is not saved anywhere, only the saved
    * ones and the sentinel are closed and the window stays, to be tracked like any other window.
    */
-  async dissolveVaultWindow(w: Win, savedKeys: Set<string>): Promise<void> {
+  async dissolveVaultWindow(w: Win, recordedKeys: string[]): Promise<void> {
+    // Ownership, not "this address is saved somewhere": only as many tabs per address as the Vault
+    // was recorded to hold are closed. Every other tab (a page opened here by hand, a browser page)
+    // stays, and the window then lives on as an ordinary window.
+    const budget = new Map<string, number>();
+    for (const k of recordedKeys) budget.set(k, (budget.get(k) ?? 0) + 1);
     const tabs = w.tabs ?? [];
-    const unsaved = tabs.filter((t) => !this.isVaultSentinel(t) && isRealWebsite(this.tabUrl(t)) && !savedKeys.has(strictUrlKey(this.tabUrl(t))));
-    if (unsaved.length === 0) { this.expectedWindowCloses.add(w.id!); await soft(() => this.c.windows.remove(w.id!)); return; }
-    const keep = new Set(unsaved.map((t) => t.id!));
+    const keep = new Set<number>();
+    for (const t of tabs) {
+      if (this.isVaultSentinel(t)) continue;
+      const key = strictUrlKey(this.tabUrl(t));
+      const left = budget.get(key) ?? 0;
+      if (left > 0) budget.set(key, left - 1);
+      else if (!isNewTabUrl(this.tabUrl(t))) keep.add(t.id!);
+    }
+    if (keep.size === 0) { this.expectedWindowCloses.add(w.id!); await soft(() => this.c.windows.remove(w.id!)); return; }
     for (const t of tabs) if (!keep.has(t.id!)) { if (t.pinned) await soft(() => this.c.tabs.update(t.id!, { pinned: false })); await soft(() => this.c.tabs.remove(t.id!)); }
     await soft(() => this.c.windows.update(w.id!, { state: 'normal' }));
+  }
+
+  /**
+   * A tab in the Vault window that no Space claims (someone opened a page there, or dragged one in)
+   * is moved out into a window of its own at once, where it is tracked like any new window. It is
+   * never closed: closing the Vault later cannot lose it.
+   */
+  async sweepVaultStrays(): Promise<void> {
+    if (this.vaultWindowId === null || this.fences.size > 0) return;
+    const tabs = (await soft(() => this.c.tabs.query({ windowId: this.vaultWindowId! }))) ?? [];
+    const strays = tabs.filter((t) => !this.isVaultSentinel(t) && !this.vaultTabs.has(t.id!) && !isNewTabUrl(this.tabUrl(t)));
+    if (strays.length === 0 || this.fences.size > 0) return;
+    const win = await soft(() => this.c.windows.create({ tabId: strays[0]!.id!, focused: false }));
+    if (win?.id !== undefined) for (const t of strays.slice(1)) await soft(() => this.c.tabs.move(t.id!, { windowId: win.id!, index: -1 }));
   }
 
   /**
@@ -501,8 +547,15 @@ export class EngineCore {
       id: w.id!, keys: (w.tabs ?? []).filter((t) => !this.isFixture(t) && !isNewTabUrl(this.tabUrl(t))).map((t) => tabKey(t.pinned, this.tabUrl(t))),
     }));
     const assigned = assignWindows(windowKeys, spaceKeys, minCoverage);
-    for (const [windowId, spaceId] of assigned) await this.bind(windowId, spaceId, {}, prevBy.get(spaceId)?.deferredTabIds ?? []);
-    return new Set(assigned.values());
+    const claimed = new Set<string>();
+    for (const [windowId, spaceId] of assigned) {
+      // Checked right before the bind, with no await in between: two windows being classified at
+      // the same time cannot both take the Space.
+      if (this.windowOfSpace(spaceId) !== undefined || this.bindings.has(windowId)) continue;
+      claimed.add(spaceId);
+      await this.bind(windowId, spaceId, {}, prevBy.get(spaceId)?.deferredTabIds ?? []);
+    }
+    return claimed;
   }
 
   /**
@@ -516,8 +569,17 @@ export class EngineCore {
     // loaded from the command line gets onInstalled, not onStartup): take the restart path.
     const live = new Set<number>();
     for (const b of this.bindings.values()) if (await this.bindingIsLive(b)) live.add(b.windowId);
+    // The Vault is evidence only through a recorded tab that is still in it showing its saved page.
     const vaultWin = this.vaultWindowId === null ? undefined : await this.getWindow(this.vaultWindowId);
-    const vaultLive = !!vaultWin && this.isVaultWindow(vaultWin);
+    let vaultLive = false;
+    if (vaultWin && this.isVaultWindow(vaultWin)) {
+      const byId = new Map((vaultWin.tabs ?? []).map((t) => [t.id!, t]));
+      for (const [cid, e] of this.vaultTabs) {
+        const t = byId.get(cid);
+        const r = t ? await this.lib.get('tabs', e.tabId) : undefined;
+        if (t && r && strictUrlKey(this.tabUrl(t)) === r.strictUrlKey) { vaultLive = true; break; }
+      }
+    }
     if ((this.bindings.size > 0 || this.vaultWindowId !== null) && live.size === 0 && !vaultLive) return this.beginStartupFreeze();
     for (const b of [...this.bindings.values()]) {
       const win = live.has(b.windowId) ? await this.getWindow(b.windowId) : undefined;
@@ -529,7 +591,9 @@ export class EngineCore {
     await this.persistRuntime();
     const offerOpen = !!this.firstRunOffer && !this.firstRunOffer.dismissed;
     for (const w of await this.normalWindows()) {
-      if (this.bindings.has(w.id!)) { await this.ensureHomeTab(w.id!); await this.saveWindow(w.id!, 'reload'); }
+      // Not every page may be back yet (or this may be a restart in disguise): pages missing from the
+      // window are kept as not loaded, never dropped, on this first save.
+      if (this.bindings.has(w.id!)) { await this.ensureHomeTab(w.id!); await this.saveWindow(w.id!, 'reload', false, { missingAsDeferred: true }); }
       else if (!this.unmanaged.has(w.id!) && !offerOpen) await this.classifyWindow(w.id!, true);
     }
     await this.emit();
@@ -539,7 +603,9 @@ export class EngineCore {
     const win = await this.getWindow(b.windowId);
     if (!this.isManageable(win)) return false;
     const entries = Object.entries(b.tabMap);
-    if (entries.length === 0) return true;
+    // A Space with no loaded tabs proves nothing by its window id alone. It is taken as alive only
+    // while its window is just as empty; a window full of pages under that id is someone else's.
+    if (entries.length === 0) return !(win.tabs ?? []).some((t) => !this.isFixture(t, b.spaceId) && isRealWebsite(this.tabUrl(t)));
     const byId = new Map((win.tabs ?? []).map((t) => [String(t.id), t]));
     for (const [cid, rid] of entries) {
       const t = byId.get(cid);
@@ -561,26 +627,20 @@ export class EngineCore {
 
   /** Drops Vault entries whose tab is gone and clears out Vault tabs no Space claims. */
   async verifyVault(): Promise<void> {
-    const savedKeys = new Set((await this.lib.all('tabs')).filter((t) => t.state === 0).map((t) => t.strictUrlKey));
-    // A Vault window that is not the one on record is a leftover.
+    // A Vault window that is not the one on record is a leftover: nothing in it is on record, so
+    // only its sentinel goes and its pages stay.
     for (const w of (await soft(() => this.c.windows.getAll({ populate: true }))) ?? []) {
-      if (w.id !== this.vaultWindowId && this.isVaultWindow(w)) await this.dissolveVaultWindow(w, savedKeys);
+      if (w.id !== this.vaultWindowId && this.isVaultWindow(w)) await this.dissolveVaultWindow(w, []);
     }
     const win = this.vaultWindowId === null ? undefined : await this.getWindow(this.vaultWindowId);
-    if (!win) { this.vaultWindowId = null; this.vaultTabs.clear(); this.vaultLru = []; return; }
+    // The recorded id must still be a Vault (its pinned sentinel is there); a reused id is not touched.
+    if (!win || !(win.tabs ?? []).some((t) => this.isVaultSentinel(t) && t.pinned)) { this.vaultWindowId = null; this.vaultTabs.clear(); this.vaultLru = []; return; }
     const live = new Map((win.tabs ?? []).map((t) => [t.id!, t]));
     for (const [cid, e] of [...this.vaultTabs]) {
       const r = live.has(cid) ? await this.lib.get('tabs', e.tabId) : undefined;
       if (!r || r.state !== 0 || this.windowOfSpace(e.spaceId) !== undefined) this.vaultTabs.delete(cid);
     }
-    // An unclaimed Vault tab is closed only when its page is saved somewhere; an unsaved page is
-    // moved out into its own window instead, where it is tracked like any new window.
-    for (const t of live.values()) {
-      if (this.isVaultSentinel(t) || this.vaultTabs.has(t.id!)) continue;
-      const url = this.tabUrl(t);
-      if (!isRealWebsite(url) || savedKeys.has(strictUrlKey(url))) await soft(() => this.c.tabs.remove(t.id!));
-      else await soft(() => this.c.windows.create({ tabId: t.id!, focused: false }));
-    }
+    await this.sweepVaultStrays();
     const inVault = new Set([...this.vaultTabs.values()].map((e) => e.spaceId));
     this.vaultLru = this.vaultLru.filter((id) => inVault.has(id));
   }
@@ -668,9 +728,13 @@ export class EngineCore {
 
   /** The window is gone for good: unbind it and file its Space as closed (or Unsaved, or nothing). */
   async finalizeWindowClosed(windowId: number): Promise<void> {
-    const lastSeen = this.mirror.get(windowId);
+    const key = `mirror:${windowId}`;
+    // After a worker restart the in-memory mirror is gone; the copy in storage.session is used.
+    const lastSeen = this.mirror.get(windowId) ?? ((await this.c.storage.session.get(key))[key] as Tab[] | undefined);
     const tracked = this.pendingClass.has(windowId);
     this.mirror.delete(windowId);
+    this.explained.delete(windowId);
+    this.saveErrors.delete(windowId);
     this.pendingClass.delete(windowId);
     this.unmanaged.delete(windowId);
     this.engineWindows.delete(windowId);
@@ -687,6 +751,14 @@ export class EngineCore {
     if (b && lastSeen) await this.applyTabs(b, lastSeen, 'window-closed', true, {});
     if (b) await this.markSpaceClosed(b.spaceId);
     await this.persistRuntime();
+    await this.c.storage.session.remove(key); // only once the final save is done
+  }
+
+  /** Records what a window holds now, in memory and (slimmed down) in storage.session. */
+  private async rememberWindow(windowId: number, tabs: Tab[]): Promise<void> {
+    this.mirror.set(windowId, tabs);
+    const slim = tabs.filter((t) => !t.incognito).map((t) => ({ id: t.id, windowId, index: t.index, url: this.tabUrl(t), title: redactShareKey(t.title ?? '').slice(0, 300), pinned: t.pinned, active: t.active, groupId: t.groupId }));
+    await this.c.storage.session.set({ [`mirror:${windowId}`]: slim });
   }
 
   /**
@@ -700,6 +772,8 @@ export class EngineCore {
     if (!space || space.state === 2) return;
     const tabs = await this.lib.tabsOf(spaceId);
     await this.lib.commit(async (w) => {
+      const space = await w.get('spaces', spaceId); // the row as it is now, not as it was before the lock
+      if (!space || space.state === 2) return;
       if (!space.isTemporary) { w.patch('spaces', space, { closedAt: now }); return; }
       if (!tabs.some((t) => isRealWebsite(t.url))) { w.patch('spaces', space, { state: 2 }); return; }
       const keys = tabs.map((t) => t.strictUrlKey);
@@ -727,8 +801,8 @@ export class EngineCore {
     this.unmanaged.delete(windowId);
     this.pendingClass.delete(windowId);
     this.engineWindows.delete(windowId);
-    const space = await this.lib.get('spaces', spaceId);
-    await this.lib.commit((w) => {
+    await this.lib.commit(async (w) => {
+      const space = await w.get('spaces', spaceId);
       if (space) w.patch('spaces', space, { lastOpenedAt: this.now(), closedAt: undefined, ...(space.state === 1 ? { state: 0 as const } : {}) });
       this.persistRuntime(w);
     });
@@ -762,6 +836,13 @@ export class EngineCore {
     return this.withWindow(windowId, async () => {
       if (this.bindings.has(windowId) || this.unmanaged.has(windowId) || this.engineWindows.has(windowId) || this.frozen()) return;
       const win = await this.getWindow(windowId);
+      if (!win) {
+        // The window closed before it was classified. If its close is still being held (a possible
+        // quit) leave it to that; otherwise file it now from what was last seen.
+        const held = ((await this.c.storage.session.get('shutdown')).shutdown as ShutdownState | undefined)?.windows.includes(windowId);
+        if (!held) await this.finalizeWindowClosed(windowId);
+        return;
+      }
       if (!this.isManageable(win) || (win.tabs ?? []).some((t) => this.isVaultSentinel(t))) { this.pendingClass.delete(windowId); return; }
       const matched = await this.rebind([win], [], REBIND_POST_BOOT_COVERAGE);
       if (matched.size === 0) {
@@ -776,7 +857,8 @@ export class EngineCore {
       this.pendingClass.delete(windowId);
       await this.persistSession();
       await this.ensureHomeTab(windowId);
-      await this.saveWindow(windowId, 'window-opened', true);
+      // A reopened window may hold fewer pages than its Space had: those stay saved, as not loaded.
+      await this.saveWindow(windowId, 'window-opened', true, { missingAsDeferred: true });
       await this.emit();
     });
   }
@@ -794,8 +876,24 @@ export class EngineCore {
     const prev = this.saveTimers.get(windowId);
     if (prev) this.p.clock.clearTimeout(prev);
     if (!prev) this.scheduleEmit(); // the UI shows "Saving" while a write is pending
-    this.saveTimers.set(windowId, this.p.clock.setTimeout(() => { this.saveTimers.delete(windowId); this.spawn(this.saveWindow(windowId).then(() => this.emit())); }, SAVE_DEBOUNCE_MS));
+    this.saveTimers.set(windowId, this.p.clock.setTimeout(() => {
+      this.saveTimers.delete(windowId);
+      this.spawn(this.saveWindow(windowId).then(
+        () => { this.saveErrors.delete(windowId); this.afterSave(); return this.emit(); },
+        (err) => {
+          // Tell the UI the truth and try again (a few times; the next tab event tries again anyway).
+          const tries = (this.saveErrors.get(windowId) ?? 0) + 1;
+          this.saveErrors.set(windowId, tries);
+          this.p.log('save failed', err);
+          if (tries <= 5) this.scheduleSave(windowId);
+          return this.emit();
+        },
+      ));
+    }, SAVE_DEBOUNCE_MS));
   }
+
+  /** Hook for work that follows a successful save (the first backup). */
+  protected afterSave(): void { /* overridden */ }
 
   /** Learn the stable id for each Chrome tab group in the window (ids from Chrome are per-session). */
   private async syncGroups(spaceId: string, tabs: Tab[], w: Writer): Promise<void> {
@@ -827,7 +925,7 @@ export class EngineCore {
     if (!win) return;
     const space = await this.lib.get('spaces', b.spaceId);
     if (!space || space.state === 2) { this.bindings.delete(windowId); this.unmanaged.add(windowId); await this.persistRuntime(); return; }
-    this.mirror.set(windowId, win.tabs ?? []);
+    await this.rememberWindow(windowId, win.tabs ?? []);
     await this.applyTabs(b, win.tabs ?? [], reason, explicit, { epoch, missingAsDeferred: opts.missingAsDeferred });
   }
 
@@ -848,11 +946,18 @@ export class EngineCore {
       const plan = planReconcile(live, records, b.tabMap, new Set(b.deferredTabIds));
       // After a restart, pages that did not come back are kept as not loaded, never dropped.
       if (opts.missingAsDeferred && plan.removed.length) { b.deferredTabIds = [...new Set([...b.deferredTabIds, ...plan.removed])]; plan.removed = []; }
-      // Mass-shrink guard: a save that would drop a large share of the loaded tabs is not applied.
-      if (!b.heldRemovals && isMassShrink(plan.loadedBefore, plan.removed.length)) b.shrink = { from: plan.loadedBefore, to: live.length };
-      if (b.shrink && plan.removed.length === 0) { b.shrink = undefined; b.heldRemovals = undefined; } // the tabs came back on their own
-      if (b.shrink) b.heldRemovals = plan.removed;
-      const remove = b.heldRemovals ? [] : plan.removed;
+      // Tab-loss guard. Tabs seen closing are removed; tabs that vanished unseen are held back
+      // when they amount to 30% of the loaded tabs (or more than 20), until the person decides.
+      const seenClosing = this.explained.get(b.windowId);
+      const cidOf = new Map(Object.entries(b.tabMap).map(([cid, rid]) => [rid, Number(cid)]));
+      const wasHeld = new Set(b.heldRemovals ?? []);
+      const unexplained = plan.removed.filter((id) => wasHeld.has(id) || !seenClosing?.has(cidOf.get(id) ?? -1));
+      if (!b.heldRemovals && isMassShrink(plan.loadedBefore, unexplained.length)) b.shrink = { from: plan.loadedBefore, to: live.length };
+      if (b.shrink && unexplained.length === 0) { b.shrink = undefined; b.heldRemovals = undefined; } // the tabs came back on their own
+      if (b.shrink) b.heldRemovals = unexplained;
+      const held = new Set(b.heldRemovals ?? []);
+      const remove = plan.removed.filter((id) => !held.has(id));
+      this.explained.delete(b.windowId);
       const byId = new Map(records.map((r) => [r.id, r]));
       const pinnedScope = this.settings.pinScope;
       const tabMap: Record<string, string> = {};
@@ -894,7 +999,7 @@ export class EngineCore {
   }
 
   async snapshot(spaceId: string, reason: string, explicit = false): Promise<void> {
-    const tabs: SnapshotTab[] = (await this.lib.tabsOf(spaceId)).map((t) => ({ id: t.id, url: t.url, title: t.title, pinned: t.pinned, ...(t.tabGroupId ? { tabGroupId: t.tabGroupId } : {}) }));
+    const tabs: SnapshotTab[] = (await this.lib.tabsOf(spaceId)).map((t) => ({ id: t.id, url: t.url, title: t.title, pinned: t.pinned, ...(t.tabGroupId ? { tabGroupId: t.tabGroupId } : {}), ...(t.importedFrom ? { importedFrom: t.importedFrom } : {}) }));
     await this.snaps.record(spaceId, tabs, reason, this.now(), explicit);
   }
 
@@ -961,13 +1066,16 @@ export class EngineCore {
   // ------------------------------------------------------------------------------------------
 
   private async onTabEvent(windowId: number | undefined): Promise<void> {
-    if (windowId === undefined || windowId === this.vaultWindowId) return;
-    // Remember what the window holds now. If it closes before the next save, this is what is saved.
-    if (this.bindings.has(windowId) || this.pendingClass.has(windowId)) {
-      const tabs = await soft(() => this.c.tabs.query({ windowId }));
-      if (tabs?.length) this.mirror.set(windowId, tabs);
-    }
+    if (windowId === undefined) return;
+    if (windowId === this.vaultWindowId) return this.sweepVaultStrays();
     await this.checkDeadlines();
+    // Remember what the window holds now. If it closes before the next save, this is what is saved.
+    // Not while a switch is rearranging it (the list would mix two Spaces), and not while windows
+    // are closing or restoring (a half-torn-down window must not replace the last good list).
+    if ((this.bindings.has(windowId) || this.pendingClass.has(windowId)) && !this.fences.has(windowId) && !this.frozen()) {
+      const tabs = await soft(() => this.c.tabs.query({ windowId }));
+      if (tabs?.length && !this.fences.has(windowId) && !this.frozen()) await this.rememberWindow(windowId, tabs);
+    }
     if (this.restoring) return this.noteStartupActivity();
     if (this.frozen()) return;
     if (this.bindings.has(windowId)) return this.scheduleSave(windowId);
@@ -1016,7 +1124,10 @@ export class EngineCore {
 
   async onTabRemoved(tabId: number, info: { windowId: number; isWindowClosing: boolean }): Promise<void> {
     await this.ready;
-    const inVault = this.vaultTabs.delete(tabId);
+    // When the Vault window itself is closing, its registry is kept until onWindowRemoved: it records
+    // which pages the Vault held, which a restart needs to tell them from pages opened there by hand.
+    const vaultClosing = info.isWindowClosing && info.windowId === this.vaultWindowId;
+    const inVault = !vaultClosing && this.vaultTabs.delete(tabId);
     const wasParked = this.parked.delete(tabId);
     if (inVault || wasParked) { await this.persistRuntime(); this.scheduleEmit(); }
     if (info.windowId === this.vaultWindowId) return;
@@ -1026,12 +1137,19 @@ export class EngineCore {
       if (this.bindings.has(info.windowId) || this.pendingClass.has(info.windowId) || this.unmanaged.has(info.windowId)) await this.beginShutdownFreeze(info.windowId);
       return;
     }
+    this.explain(info.windowId, tabId);
     await this.guardHomeTab(info.windowId, true);
     await this.onTabEvent(info.windowId);
   }
 
-  async onTabMoved(_tabId: number, info: { windowId: number }): Promise<void> { await this.ready; await this.onTabEvent(info.windowId); }
-  async onTabDetached(_tabId: number, info: { oldWindowId: number }): Promise<void> { await this.ready; await this.onTabEvent(info.oldWindowId); }
+  private explain(windowId: number, tabId: number): void {
+    const set = this.explained.get(windowId) ?? new Set<number>();
+    set.add(tabId);
+    this.explained.set(windowId, set);
+  }
+
+  async onTabMoved(_tabId: number, info: { windowId: number }): Promise<void> { await this.ready; await this.guardHomeTab(info.windowId, false); await this.onTabEvent(info.windowId); }
+  async onTabDetached(tabId: number, info: { oldWindowId: number }): Promise<void> { await this.ready; this.explain(info.oldWindowId, tabId); await this.onTabEvent(info.oldWindowId); }
 
   /** A tab dragged between two Space windows keeps its saved identity instead of delete + create. */
   async onTabAttached(tabId: number, info: { newWindowId: number }): Promise<void> {
@@ -1040,25 +1158,26 @@ export class EngineCore {
     const from = [...this.bindings.values()].find((b) => b.tabMap[tabId] !== undefined && b.windowId !== info.newWindowId);
     if (to && from && !this.fences.has(to.windowId) && !this.fences.has(from.windowId) && !this.frozen()) {
       const rid = from.tabMap[tabId]!;
-      const rec = await this.lib.get('tabs', rid);
-      if (rec) {
-        delete from.tabMap[tabId];
-        to.tabMap[tabId] = rid;
-        await this.lib.commit((w) => { w.patch('tabs', rec, { spaceId: to.spaceId }); this.persistRuntime(w); });
-      }
+      delete from.tabMap[tabId];
+      to.tabMap[tabId] = rid;
+      await this.lib.commit(async (w) => { const rec = await w.get('tabs', rid); if (rec) w.patch('tabs', rec, { spaceId: to.spaceId }); this.persistRuntime(w); });
     }
+    await this.guardHomeTab(info.newWindowId, false);
     await this.onTabEvent(info.newWindowId);
   }
 
   async onTabActivated(info: { tabId: number; windowId: number }): Promise<void> {
     await this.ready;
     const tab = await soft(() => this.c.tabs.get(info.tabId));
-    if (!tab) return;
+    // Nothing about an incognito, popup or app window is recorded, not even a title.
+    if (!tab || tab.incognito || !this.isManageable(await soft(() => this.c.windows.get(info.windowId)))) return;
     if (this.isHome(tab)) {
       if (tab.discarded || (tab as Tab & { frozen?: boolean }).frozen) await soft(() => this.c.tabs.reload(tab.id!));
     } else if (!this.isFixture(tab) && info.windowId !== this.vaultWindowId) {
       // Remember the last real page per window: shortcuts act on it, never on the Home Tab.
-      this.lastActive[info.windowId] = { chromeTabId: info.tabId, title: tab.title ?? '' };
+      const title = redactShareKey(tab.title ?? '').slice(0, 300);
+      this.lastActive[info.windowId] = { chromeTabId: info.tabId, title };
+      this.recent = [{ chromeTabId: info.tabId, windowId: info.windowId, title }, ...this.recent.filter((r) => r.chromeTabId !== info.tabId)].slice(0, 8);
       await this.persistSession();
     }
     this.scheduleEmit();
@@ -1073,6 +1192,12 @@ export class EngineCore {
     move(this.parked);
     for (const [windowId, id] of this.homeTabIds) if (id === removedTabId) this.homeTabIds.set(windowId, addedTabId);
     for (const v of Object.values(this.lastActive)) if (v.chromeTabId === removedTabId) v.chromeTabId = addedTabId;
+    for (const r of this.recent) if (r.chromeTabId === removedTabId) r.chromeTabId = addedTabId;
+    // An unfinished switch names tabs by id in its log: those follow the swap too.
+    const swap = (ids?: number[]) => ids?.map((id) => (id === removedTabId ? addedTabId : id));
+    for (const row of await this.lib.db.getAll('wal')) {
+      if (row.status === 'pending' && [...(row.createdTabIds ?? []), ...(row.movedInTabIds ?? [])].includes(removedTabId)) await this.lib.db.put('wal', { ...row, createdTabIds: swap(row.createdTabIds), movedInTabIds: swap(row.movedInTabIds) });
+    }
     await this.persistRuntime();
     await this.persistSession();
   }
@@ -1082,6 +1207,11 @@ export class EngineCore {
     if (windowId === this.vaultWindowId) {
       // Closing the Vault loses nothing: its Spaces are whole in IndexedDB and reopen from there.
       const spaces = new Set([...this.vaultTabs.values()].map((e) => e.spaceId));
+      // Remember which pages it held. If this close was part of a quit, session restore will bring
+      // the window back, and exactly those pages may be closed again then.
+      const keys: string[] = [];
+      for (const e of this.vaultTabs.values()) { const r = await this.lib.get('tabs', e.tabId); if (r?.state === 0) keys.push(r.strictUrlKey); }
+      await this.lib.setMeta('closedVaultKeys', keys);
       this.vaultWindowId = null; this.vaultTabs.clear(); this.vaultLru = [];
       for (const id of spaces) await this.markSpaceClosed(id);
       await this.persistRuntime();
@@ -1093,13 +1223,21 @@ export class EngineCore {
     await this.beginShutdownFreeze(windowId);
   }
 
+  /** Switching to another window makes its active tab the current one for "previous tab". */
+  async onWindowFocusChanged(windowId: number): Promise<void> {
+    await this.ready;
+    if (windowId < 0 || windowId === this.vaultWindowId) return;
+    const [tab] = (await soft(() => this.c.tabs.query({ windowId, active: true }))) ?? [];
+    if (tab?.id !== undefined) await this.onTabActivated({ tabId: tab.id, windowId });
+  }
+
   async onTabGroupUpdated(group: { windowId: number }): Promise<void> { await this.ready; await this.onTabEvent(group.windowId); }
 
   async onAlarm(alarm: { name: string }): Promise<void> {
     await this.ready;
     if (alarm.name === ALARM.startupDeadline && this.restoring) await this.checkStartup();
     if (alarm.name === ALARM.shutdownDeadline) await this.checkShutdown(true);
-    if (alarm.name === ALARM.prune) await this.lib.pruneUndo();
+    if (alarm.name === ALARM.prune) { await this.lib.pruneUndo(); await this.lib.pruneWal(); }
   }
 
   /** Text shown wherever the product names itself. */

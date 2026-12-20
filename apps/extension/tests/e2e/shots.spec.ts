@@ -4,9 +4,12 @@ import { homeOf, seedDemo } from './seed';
 
 // Screenshots of the real extension at the two design widths, Dark and Light.
 const OUT = process.env.TABLA_SHOTS_DIR ?? 'test-results/screens';
+// Extra states (overlays, light side panel, first run) for review; not part of the README set.
+const STATES = process.env.TABLA_STATES_DIR ?? 'test-results/screens/states';
 
 test('screenshots at 1440x900 (Home Tab) and 390x844 (Side Panel page), Dark and Light', async ({ tabla }) => {
   mkdirSync(OUT, { recursive: true });
+  mkdirSync(STATES, { recursive: true });
   const errors: string[] = [];
   const { windowId } = await seedDemo(tabla);
   const home = await homeOf(tabla, windowId);
@@ -42,6 +45,50 @@ test('screenshots at 1440x900 (Home Tab) and 390x844 (Side Panel page), Dark and
   await panel.screenshot({ path: `${OUT}/sidepanel-dark-390.png` });
   await panel.getByRole('button', { name: 'Spaces', exact: true }).click();
   await panel.screenshot({ path: `${OUT}/sidepanel-drawer-dark-390.png` });
+  await tabla.rpc({ type: 'UPDATE_SETTINGS', patch: { appearance: 'light' } });
+  await expect(panel.locator('html')).toHaveAttribute('data-mode', 'light');
+  await panel.screenshot({ path: `${STATES}/sidepanel-drawer-light-390.png` });
+  await panel.locator('.drawer-scrim').click({ position: { x: 360, y: 400 } });
+  await panel.screenshot({ path: `${STATES}/sidepanel-light-390.png` });
+  await tabla.rpc({ type: 'UPDATE_SETTINGS', patch: { appearance: 'dark' } });
   await panel.close();
+
+  // Overlay states of the Home Tab, Dark then Light, for comparison with the mockups.
+  await home.bringToFront();
+  const states: Array<[string, () => Promise<unknown>]> = [
+    ['palette-commands', async () => { await home.locator('.titlerow h1').click(); await home.keyboard.press(process.platform === 'darwin' ? 'Meta+KeyK' : 'Control+KeyK'); await home.keyboard.type('set'); }],
+    ['palette-search', async () => { await home.keyboard.press('Alt+KeyS'); await home.keyboard.type('guide'); }],
+    ['switcher', async () => { await home.keyboard.press('Alt+KeyA'); }],
+    ['history', async () => { await home.keyboard.press('Alt+KeyH'); await home.locator('.drawer .step').waitFor(); }],
+    ['settings-general', async () => { await home.locator('.sb-foot').getByRole('button', { name: 'Settings' }).click(); }],
+    ['settings-appearance', async () => { await home.locator('.sb-foot').getByRole('button', { name: 'Settings' }).click(); await home.getByRole('tab', { name: 'Appearance' }).click(); }],
+    ['settings-backups', async () => { await home.locator('.sb-foot').getByRole('button', { name: 'Settings' }).click(); await home.getByRole('tab', { name: 'Backups and import' }).click(); }],
+    ['shortcuts', async () => { await home.locator('.sb-foot').getByRole('button', { name: 'Keyboard shortcuts' }).click(); }],
+    ['space-menu', async () => { await home.locator('.hdr').getByRole('button', { name: 'Space menu' }).click(); }],
+    ['tabs-menu', async () => { await home.getByRole('button', { name: 'Tabs menu' }).click(); }],
+    ['duplicates', async () => { await home.getByRole('button', { name: 'Close duplicates' }).click(); await home.locator('.tbl tbody tr').first().waitFor(); }],
+  ];
+  for (const mode of ['dark', 'light'] as const) {
+    await tabla.rpc({ type: 'UPDATE_SETTINGS', patch: { appearance: mode } });
+    await expect(home.locator('html')).toHaveAttribute('data-mode', mode);
+    for (const [name, open] of states) {
+      await open();
+      await home.waitForTimeout(120);
+      await home.screenshot({ path: `${STATES}/${name}-${mode}-1440.png` });
+      await home.keyboard.press('Escape');
+      await home.keyboard.press('Escape');
+    }
+  }
+  await tabla.rpc({ type: 'UPDATE_SETTINGS', patch: { appearance: 'dark' } });
   expect(errors).toEqual([]);
+});
+
+test('first-run screenshot', async ({ tabla }) => {
+  mkdirSync(STATES, { recursive: true });
+  const home = await tabla.home();
+  await tabla.context.pages().find((p) => p.url() === 'about:blank')!.goto(`${tabla.site}/Getting started`);
+  await home.reload();
+  await home.getByRole('button', { name: 'Adopt as space' }).waitFor();
+  await home.setViewportSize({ width: 1440, height: 900 });
+  await home.screenshot({ path: `${STATES}/first-run-dark-1440.png` });
 });

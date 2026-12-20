@@ -2,6 +2,7 @@ import { execSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import { SHARE_LINK_HOSTS } from '@tabla/shared-schema';
 import { SYNTHETIC_HOST_SUFFIXES } from '../../../../tests/fixtures/synthetic-ui-data';
 
 // The owner's real Workona export, screenshots and keys must never be committed, and every address
@@ -27,7 +28,7 @@ describe('privacy of committed files', () => {
       for (const m of text.matchAll(/https?:\/\/([a-z0-9.-]+\.[a-z]{2,})(?=[/:'"`?\s)\\]|$)/gi)) {
         const host = m[1]!.toLowerCase();
         // Hosts named in code as part of a rule under test, not as someone's browsing.
-        if (!hostAllowed(host) && !['mail.google.com', 'github.com'].includes(host)) offenders.push(`${file}: ${host}`);
+        if (!hostAllowed(host) && !['mail.google.com', 'github.com', ...SHARE_LINK_HOSTS].includes(host)) offenders.push(`${file}: ${host}`);
       }
       for (const m of text.matchAll(/[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/gi)) if (!ALLOWED_EMAILS.has(m[0].toLowerCase())) offenders.push(`${file}: ${m[0]}`);
     }

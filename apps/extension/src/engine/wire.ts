@@ -23,6 +23,7 @@ export function wire(engine: Engine): void {
   c.tabs.onReplaced.addListener((added, removed) => engine.onTabReplaced(added, removed));
   c.windows.onCreated.addListener((win) => engine.onWindowCreated(win));
   c.windows.onRemoved.addListener((id) => engine.onWindowRemoved(id));
+  c.windows.onFocusChanged.addListener((id) => engine.onWindowFocusChanged(id));
   c.tabGroups.onUpdated.addListener((group) => engine.onTabGroupUpdated(group));
   c.alarms.onAlarm.addListener((alarm) => engine.onAlarm(alarm));
   c.commands.onCommand.addListener((command, tab) => {

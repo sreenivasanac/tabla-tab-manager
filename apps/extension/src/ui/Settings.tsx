@@ -159,8 +159,10 @@ function Backups() {
     if (state !== 'granted' && ask) state = await h.requestPermission({ mode: 'readwrite' });
     setDir({ name: h.name, granted: state === 'granted' });
     if (state !== 'granted') return;
-    const { json } = await rpc<{ json: string }>({ type: 'EXPORT_BACKUP', download: false }, { quiet: true });
-    const file = await (await h.getFileHandle('latest.json', { create: true })).createWritable();
+    // The file is named after this profile, so two profiles pointed at one folder never overwrite
+    // each other, and it is the same validated content as the Downloads backup.
+    const { json, fileName } = await rpc<{ json: string; fileName: string }>({ type: 'EXPORT_BACKUP', download: false });
+    const file = await (await h.getFileHandle(fileName, { create: true })).createWritable();
     await file.write(json);
     await file.close();
   };
@@ -174,9 +176,13 @@ function Backups() {
       db.close();
       await rpc({ type: 'CUSTOM_BACKUP_DIR_SET', label: h.name });
       await writeCustom(false);
-    } catch { /* the person closed the picker */ }
+    } catch (err) { if ((err as Error).name !== 'AbortError') setError(`The copy to your chosen folder failed: ${(err as Error).message}`); }
   };
-  const backUpNow = async () => { await rpc({ type: 'EXPORT_BACKUP' }).catch(() => undefined); await writeCustom(true).catch(() => undefined); };
+  const backUpNow = async () => {
+    setError(null);
+    await rpc({ type: 'EXPORT_BACKUP' }).catch(() => undefined);
+    await writeCustom(true).catch((err) => setError(`The copy to your chosen folder failed: ${(err as Error).message}`));
+  };
   const restore = async () => {
     setError(null);
     const text = await pickTextFile();

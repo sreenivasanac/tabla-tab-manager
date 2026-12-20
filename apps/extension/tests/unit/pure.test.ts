@@ -65,13 +65,15 @@ describe('re-bind scoring', () => {
 });
 
 describe('mass-shrink guard', () => {
-  it('trips on 30% or more than 20 loaded tabs lost at once, not on a few closes', () => {
+  it('trips on 30% or more than 20 unexplained losses, whatever the size of the Space', () => {
     expect(isMassShrink(22, 21)).toBe(true);
     expect(isMassShrink(20, 6)).toBe(true);
     expect(isMassShrink(100, 21)).toBe(true);
     expect(isMassShrink(100, 20)).toBe(false);
     expect(isMassShrink(10, 2)).toBe(false);
-    expect(isMassShrink(6, 4)).toBe(false); // under the minimum number of removed tabs
+    expect(isMassShrink(10, 3)).toBe(true);
+    expect(isMassShrink(4, 2)).toBe(true); // small Spaces are covered too
+    expect(isMassShrink(4, 1)).toBe(false);
     expect(isMassShrink(0, 0)).toBe(false);
   });
 });

@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import * as fc from 'fast-check';
 import {
   BUILT_IN_THEMES, EncryptedPayloadV1, KoshaCaptureEnvelopeV1, NativeBridgeMessageV1, SchemaVersionError, ShareBundleV1, SpaceSchema,
-  SwRpcRequestSchema, SyncEnvelopeV1, TabRecordSchema, ThemeSchemaV1, WorkonaExportSchema, compareHlc, createHlcClock, domainOf, formatHlc,
+  SwRpcRequestSchema, SyncEnvelopeV1, SyncItemV1, TabRecordSchema, ThemeSchemaV1, WorkonaExportSchema, compareHlc, createHlcClock, domainOf, formatHlc,
   isRestorableUrl, looseUrlKey, mergeEntity, parseHlc, parseTheme, redactShareKey, smartSessionTitle, stampNew, stampPatch, strictUrlKey, themeCssVars, displayTitle,
   type HlcEntity,
 } from '../src';
@@ -280,5 +280,28 @@ describe('review round 1 regressions', () => {
     expect(redactShareKey('https://tabla.pragnyalabs.com/docs#install')).toBe('https://tabla.pragnyalabs.com/docs#install');
     expect(redactShareKey('https://example.com/s/tok#k=x')).toBe('https://example.com/s/tok#k=x');
     expect(redactShareKey('not a url #k=1')).toBe('not a url #k=1');
+  });
+});
+
+describe('review round 2 regressions', () => {
+  it('redacts a share key in schemeless and embedded links', () => {
+    expect(redactShareKey('tabla.pragnyalabs.com/s/abc#k=SECRET123')).toBe('tabla.pragnyalabs.com/s/abc');
+    expect(redactShareKey('Shared Space - https://tabla.pragnyalabs.com/s/abc#k=SECRET123 (2 tabs)')).toBe('Shared Space - https://tabla.pragnyalabs.com/s/abc (2 tabs)');
+    expect(redactShareKey('https://nottabla.pragnyalabs.com.example.com/s/abc#k=1')).toContain('#k=1');
+  });
+
+  it('an item marked encrypted must carry a supported envelope', () => {
+    const item = { entityType: 'space', entityId: 'x', hlc: '1766000000000:0000:dev00001', state: 0 };
+    expect(SyncItemV1.safeParse({ ...item, encrypted: true, payload: { v: 99 } }).success).toBe(false);
+    expect(SyncItemV1.safeParse({ ...item, encrypted: false, payload: { title: 'T' } }).success).toBe(true);
+    expect(SyncItemV1.safeParse({ ...item, encrypted: true, payload: fixture('golden-encrypted.json') }).success).toBe(true);
+  });
+
+  it('share bundles keep additive fields at every level', () => {
+    const bundle = fixture('golden-share.json');
+    bundle.futureRoot = 1;
+    bundle.spaces[0].futureSpace = [2];
+    bundle.spaces[0].tabs[0].futureTab = 'x';
+    expect(ShareBundleV1.parse(bundle)).toEqual(bundle);
   });
 });

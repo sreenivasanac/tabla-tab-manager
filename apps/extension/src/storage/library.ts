@@ -158,7 +158,7 @@ export class Library {
    * Forward undo: writes new mutations with fresh clocks, field by field, and only where the
    * current value is still what the original operation left. Fields edited since are skipped.
    */
-  async undo(batchId: string, opts: { spaceIsOpen?: (spaceId: string) => boolean } = {}): Promise<{ reverted: number; skipped: number; affectedSpaceIds: string[] } | null> {
+  async undo(batchId: string): Promise<{ reverted: number; skipped: number; affectedSpaceIds: string[] } | null> {
     const row = await this.db.get('undoJournal', batchId);
     if (!row || row.undoneAt || row.expiresAt < this.p.clock.now()) return null;
     let reverted = 0;
@@ -176,13 +176,16 @@ export class Library {
           // edited since. A Space that was renamed, recoloured or retyped later is someone's work now;
           // one that holds tabs this operation did not create, and is not open in a window, would
           // take those tabs out of sight with it. Both are left in place and reported as skipped.
+          const changedSince = (fields: string[]) => fields.some((f) => (cur.fieldHlcs as Record<string, string>)[f] !== (op.post.fieldHlcs as Record<string, string>)[f]);
           let keep = cur.state !== op.post.state;
           if (!keep && op.store === 'spaces') {
-            const edited = ['title', 'color', 'spaceKind', 'groupId'].some((f) => (cur.fieldHlcs as Record<string, string>)[f] !== (op.post.fieldHlcs as Record<string, string>)[f]);
+            // Open or closed: a Space that holds tabs this operation did not create keeps them visible.
             const mine = new Set(row.ops.filter((o) => o.store === 'tabs').map((o) => o.id));
             const foreignTabs = (await this.tabsOf(op.id)).some((t) => !mine.has(t.id));
-            keep = edited || (foreignTabs && !opts.spaceIsOpen?.(op.id));
+            keep = foreignTabs || changedSince(['title', 'color', 'spaceKind', 'groupId']);
           }
+          // A created tab that was moved to another Space or now shows another page is someone's work.
+          if (!keep && op.store === 'tabs') keep = changedSince(['spaceId', 'url']);
           if (keep) skipped += 1;
           else patch.state = 2;
         } else {
@@ -202,6 +205,20 @@ export class Library {
     });
     await this.db.put('undoJournal', { ...row, undoneAt: this.p.clock.now() });
     return { reverted, skipped, affectedSpaceIds: [...spaces] };
+  }
+
+  /** Adds entities created as part of an operation to its undo record (adoption saves its tabs in a second commit). */
+  async appendUndoOps(batchId: string, ops: UndoOp[]): Promise<void> {
+    const row = await this.db.get('undoJournal', batchId);
+    if (row) await this.db.put('undoJournal', { ...row, ops: [...row.ops, ...ops] });
+  }
+
+  /** Finished switch logs older than the undo window are dropped, so the log stays small. */
+  async pruneWal(): Promise<void> {
+    const cutoff = this.p.clock.now() - UNDO_RETENTION_DAYS * DAY_MS;
+    const tx = this.db.transaction('wal', 'readwrite');
+    for (const row of await tx.store.getAll()) if (row.status !== 'pending' && row.createdAt < cutoff) void tx.store.delete(row.opId);
+    await tx.done;
   }
 
   async listUndo(): Promise<UndoRow[]> {

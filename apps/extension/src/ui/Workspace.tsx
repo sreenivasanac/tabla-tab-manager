@@ -244,12 +244,13 @@ export function Workspace({ onMenuButton }: { onMenuButton: () => void }) {
   const [kindAnchor, setKindAnchor] = useState<Anchor | null>(null);
   // "Saving" is the service worker's own state: a change in this window is waiting to be written.
   const saving = !!myBinding(s)?.saving;
+  const saveFailed = !!myBinding(s)?.saveFailed;
 
   const offer = s.runtime?.firstRunOffer;
   const editing = !!space && ui.renaming === space.id;
   const openSearch = () => ui.open({ kind: 'palette', mode: 'search' });
   const spaceMenu = (el: Element) => space && ui.menu(anchorOf(el), spaceMenuItems(space, ui, { isCurrent: true, isOpen: true }), 'Space menu', { width: 290, align: 'right' });
-  const save = s.runtime?.restoring ? <><span className="spin" />Restoring</> : space?.isTemporary ? <><Icon name="dot" />Unsaved</> : saving ? <><span className="spin" />Saving</> : <><Icon name="check" />Saved</>;
+  const save = s.runtime?.restoring ? <><span className="spin" />Restoring</> : saveFailed ? <><Icon name="alert" />Not saved yet, retrying</> : space?.isTemporary ? <><Icon name="dot" />Unsaved</> : saving ? <><span className="spin" />Saving</> : <><Icon name="check" />Saved</>;
   const searchPill = (compact: boolean) => (
     <div className="search" role="search">
       <button className="open" onClick={openSearch} aria-label="Search tabs and spaces" aria-keyshortcuts="Alt+S"><Icon name="search" sm={compact} /><span className="lbl">{compact ? 'Search' : 'Search tabs and spaces'}</span></button>

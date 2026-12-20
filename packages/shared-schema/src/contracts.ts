@@ -21,22 +21,20 @@ export const EncryptedPayloadV1 = z.object({
 export type EncryptedPayload = z.infer<typeof EncryptedPayloadV1>;
 
 export const SyncEntityTypeSchema = z.enum(['group', 'space', 'tab', 'tabGroup']);
-export const SyncItemV1 = z.object({
-  entityType: SyncEntityTypeSchema,
-  entityId: z.string(),
-  hlc: HlcSchema,
-  state: EntityStateSchema,
-  encrypted: z.boolean(),
-  payload: z.union([EncryptedPayloadV1, z.record(z.string(), z.unknown())]),
-});
-export const SyncPushRequestV1 = z.object({ schemaVersion: z.literal(SCHEMA_VERSION), deviceId: z.string(), batchId: z.string(), items: z.array(SyncItemV1) });
+const syncItemBase = { entityType: SyncEntityTypeSchema, entityId: z.string(), hlc: HlcSchema, state: EntityStateSchema };
+// The flag decides the payload shape: an item marked encrypted must carry a supported envelope.
+export const SyncItemV1 = z.discriminatedUnion('encrypted', [
+  z.looseObject({ ...syncItemBase, encrypted: z.literal(true), payload: EncryptedPayloadV1 }),
+  z.looseObject({ ...syncItemBase, encrypted: z.literal(false), payload: z.record(z.string(), z.unknown()) }),
+]);
+export const SyncPushRequestV1 = z.looseObject({ schemaVersion: z.literal(SCHEMA_VERSION), deviceId: z.string(), batchId: z.string(), items: z.array(SyncItemV1) });
 export const SyncPushResponseV1 = z.object({
   accepted: z.number().int(),
   serverCursor: z.string(),
   rejected: z.array(z.object({ entityType: z.string(), entityId: z.string(), hlc: HlcSchema, code: z.enum(['invalid', 'too_large', 'schema', 'conflict']), message: z.string() })),
   conflicts: z.array(z.object({ entityType: z.string(), entityId: z.string(), serverItem: SyncItemV1 })),
 });
-export const SyncPullResponseV1 = z.object({ schemaVersion: z.literal(SCHEMA_VERSION), serverCursor: z.string(), hasMore: z.boolean(), isEmptyStore: z.boolean(), items: z.array(SyncItemV1) });
+export const SyncPullResponseV1 = z.looseObject({ schemaVersion: z.literal(SCHEMA_VERSION), serverCursor: z.string(), hasMore: z.boolean(), isEmptyStore: z.boolean(), items: z.array(SyncItemV1) });
 export const SyncEnvelopeV1 = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('push'), body: SyncPushRequestV1 }),
   z.object({ kind: z.literal('pushResponse'), body: SyncPushResponseV1 }),
@@ -74,14 +72,15 @@ export const FolderSyncV1 = z.object({
   op: z.object({ deviceId: z.string(), hlc: HlcSchema, item: SyncItemV1 }),
 });
 
-export const ShareBundleV1 = z.object({
+// Loose at every level: fields a newer build adds survive a round trip through this one.
+export const ShareBundleV1 = z.looseObject({
   schemaVersion: z.literal(SCHEMA_VERSION),
   shareId: z.string(),
   title: z.string(),
   description: z.string().optional(),
   createdAt: z.number(),
   expiresAt: z.number().optional(),
-  spaces: z.array(z.object({ title: z.string(), color: SpaceColorSchema, tabs: z.array(z.object({ title: z.string(), url: z.string() })) })),
+  spaces: z.array(z.looseObject({ title: z.string(), color: SpaceColorSchema, tabs: z.array(z.looseObject({ title: z.string(), url: z.string() })) })),
 });
 export type ShareBundle = z.infer<typeof ShareBundleV1>;
 
@@ -139,6 +138,8 @@ export interface BindingView {
   deferredTabIds: string[];
   /** A change in this window is waiting to be written. */
   saving?: true;
+  /** The last write for this window failed; it is being retried. */
+  saveFailed?: true;
   /** Flags for the tabs that are loaded, keyed by TabRecord id. */
   live: Record<string, LiveTabFlags>;
   /** Set when the window lost many tabs at once and Tabla refused to overwrite the Space. */
@@ -158,6 +159,8 @@ export interface RuntimeView {
   backup: BackupStatus;
   firstRunOffer: FirstRunOffer | null;
   lastActiveContentTabByWindow: Record<string, { chromeTabId: number; title: string; tabId?: string }>;
+  /** The content tab that was active before the current one, in any window (local, never synced). */
+  previousTab?: { chromeTabId: number; windowId: number; title: string; spaceId?: string };
   profileLabel: string;
   deviceId8: string;
   libraryHlc: string;
@@ -169,7 +172,7 @@ export interface FullState extends LibraryView { stateRev: number; runtime: Runt
 export interface StatePatch { type: 'STATE_PATCH'; stateRev: number; changed: Partial<LibraryView>; runtime: RuntimeView; toast?: UndoToast }
 export interface UndoToast { message: string; batchId?: string }
 
-export interface SnapshotTab { id: string; url: string; title: string; pinned: boolean; tabGroupId?: string }
+export interface SnapshotTab { id: string; url: string; title: string; pinned: boolean; tabGroupId?: string; importedFrom?: 'workona-resource' }
 export interface SnapshotView { id: string; spaceId: string; at: number; reason: string; tabs: SnapshotTab[] }
 export interface UndoEntryView { batchId: string; at: number; label: string; undoneAt?: number; expiresAt: number }
 export interface ImportSummary {
@@ -222,7 +225,8 @@ export const SwRpcRequestSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('PREVIEW_WORKONA'), rawJson: z.string() }),
   z.object({ type: z.literal('IMPORT_WORKONA'), rawJson: z.string(), options: z.object({ includeEmptyArchived: z.boolean(), importLegacyResourcesAsTabs: z.boolean() }) }),
   z.object({ type: z.literal('LIST_DUPLICATES'), spaceId: id.optional() }),
-  z.object({ type: z.literal('APPLY_DUPLICATE_CLEANUP'), removals: z.array(id) }),
+  z.object({ type: z.literal('APPLY_DUPLICATE_CLEANUP'), removals: z.array(id), match: z.enum(['strict', 'loose']).optional() }),
+  z.object({ type: z.literal('FOCUS_CHROME_TAB'), chromeTabId: z.number().int() }),
   z.object({ type: z.literal('EXPORT_BACKUP'), download: z.boolean().optional() }),
   z.object({ type: z.literal('RESTORE_BACKUP'), rawJson: z.string(), expectedLibraryHlc: hlcGuard }),
   z.object({ type: z.literal('CUSTOM_BACKUP_DIR_SET'), label: z.string().optional() }),

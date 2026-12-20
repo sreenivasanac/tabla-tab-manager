@@ -47,7 +47,7 @@ describe('B2: extension reload or update', () => {
     expect(await saved(w2)).toBe(12);
   });
 
-  it('moves an unsaved stray page out of the Vault, closes a saved stray one, and drops mappings to tabs that are gone', async () => {
+  it('moves unclaimed pages out of the Vault without closing any, and drops mappings to tabs that are gone', async () => {
     const { w, c, winA } = await withVault();
     w.fx.reloadExtension();
     // While the worker was down: a stray tab landed in the Vault and one Vault tab was closed.
@@ -57,7 +57,8 @@ describe('B2: extension reload or update', () => {
     const gone = vault.tabs.find((t) => t.url === u('c/0'))!;
     vault.tabs = vault.tabs.filter((t) => t !== gone);
     const engine = await startWorker(w.fx, w.db);
-    expect(w.fx.tab(savedStray.id)).toBeUndefined();
+    expect(w.fx.tab(savedStray.id)).toBeDefined(); // a copy of a saved page is still not the Vault's to close
+    expect(w.fx.tab(savedStray.id)!.windowId).not.toBe(vault.id);
     expect(w.fx.tab(stray.id)).toBeDefined(); // the only copy of that page: kept, in a window of its own
     expect(w.fx.tab(stray.id)!.windowId).not.toBe(vault.id);
     expect(engine.vaultTabs.has(gone.id)).toBe(false);

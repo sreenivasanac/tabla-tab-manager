@@ -9,7 +9,7 @@ import { Settings } from './Settings';
 import { RpcFailure, currentSpace, getState, openSpaceIds, rpc, searchIndex, tabsBySpace, useUi } from './store';
 
 interface Command { icon: Parameters<typeof Icon>[0]['name']; label: string; hint?: string; note?: string; disabled?: boolean; run: () => void }
-type Item = { kind: 'cmd'; cmd: Command } | { kind: 'hit'; hit: SearchHit } | { kind: 'history'; title: string; url: string };
+type Item = { kind: 'cmd'; cmd: Command } | { kind: 'hit'; hit: SearchHit } | { kind: 'history'; title: string; url: string } | { kind: 'prev'; chromeTabId: number; title: string; spaceTitle?: string };
 
 /**
  * One overlay for search and commands, in the style of VS Code's palette. Search mode finds tabs
@@ -82,7 +82,11 @@ function Palette({ mode }: { mode: 'search' | 'commands' | 'switcher' }) {
     } else {
       hits = searchIndex.search(query, filters, now, 40).filter((h) => !scope || h.spaceId === scope.id);
     }
-    return [...hits.map((hit) => ({ kind: 'hit' as const, hit })), ...(historyOn && query.trim() ? historyHits.map((h) => ({ kind: 'history' as const, ...h })) : [])];
+    // Switcher, nothing typed: the tab you were on before comes first, so the shortcut followed by
+    // Return flips between your last two tabs, whichever windows or Spaces they are in.
+    const prev = mode === 'switcher' && !query.trim() ? s.runtime?.previousTab : undefined;
+    const prevItem: Item[] = prev ? [{ kind: 'prev', chromeTabId: prev.chromeTabId, title: prev.title, spaceTitle: prev.spaceId ? s.spaces.get(prev.spaceId)?.title : undefined }] : [];
+    return [...prevItem, ...hits.map((hit) => ({ kind: 'hit' as const, hit })), ...(historyOn && query.trim() ? historyHits.map((h) => ({ kind: 'history' as const, ...h })) : [])];
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [query, isCmd, filters, scope, historyOn, historyHits, commands, s.version, mode]);
 
@@ -99,6 +103,7 @@ function Palette({ mode }: { mode: 'search' | 'commands' | 'switcher' }) {
 
   const openItem = (item: Item, how: { copy?: boolean; background?: boolean } = {}) => {
     if (item.kind === 'cmd') { if (!item.cmd.disabled) item.cmd.run(); return; }
+    if (item.kind === 'prev') { close(); void rpc({ type: 'FOCUS_CHROME_TAB', chromeTabId: item.chromeTabId }).catch(() => undefined); return; }
     if (item.kind === 'history') { if (!how.background) close(); act.openUrl(item.url, how.background); return; }
     const h = item.hit;
     if (h.kind === 'space') { close(); act.switchTo(h.spaceId, how.copy); return; }
@@ -150,6 +155,7 @@ function Palette({ mode }: { mode: 'search' | 'commands' | 'switcher' }) {
           const on = i === at;
           const common = { role: 'option' as const, 'aria-selected': on, className: `pi ${on ? 'on' : ''}`, onMouseMove: () => setAt(i) };
           if (item.kind === 'cmd') return <button key={`c${i}`} {...common} disabled={item.cmd.disabled} style={item.cmd.disabled ? { opacity: 0.5 } : undefined} onClick={() => openItem(item)}><Icon name={item.cmd.icon} /><b>{item.cmd.label}</b>{item.cmd.note && <i>{item.cmd.note}</i>}{item.cmd.hint && <Kbd>{item.cmd.hint}</Kbd>}</button>;
+          if (item.kind === 'prev') return <button key="prev" {...common} onClick={() => openItem(item)}><Icon name="undo" /><b>{item.title || 'Previous tab'}</b><i>previous tab{item.spaceTitle ? ` · ${item.spaceTitle}` : ''}</i></button>;
           if (item.kind === 'history') return <button key={`h${i}`} {...common} onClick={(e) => openItem(item, { copy: e.metaKey || e.ctrlKey })} onAuxClick={(e) => { if (e.button === 1) openItem(item, { background: true }); }}><Favicon url={item.url} /><b>{displayTitle(item.title, item.url)}</b><i>browser history · {domainOf(item.url)}</i></button>;
           const h = item.hit;
           const sp = s.spaces.get(h.spaceId);
@@ -341,7 +347,7 @@ function Duplicates({ spaceId, onDone }: { spaceId?: string; onDone?: () => void
   const PAGE = 300;
   const removals = [...new Set(shown.slice(0, PAGE).filter((g) => !off.has(key(g))).flatMap((g) => g.remove))];
   const close = () => { ui.open(null); onDone?.(); };
-  const apply = async () => { try { await rpc({ type: 'APPLY_DUPLICATE_CLEANUP', removals }); } finally { close(); } };
+  const apply = async () => { try { await rpc({ type: 'APPLY_DUPLICATE_CLEANUP', removals, match: level }); } finally { close(); } };
   return (
     <Modal label="Close duplicates" onClose={close} style={{ gridTemplateColumns: '1fr', width: 680, height: 'auto', maxHeight: '80vh' }}>
       <div className="mbody">

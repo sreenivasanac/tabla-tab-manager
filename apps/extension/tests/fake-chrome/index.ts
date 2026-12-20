@@ -219,18 +219,19 @@ export class FakeChrome {
     return this.fire(this.ev.tabUpdated, tabId, { audible }, { ...t });
   }
   /** Quit and relaunch the browser: session storage is gone, every id changes, tabs come back unloaded. */
-  restartBrowser(opts: { restore?: boolean } = { restore: true }) {
+  restartBrowser(opts: { restore?: boolean; keepIds?: boolean } = { restore: true }) {
     this.session = {};
     this.detachAll();
     const old = [...this.windows.values()];
     this.windows = new Map();
     this.groups = new Map();
-    this.ids.tab += 1000; this.ids.window += 100;
+    if (!opts.keepIds) { this.ids.tab += 1000; this.ids.window += 100; }
     if (opts.restore === false) return;
     for (const o of old) {
-      const w: FakeWindow = { ...o, id: this.ids.window++, tabs: [] };
+      // keepIds models a cold start in which Chromium hands out the same window and tab ids again.
+      const w: FakeWindow = { ...o, id: opts.keepIds ? o.id : this.ids.window++, tabs: [] };
       this.windows.set(w.id, w);
-      for (const t of o.tabs) this.mkTab(w, { url: t.url, title: t.title, pinned: t.pinned, active: t.active, discarded: !t.active });
+      for (const t of o.tabs) { const n = this.mkTab(w, { url: t.url, title: t.title, pinned: t.pinned, active: t.active, discarded: !t.active }); if (opts.keepIds) { n.id = t.id; this.ids.tab -= 1; } }
     }
   }
   /** chrome.runtime.reload(): the worker restarts and session storage is cleared; tab and window ids stay. */

@@ -30,8 +30,6 @@ export const UNDO_TOAST_MS = 8000;
 // Mass-shrink guard: compared against materialized (loaded) tabs only.
 export const MASS_SHRINK_PERCENT = 0.3;
 export const MASS_SHRINK_ABS_TABS = 20;
-// Below this many loaded tabs the percentage rule is noise (closing 1 of 3 tabs is 33%).
-export const MASS_SHRINK_MIN_TABS = 6;
 
 export const SWITCH_FENCE_SETTLE_MS = 400;
 export const STARTUP_QUIET_MS = 4000;

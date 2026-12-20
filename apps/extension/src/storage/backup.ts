@@ -159,12 +159,18 @@ export class BackupManager {
     let data: unknown;
     try { data = JSON.parse(rawJson); } catch { throw new Error('This file is not valid JSON.'); }
     assertSchemaVersion(data, 'This backup');
-    const file = BackupFileV1.parse(data);
+    const parsed = BackupFileV1.safeParse(data);
+    if (!parsed.success) throw new InvalidBackupError('This is not a Tabla backup file, or it is damaged. Nothing was changed.');
+    const file = parsed.data;
     // Every tab and tab group must belong to a Space that exists in the file or here already;
     // otherwise a newer clock in the file could move a good local tab out of sight.
     const known = new Set([...file.spaces.map((s) => s.id), ...(await this.lib.all('spaces')).map((s) => s.id)]);
     const stray = [...file.tabs, ...file.tabGroups].filter((x) => !known.has(x.spaceId)).length;
     if (stray > 0) throw new InvalidBackupError(`This backup is damaged: ${stray} of its tabs belong to a space that is not in the file. Nothing was changed.`);
+    const groups = new Set([...file.tabGroups.map((g) => g.id), ...(await this.lib.all('tabGroups')).map((g) => g.id)]);
+    const ungrouped = file.tabs.filter((t) => t.tabGroupId && !groups.has(t.tabGroupId)).length;
+    const ids = [...file.spaceGroups, ...file.spaces, ...file.tabs, ...file.tabGroups].map((x) => x.id);
+    if (ungrouped > 0 || new Set(ids).size !== ids.length) throw new InvalidBackupError('This backup is damaged: it has repeated ids or tabs in a tab group that is not in the file. Nothing was changed.');
     const stores: EntityStore[] = ['spaceGroups', 'spaces', 'tabs', 'tabGroups'];
     const { batchId } = await this.lib.commit(async (w) => {
       for (const store of stores) for (const incoming of file[store]) {
