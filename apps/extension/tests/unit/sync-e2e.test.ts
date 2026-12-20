@@ -192,13 +192,87 @@ class FakeDrive {
 // Where a sign-in returns to: the browser's own address for this extension's id.
 const EXT_ID = 'fakeextensionidfakeextensionidfa';
 const REDIRECT = `https://${EXT_ID}.chromiumapp.org/`;
-const landed = (token: string) => `${REDIRECT}#access_token=${token}&token_type=Bearer&expires_in=3600`;
+/** Where Google sends the browser back to: the token, and the `state` the request carried. */
+const landed = (token: string, request: string) => `${REDIRECT}#access_token=${token}&token_type=Bearer&expires_in=3600&state=${encodeURIComponent(new URL(request).searchParams.get('state') ?? '')}`;
 async function connectDrive(w: World, drive: FakeDrive): Promise<void> {
   drive.attach(w);
-  w.fx.authFlow = () => landed('drive-token-1');
+  w.fx.authFlow = (url) => landed('drive-token-1', url);
   await rpc(w.engine, { type: 'SYNC_CONFIGURE_GDRIVE', action: 'connect', clientId: DRIVE_CLIENT });
   await w.fx.settle();
 }
+
+describe('Google Drive app folder: review round 1', () => {
+  it('an answer that does not carry the state this sign-in sent is not taken', async () => {
+    const drive = new FakeDrive();
+    const a = await device(new FakeSyncServer(), { connect: false });
+    drive.attach(a);
+    a.fx.authFlow = () => `${REDIRECT}#access_token=drive-token-1&expires_in=3600&state=someone-elses`;
+    await expect(rpc(a.engine, { type: 'SYNC_CONFIGURE_GDRIVE', action: 'connect', clientId: DRIVE_CLIENT })).rejects.toThrow(/did not finish/);
+    a.fx.authFlow = () => `${REDIRECT}#access_token=drive-token-1&expires_in=3600`;
+    await expect(rpc(a.engine, { type: 'SYNC_CONFIGURE_GDRIVE', action: 'connect', clientId: DRIVE_CLIENT })).rejects.toThrow(/did not finish/);
+    const states = a.fx.calls.filter((c) => c.method === 'identity.launchWebAuthFlow').map((c) => new URL(c.args[0] as string).searchParams.get('state'));
+    expect(states.every((s) => !!s && s.length >= 16)).toBe(true);
+    expect(new Set(states).size).toBe(states.length); // a new one every time
+  });
+
+  it('a single device whose app folder was emptied sends everything again, and keeps working afterwards', async () => {
+    const drive = new FakeDrive();
+    const a = await device(new FakeSyncServer(), { connect: false });
+    await connectDrive(a, drive);
+    await createSpace(a, 'Before the wipe');
+    await sync(a);
+    drive.files.clear(); // the person removed Tabla's data in Google's settings
+    await rpc(a.engine, { type: 'SYNC_NOW', backend: 'gdrive' });
+    await a.fx.settle();
+    const ops = () => drive.files.get(`ops/${a.engine.lib.deviceId}.jsonl`)?.content ?? '';
+    expect(ops()).toContain('Before the wipe');
+    await createSpace(a, 'After the wipe');
+    await sync(a);
+    expect(ops()).toContain('After the wipe');
+    expect(await syncView(a)).toMatchObject({ drive: { state: 'connected' } });
+  });
+
+  it('another Google account behind the same client ID starts empty and is filled', async () => {
+    const [first, second] = [new FakeDrive(), new FakeDrive()];
+    const a = await device(new FakeSyncServer(), { connect: false });
+    await connectDrive(a, first);
+    await createSpace(a, 'Mine');
+    await sync(a);
+    await rpc(a.engine, { type: 'SYNC_CONFIGURE_GDRIVE', action: 'disconnect' });
+    a.fx.fetchHandler = undefined;
+    await connectDrive(a, second);
+    expect(second.files.get(`ops/${a.engine.lib.deviceId}.jsonl`)?.content ?? '').toContain('Mine');
+  });
+
+  it('switching encryption on leaves nothing readable in this device\'s Drive files', async () => {
+    const drive = new FakeDrive();
+    const a = await device(new FakeSyncServer(), { connect: false });
+    await connectDrive(a, drive);
+    await createSpace(a, 'Top Secret Space');
+    await sync(a);
+    expect([...drive.files.values()].map((f) => f.content).join('\n')).toContain('Top Secret Space');
+    await turnOn(a);
+    await rpc(a.engine, { type: 'SYNC_NOW', backend: 'gdrive' });
+    await a.fx.settle();
+    expect([...drive.files.values()].map((f) => f.content).join('\n')).not.toContain('Top Secret Space');
+    expect(await syncView(a)).toMatchObject({ e2e: { state: 'on' } });
+    // A device that joins with the passphrase reads it all back from the snapshot and the new lines.
+    const b = await device(new FakeSyncServer(), { connect: false });
+    await connectDrive(b, drive);
+    await rpc(b.engine, { type: 'SYNC_UNLOCK_E2E', secret: PASS });
+    await b.fx.settle();
+    expect(await titles(b)).toEqual(['Top Secret Space']);
+  });
+
+  it('says so when the site permission for Drive was taken away, instead of "Connected"', async () => {
+    const drive = new FakeDrive();
+    const a = await device(new FakeSyncServer(), { connect: false });
+    await connectDrive(a, drive);
+    await a.fx.revokeOrigin(`${DRIVE_API}/*`);
+    await a.fx.settle();
+    expect(await syncView(a)).toMatchObject({ drive: { state: 'permissionRemoved' } });
+  });
+});
 
 describe('Google Drive app folder', () => {
   it('signs in with the person\'s own client ID and the extension\'s redirect address, asking only for the app folder', async () => {
@@ -271,7 +345,7 @@ describe('Google Drive app folder', () => {
     await connectDrive(a, drive);
     await a.fx.advance(61 * 60_000); // the token has run out
     drive.tokens = new Set(['drive-token-2']);
-    a.fx.authFlow = (_url, interactive) => (interactive ? undefined : landed('drive-token-2'));
+    a.fx.authFlow = (url, interactive) => (interactive ? undefined : landed('drive-token-2', url));
     await createSpace(a, 'After renewal');
     await sync(a);
     expect(await syncView(a)).toMatchObject({ drive: { state: 'connected' } });
@@ -286,7 +360,7 @@ describe('Google Drive app folder', () => {
     expect(await a.engine.lib.get('spaces', id)).toMatchObject({ state: 0 }); // tabs here are unchanged
     // Signing in again catches up.
     drive.tokens = new Set(['drive-token-3']);
-    a.fx.authFlow = () => landed('drive-token-3');
+    a.fx.authFlow = (url) => landed('drive-token-3', url);
     await rpc(a.engine, { type: 'SYNC_CONFIGURE_GDRIVE', action: 'connect' });
     await a.fx.settle();
     expect(drive.files.get(`ops/${a.engine.lib.deviceId}.jsonl`)!.content).toContain('Made while signed out');

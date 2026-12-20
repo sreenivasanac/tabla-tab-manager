@@ -171,8 +171,9 @@ export class Integrations {
     // came from the server or Google Drive is news to the Mac app and goes on to it, once.
     const fromMac = event.origin === 'sync' && (event.syncBackendKey ?? NATIVE_BACKEND_KEY) === NATIVE_BACKEND_KEY;
     if (fromMac || this.bridge.state !== 'connected') return;
-    // A merged change can leave the entity's own clock where it was, so for those the field clocks are compared.
-    for (const { store, pre, post } of event.ops) if (!pre || pre.hlc !== post.hlc || (event.origin === 'sync' && clockPrint(pre) !== clockPrint(post))) this.outbox.set(`${store}/${post.id}`, toSyncItem(store, post as never));
+    // A merge (from another destination, or a restored backup) can change a field and leave the
+    // entity's own clock where it was, so the field clocks are compared as well.
+    for (const { store, pre, post } of event.ops) if (!pre || pre.hlc !== post.hlc || clockPrint(pre) !== clockPrint(post)) this.outbox.set(`${store}/${post.id}`, toSyncItem(store, post as never));
     this.scheduleFlush();
   }
 

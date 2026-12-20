@@ -67,7 +67,7 @@ describe('share links', () => {
     expect(JSON.stringify(listed)).not.toContain('#k=');
     // A link made in another profile is on the server but has no name here.
     server.shares.set('elsewhere', { shareId: 'sh_x', ciphertext: {}, createdAt: server.now, expiresAt: null });
-    expect((await rpc<any[]>(w.engine, { type: 'LIST_SHARES' })).find((s) => s.token === 'elsewhere')).toMatchObject({ title: 'Shared from another device' });
+    expect((await rpc<any[]>(w.engine, { type: 'LIST_SHARES' })).find((s) => s.token === 'elsewhere')).toMatchObject({ title: 'Shared from another device', tabCount: null });
     expect(await rpc(w.engine, { type: 'REVOKE_SHARE', token: a.token })).toEqual({ revoked: true });
     expect(server.shares.get(a.token)!.revokedAt).toBeDefined();
     expect((await rpc<any[]>(w.engine, { type: 'LIST_SHARES' })).map((s) => s.token).sort()).toEqual([b.token, 'elsewhere'].sort());
@@ -171,8 +171,12 @@ describe('the share-page content script', () => {
   function page(pathname = '/s/tok1') {
     const posted: any[] = [];
     let listener: (event: { source: unknown; origin: string; data: unknown }) => void = () => undefined;
-    const win = { location: { origin: SERVER, pathname }, addEventListener: (_t: 'message', fn: typeof listener) => { listener = fn; }, postMessage: (m: unknown, target: string) => { posted.push({ m, target }); } };
-    return { win, posted, deliver: (data: unknown, from: { source?: unknown; origin?: string } = {}) => listener({ source: 'source' in from ? from.source : win, origin: from.origin ?? SERVER, data }) };
+    let onClick: (event: { isTrusted: boolean; target: unknown }) => void = () => undefined;
+    const button = { closest: () => button };
+    const win = { location: { origin: SERVER, pathname }, addEventListener: (_t: 'message', fn: typeof listener) => { listener = fn; }, postMessage: (m: unknown, target: string) => { posted.push({ m, target }); }, document: { addEventListener: (_t: 'click', fn: typeof onClick) => { onClick = fn; } } };
+    /** The person presses the page's import button. */
+    const click = () => onClick({ isTrusted: true, target: button });
+    return { win, posted, click, deliver: (data: unknown, from: { source?: unknown; origin?: string } = {}) => listener({ source: 'source' in from ? from.source : win, origin: from.origin ?? SERVER, data }) };
   }
   const bundle = { schemaVersion: 1, shareId: 'sh_in', title: 'From a page', createdAt: 1, spaces: [{ title: 'From a page', color: 'blue', tabs: [{ title: 'One', url: u('one') }] }] };
 
@@ -183,10 +187,11 @@ describe('the share-page content script', () => {
     expect(p.posted).toEqual([{ m: { type: 'TABLA_SHARE_PONG' }, target: SERVER }]);
     p.deliver({ type: 'TABLA_SHARE_PING' });
     expect(p.posted).toHaveLength(2);
+    p.click();
     p.deliver({ type: 'TABLA_IMPORT_SHARE', bundle });
     await new Promise((r) => setTimeout(r, 0));
     expect(sent).toEqual([{ type: 'IMPORT_SHARE', bundle }]);
-    expect(p.posted.at(-1)).toEqual({ m: { type: 'TABLA_IMPORT_RESULT', ok: true, title: 'From a page', tabCount: 1 }, target: SERVER });
+    expect(p.posted.at(-1)).toEqual({ m: { type: 'TABLA_IMPORT_RESULT', ok: true, title: 'From a page', tabCount: 1, skipped: 0 }, target: SERVER });
     // Every message goes to the page's own origin, never to "*".
     expect(p.posted.every((x) => x.target === SERVER)).toBe(true);
   });
@@ -195,6 +200,7 @@ describe('the share-page content script', () => {
     const sent: unknown[] = [];
     const p = page();
     startShareBridge(p.win, async (message) => { sent.push(message); return { ok: true, data: { title: 't', tabCount: 1 } }; });
+    p.click(); // even with a real click on the button, a message from elsewhere is not the page's
     p.deliver({ type: 'TABLA_IMPORT_SHARE', bundle }, { origin: 'https://evil.example.org' });
     p.deliver({ type: 'TABLA_IMPORT_SHARE', bundle }, { source: { not: 'this window' } });
     p.deliver({ type: 'TABLA_IMPORT_SHARE', bundle }, { source: null });
@@ -202,14 +208,17 @@ describe('the share-page content script', () => {
     p.deliver(null);
     const elsewhere = page('/docs');
     startShareBridge(elsewhere.win, async (message) => { sent.push(message); return { ok: true, data: { title: 't', tabCount: 1 } }; });
+    elsewhere.click();
     elsewhere.deliver({ type: 'TABLA_IMPORT_SHARE', bundle });
     await new Promise((r) => setTimeout(r, 0));
     expect(sent).toEqual([]);
     // A malformed share is answered on the page and never reaches the worker; a refusal is passed back.
+    p.click();
     p.deliver({ type: 'TABLA_IMPORT_SHARE', bundle: { title: 'no spaces' } });
     expect(p.posted.at(-1)!.m).toMatchObject({ type: 'TABLA_IMPORT_RESULT', ok: false });
     const refused = page();
     startShareBridge(refused.win, async () => ({ ok: false, code: 'BAD_REQUEST', message: 'This page may not ask Tabla for that.' }));
+    refused.click();
     refused.deliver({ type: 'TABLA_IMPORT_SHARE', bundle });
     await new Promise((r) => setTimeout(r, 0));
     expect(refused.posted.at(-1)!.m).toEqual({ type: 'TABLA_IMPORT_RESULT', ok: false, message: 'This page may not ask Tabla for that.' });

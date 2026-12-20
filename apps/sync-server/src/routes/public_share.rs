@@ -96,6 +96,10 @@ async fn find(state: &AppState, token: &str) -> Result<ShareRow, ApiError> {
         return Err(ApiError::NotFound);
     }
     if expires_at.is_some_and(|at| at <= state.now()) {
+        // An expired link loses its data the first time anyone asks for it, not only when its owner next lists links.
+        if !ciphertext_json.is_empty() {
+            sqlx::query("UPDATE shares SET ciphertext_json = '' WHERE token = ?").bind(token).execute(&state.pool).await?;
+        }
         return Err(ApiError::Gone);
     }
     Ok(ShareRow { share_id, ciphertext_json, passcode_hash, created_at, expires_at })

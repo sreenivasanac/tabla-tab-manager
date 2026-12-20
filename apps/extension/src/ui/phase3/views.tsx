@@ -18,7 +18,7 @@ export interface MacFolderView { mode: 'off' | 'icloud' | 'folder'; path?: strin
 /** `setup`: the person switched encryption on here and is choosing a passphrase; nothing is on yet. */
 export type E2eState = 'off' | 'setup' | 'on' | 'migrating' | 'locked';
 export interface E2eView { state: E2eState; migration?: { done: number; total: number }; recoveryKey?: string; error?: string; busy?: boolean }
-export interface ShareRow { id: string; title: string; color: string; tabCount: number; createdAt: number; expiresAt: number | null; passcode: boolean }
+export interface ShareRow { id: string; title: string; color: string; /** null: not known here (the link was made in another profile). */ tabCount: number | null; createdAt: number; expiresAt: number | null; passcode: boolean }
 
 /** What the person can do on the page. Left out (the states page), the controls are drawn but do nothing. */
 export interface SyncHandlers {
@@ -51,7 +51,7 @@ const SERVER_STATUS: Record<ServerState, [string, Tone]> = {
   unset: ['Not set up', 'off'], testing: ['Testing connection…', 'busy'], connected: ['Connected', 'ok'], syncing: ['Syncing…', 'busy'], offline: ['Offline', 'warn'],
   unauthorized: ['Token rejected', 'err'], tooLarge: ['Payload too large', 'err'], locked: ['Locked', 'warn'], permissionRemoved: ['Permission removed', 'err'],
 };
-const DRIVE_STATUS: Record<DriveState, [string, Tone]> = { unset: ['Not set up', 'off'], connecting: ['Waiting for Google…', 'busy'], connected: ['Connected', 'ok'], syncing: ['Syncing…', 'busy'], signInAgain: ['Sign in again', 'err'], offline: ['Offline', 'warn'], locked: ['Locked', 'warn'] };
+const DRIVE_STATUS: Record<DriveState, [string, Tone]> = { unset: ['Not set up', 'off'], connecting: ['Waiting for Google…', 'busy'], connected: ['Connected', 'ok'], syncing: ['Syncing…', 'busy'], signInAgain: ['Sign in again', 'err'], offline: ['Offline', 'warn'], locked: ['Locked', 'warn'], permissionRemoved: ['Permission removed', 'err'] };
 const E2E_STATUS: Record<E2eState, [string, Tone]> = { off: ['Off', 'off'], setup: ['Not on yet', 'off'], on: ['On', 'ok'], migrating: ['Encrypting…', 'busy'], locked: ['Locked', 'warn'] };
 
 const ErrText = ({ children }: { children: ReactNode }) => <p className="err-text" role="alert" style={{ display: 'flex', gap: 6 }}><Icon name="alert" sm />{children}</p>;
@@ -120,11 +120,12 @@ function DriveBody({ d, now, on }: { d: DriveSyncView; now?: number; on?: Partia
         </div>
       </div>
       {d.state === 'signInAgain' && <ErrText>Google signed Tabla out. Sign in again to keep syncing; your tabs here are unchanged.</ErrText>}
+      {d.state === 'permissionRemoved' && <ErrText>The browser no longer lets Tabla reach Google Drive, so nothing is syncing there. Press Connect Google Drive to allow it again.</ErrText>}
       {d.state === 'offline' && <WarnText>Could not reach Google Drive. Changes stay on this device and sync when it is back.</WarnText>}
       <div className="btnrow">
         {d.state === 'connected' || d.state === 'syncing' || d.state === 'offline' || d.state === 'locked'
           ? <><button className="btn" disabled={d.state === 'syncing' || d.state === 'locked'} onClick={() => on?.syncNow?.('gdrive')}>{d.state === 'syncing' ? <><span className="spin" />Syncing…</> : <><Icon name="refresh" sm />Sync now</>}</button><button className="btn ghost" onClick={() => on?.disconnectDrive?.()}>Disconnect</button></>
-          : <><button className="btn primary" disabled={!clientId.trim() || d.state === 'connecting'} onClick={() => on?.connectDrive?.(clientId)}>{d.state === 'connecting' ? <><span className="spin" />Waiting for Google…</> : d.state === 'signInAgain' ? 'Sign in again' : 'Connect Google Drive'}</button>{d.state === 'signInAgain' && <button className="btn ghost" onClick={() => on?.disconnectDrive?.()}>Disconnect</button>}</>}
+          : <><button className="btn primary" disabled={!clientId.trim() || d.state === 'connecting'} onClick={() => on?.connectDrive?.(clientId)}>{d.state === 'connecting' ? <><span className="spin" />Waiting for Google…</> : d.state === 'signInAgain' ? 'Sign in again' : 'Connect Google Drive'}</button>{(d.state === 'signInAgain' || d.state === 'permissionRemoved') && <button className="btn ghost" onClick={() => on?.disconnectDrive?.()}>Disconnect</button>}</>}
         {d.lastSyncedAt && <span className="hint num">{synced(d.lastSyncedAt, now)}</span>}
       </div>
       <span className="hint">Stored in Drive's hidden app folder: only Tabla can read it, and it does not count as a file you can see.</span>
@@ -215,7 +216,7 @@ function SharesBody({ shares, now, on }: { shares: ShareRow[] | null; now?: numb
       {shares.map((s) => (
         <li key={s.id} className="shr">
           <span className="dot" style={{ background: s.color }} />
-          <div className="tx"><b title={s.title}>{s.title}</b><span className="num">{plural(s.tabCount, 'tab')} · shared {relativeTime(s.createdAt, now)} · {s.expiresAt ? `until ${fmtDate(s.expiresAt)}` : 'does not expire'}</span></div>
+          <div className="tx"><b title={s.title}>{s.title}</b><span className="num">{s.tabCount === null ? '' : `${plural(s.tabCount, 'tab')} · `}shared {relativeTime(s.createdAt, now)} · {s.expiresAt ? `until ${fmtDate(s.expiresAt)}` : 'does not expire'}</span></div>
           {s.passcode && <span className="cap" title="Needs a passcode"><Icon name="eyeoff" /><span className="hide-sm">Passcode</span></span>}
           <button className="btn sm ghost danger" aria-label={`Revoke the link to ${s.title}`} onClick={() => on?.revoke?.(s)}>Revoke</button>
         </li>

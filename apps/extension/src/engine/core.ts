@@ -1078,7 +1078,7 @@ export class EngineCore {
    * marked "saved, not loaded" for that binding, and a tab another device removed is let go of.
    * No browser tab is ever opened or closed by this: a page that is on screen stays on screen.
    */
-  async applyRemoteDelta(items: unknown[], opts: { syncBackendKey?: string; /** `<type>/<id>` of items the source holds in a form it should not keep (readable where it should be encrypted, or the reverse): they stay owed to it. */ owedBack?: ReadonlySet<string> } = {}): Promise<{ applied: number; libraryHlc: string; acceptedKeys: string[] }> {
+  async applyRemoteDelta(items: unknown[], opts: { syncBackendKey?: string; /** `<type>/<id>` of items the source holds in a form it should not keep (readable where it should be encrypted, or the reverse): they stay owed to it. */ owedBack?: ReadonlySet<string>; /** Run first inside the commit, under its lock: throwing drops the whole delta. */ guard?: () => void; /** Meta values (a sync cursor) written in the same transaction as the merge. */ meta?: Record<string, unknown> } = {}): Promise<{ applied: number; libraryHlc: string; acceptedKeys: string[] }> {
     // Where the items came from. It decides the outbox marks (`pushedHlcByBackend`) below, and it
     // travels with the commit so the change is not sent back to its own source.
     const source = opts.syncBackendKey ?? NATIVE_BACKEND_KEY;
@@ -1087,6 +1087,8 @@ export class EngineCore {
     const acceptedKeys: string[] = [];
     const syncType = { spaceGroups: 'group', spaces: 'space', tabs: 'tab', tabGroups: 'tabGroup' } as const;
     await this.lib.commit(async (w) => {
+      opts.guard?.();
+      for (const [key, value] of Object.entries(opts.meta ?? {})) w.setMeta(key, value);
       const touched: TabRecord[] = [];
       const readdressed = new Set<string>();
       for (const raw of items) {

@@ -1,7 +1,7 @@
 import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import { SAVE_DEBOUNCE_MS, createHlcClock, stampPatch, toSyncItem, type TabRecord } from '@tabla/shared-schema';
-import { installed, namedSpace, u, urls } from './harness';
+import { installed, namedSpace, rpc, u, urls } from './harness';
 
 // Whatever another device decided about the tabs of a Space that is open here (deleted, pointed at
 // another page, or only at another fragment of the same page) must still stand after this window
@@ -17,8 +17,12 @@ describe('remote changes to an open Space survive the next autosave', () => {
       if (parkFirst) {
         // The Space rests in the Vault while another one is on screen: the same must hold there.
         const other = await namedSpace(w, 'Other', urls('other', 2));
-        await w.engine.switchSpace(other.windowId, spaceId);
+        await rpc(w.engine, { type: 'CLOSE_SPACE', spaceId: other.spaceId });
         await w.fx.settle();
+        await w.engine.switchSpace(windowId, other.spaceId);
+        await w.fx.settle();
+        // Research's pages now rest in the Vault (or a parked group), no longer in a window of their own.
+        expect(w.engine.vaultTabs.size + w.engine.parked.size).toBeGreaterThan(0);
       }
       const tabs = await w.engine.lib.tabsOf(spaceId);
       const remote = createHlcClock('otherdev', () => w.fx.clock.t + 60_000);

@@ -96,6 +96,7 @@
   var extension = false;   // Tabla's content script answered on this page
   var importState = 'idle'; // idle | importing | imported | failed
   var importNote = '';
+  var imported = null;      // { tabCount, skipped } as Tabla reported them
   var showAll = false;
   var cooldownTimer = null;
 
@@ -175,14 +176,20 @@
 
   function actions(title, count) {
     if (importState === 'importing') return el('div', { class: 'actions' }, [el('button', { class: 'btn primary', type: 'button', disabled: true, 'aria-busy': 'true' }, [spinner(), 'Importing…'])]);
-    if (importState === 'imported') return el('div', { class: 'actions', role: 'status' }, [el('span', { class: 'done' }, [icon('check'), 'Imported “' + (title.length > 40 ? title.slice(0, 40) + '…' : title) + '” (' + count.toLocaleString('en') + (count === 1 ? ' tab)' : ' tabs)')])]);
+    if (importState === 'imported') {
+      // What Tabla created, which can be fewer than shown here: it takes web pages only.
+      var made = imported ? imported.tabCount : count;
+      var skipped = imported ? imported.skipped : 0;
+      return el('div', { class: 'actions', role: 'status' }, [el('span', { class: 'done' }, [icon('check'), 'Imported “' + (title.length > 40 ? title.slice(0, 40) + '…' : title) + '” (' + made.toLocaleString('en') + (made === 1 ? ' tab' : ' tabs') + (skipped ? ', ' + skipped.toLocaleString('en') + ' skipped)' : ')')])]);
+    }
     var failed = importState === 'failed' ? el('p', { class: 'err', role: 'alert' }, [icon('alert'), importNote || 'Tabla could not import this space. Download the file and import it in Settings instead.']) : null;
     if (!extension) return el('div', { class: 'actions' }, [
       el('button', { class: 'btn primary', type: 'button', onclick: download }, [icon('download'), 'Download .tabla-share.json']),
       el('span', { class: 'hint', text: 'Tabla is not installed in this browser. Import the file in Tabla: Settings → Backups and import → Import shared Space…' })
     ]);
     return el('div', { class: 'actions' }, [
-      el('button', { class: 'btn primary', type: 'button', onclick: importIntoTabla }, [icon('download'), 'Import into Tabla']),
+      // Tabla's script on this page takes an import only after a real click on this button.
+      el('button', { class: 'btn primary', type: 'button', 'data-tabla-import': true, onclick: importIntoTabla }, [icon('download'), 'Import into Tabla']),
       el('button', { class: 'btn ghost', type: 'button', onclick: download, text: 'Download .tabla-share.json' }),
       failed
     ]);
@@ -299,6 +306,7 @@
     } else if (event.data.type === 'TABLA_IMPORT_RESULT' && importState === 'importing') {
       clearTimeout(importTimer);
       importState = event.data.ok ? 'imported' : 'failed';
+      imported = event.data.ok && typeof event.data.tabCount === 'number' ? { tabCount: event.data.tabCount, skipped: Number(event.data.skipped) || 0 } : null;
       importNote = event.data.ok ? '' : String(event.data.message || '').slice(0, 300);
       render();
     }

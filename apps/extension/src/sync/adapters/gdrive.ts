@@ -25,6 +25,8 @@ export interface DriveContext {
 const opsName = (deviceId: string) => `ops/${deviceId}.jsonl`;
 const snapName = (deviceId: string) => `snapshots/${deviceId}-latest.json`;
 const MANIFEST = 'manifest.json';
+/** Cursor entry that says "this device's own files were there": when they are gone, the folder was emptied. Not a device id (those are ULIDs). */
+const SELF = '@self';
 
 /**
  * Google Drive's hidden app folder, in the same layout the Mac folder sync uses (`FolderSyncV1`):
@@ -61,13 +63,18 @@ export class GoogleDriveAppDataAdapter implements SyncBackend {
 
   private async list(): Promise<Map<string, DriveFile>> {
     const files = new Map<string, DriveFile>();
+    // What is listed now is what exists: an id remembered for a file that was since deleted is forgotten.
+    const ids = new Map<string, string>();
     let pageToken: string | undefined;
     do {
       const q = new URLSearchParams({ spaces: 'appDataFolder', pageSize: '1000', fields: 'nextPageToken,files(id,name,md5Checksum)', ...(pageToken ? { pageToken } : {}) });
       const page = (await (await this.call(`/drive/v3/files?${q}`)).json()) as { files?: DriveFile[]; nextPageToken?: string };
-      for (const f of page.files ?? []) { files.set(f.name, f); this.ids.set(f.name, f.id); }
+      for (const f of page.files ?? []) { files.set(f.name, f); ids.set(f.name, f.id); }
       pageToken = page.nextPageToken;
     } while (pageToken);
+    this.ids = ids;
+    // This device's ops file is gone (the app folder was emptied): what was cached of it is too.
+    if (!files.has(opsName(this.ctx.deviceId))) this.ownOps = undefined;
     return files;
   }
 
@@ -91,6 +98,7 @@ export class GoogleDriveAppDataAdapter implements SyncBackend {
     const files = await this.list();
     const items: SyncItem[] = [];
     const next: Cursor = {};
+    if (files.has(opsName(this.ctx.deviceId)) || files.has(snapName(this.ctx.deviceId))) next[SELF] = { line: 0 };
     const devices = new Set<string>();
     for (const name of files.keys()) {
       const m = /^ops\/(.+)\.jsonl$/.exec(name) ?? /^snapshots\/(.+)-latest\.json$/.exec(name);
@@ -101,7 +109,7 @@ export class GoogleDriveAppDataAdapter implements SyncBackend {
       const snap = files.get(snapName(device));
       // A snapshot never seen in this form: read it whole. It holds everything the device had when
       // it folded its ops file into it, so the ops are read from their start again as well.
-      if (snap && snap.md5Checksum !== cur.snapMd5) {
+      if (snap && (snap.md5Checksum === undefined || snap.md5Checksum !== cur.snapMd5)) {
         const parsed = FolderSyncV1.shape.snapshot.safeParse(safeJson(await this.read(snap)));
         if (parsed.success) items.push(...parsed.data.items);
         cur.snapMd5 = snap.md5Checksum;
@@ -146,6 +154,12 @@ export class GoogleDriveAppDataAdapter implements SyncBackend {
    * Folds this device's ops into its snapshot. The snapshot is written first: a reader that sees the
    * new snapshot but still the old ops file only reads some items twice, which merging ignores.
    */
+  /** Rewrites this device's files now (see compact). Used when the form of every item changes: nothing of the old form stays in them. */
+  async rewriteOwn(): Promise<void> {
+    await this.list();
+    await this.compact();
+  }
+
   private async compact(): Promise<void> {
     const { items, libraryHlc } = await this.ctx.snapshotItems();
     await this.write(snapName(this.ctx.deviceId), JSON.stringify({ schemaVersion: SCHEMA_VERSION, deviceId: this.ctx.deviceId, libraryHlc, writtenAt: this.ctx.now(), items }), 'application/json');
@@ -160,9 +174,14 @@ export class GoogleDriveAppDataAdapter implements SyncBackend {
     await this.write(MANIFEST, JSON.stringify({ schemaVersion: SCHEMA_VERSION, devices: { ...devices, [this.ctx.deviceId]: { label: this.ctx.label(), lastSeenAt: this.ctx.now() } } }), 'application/json');
   }
 
-  /** The app folder was emptied (the person removed Tabla's data in Google's settings): everything is sent again. */
+  /**
+   * The app folder was emptied, or belongs to another account (the person removed Tabla's data in
+   * Google's settings, or signed in as someone else): files this device had seen, its own included,
+   * are not there any more. Everything is then sent again.
+   */
   lostData(cursor: string, page: SyncPullResponse): boolean {
-    return page.isEmptyStore && Object.keys(parseCursor(cursor)).length > 0;
+    const [before, after] = [parseCursor(cursor), parseCursor(page.serverCursor)];
+    return (SELF in before && !(SELF in after)) || (page.isEmptyStore && Object.keys(before).length > 0);
   }
 }
 

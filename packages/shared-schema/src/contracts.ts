@@ -322,13 +322,13 @@ export interface KoshaView {
 /** One sync destination as Settings shows it. `locked`: end-to-end encryption needs its key on this device. */
 export type SyncBackendState = 'unset' | 'testing' | 'connected' | 'syncing' | 'offline' | 'unauthorized' | 'tooLarge' | 'locked' | 'permissionRemoved';
 export interface ServerSyncView { url: string; tokenSaved: boolean; state: SyncBackendState; lastSyncedAt?: number; /** Items set aside because the server refused them. */ blocked: number; message?: string }
-export type DriveSyncState = 'unset' | 'connecting' | 'connected' | 'syncing' | 'signInAgain' | 'offline' | 'locked';
+export type DriveSyncState = 'unset' | 'connecting' | 'connected' | 'syncing' | 'signInAgain' | 'offline' | 'locked' | 'permissionRemoved';
 export interface DriveSyncView { clientId: string; redirectUri: string; state: DriveSyncState; lastSyncedAt?: number; blocked: number; message?: string }
 export type E2eState = 'off' | 'on' | 'migrating' | 'locked';
 export interface E2eView { state: E2eState; migration?: { done: number; total: number }; error?: string }
 export interface SyncView { server: ServerSyncView; drive: DriveSyncView; e2e: E2eView }
 /** A share link this profile made. The title and colour are remembered here only: the server never has them. */
-export interface ShareSummary { token: string; shareId: string; title: string; color: string; tabCount: number; createdAt: number; expiresAt: number | null; hasPasscode: boolean }
+export interface ShareSummary { token: string; shareId: string; title: string; color: string; /** null: made in another profile, so not known here. */ tabCount: number | null; createdAt: number; expiresAt: number | null; hasPasscode: boolean }
 export interface ShareCreated extends ShareSummary { /** The whole link, key included. Handed to the page once and never stored. */ link: string }
 
 export interface RuntimeView {

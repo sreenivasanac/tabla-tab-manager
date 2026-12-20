@@ -47,14 +47,15 @@ pub async fn push(State(state): State<AppState>, body: Bytes) -> Result<Response
     if request.schema_version != SCHEMA_VERSION {
         return Err(ApiError::BadRequest("Unknown schema version.".into()));
     }
-    if request.device_id.is_empty() || request.device_id.len() > 128 || request.batch_id.len() > 128 {
+    if request.device_id.is_empty() || request.device_id.len() > 128 || request.batch_id.is_empty() || request.batch_id.len() > 128 {
         return Err(ApiError::BadRequest("deviceId and batchId are required and short.".into()));
     }
     // A clock that is not a clock cannot even be named in `rejected`: the whole batch is malformed.
     if request.items.iter().any(|item| !is_hlc(&item.hlc)) {
         return Err(ApiError::BadRequest("Every item needs a valid hlc.".into()));
     }
-    let base = parse_cursor(request.base_server_cursor.as_deref())?;
+    // A push that names no cursor has merged nothing: every row another device wrote is unseen by it.
+    let base = parse_cursor(request.base_server_cursor.as_deref())?.unwrap_or(0);
     let now = state.now();
 
     let mut tx = state.pool.begin_with("BEGIN IMMEDIATE").await?;
@@ -88,7 +89,7 @@ pub async fn push(State(state): State<AppState>, body: Bytes) -> Result<Response
                 continue;
             }
             let newer_on_server = row.2 > item.hlc;
-            let unseen_change = base.is_some_and(|b| row.7 > b) && row.6 != request.device_id;
+            let unseen_change = row.7 > base && row.6 != request.device_id;
             if newer_on_server || unseen_change {
                 let (entity_type, entity_id) = (row.0.clone(), row.1.clone());
                 match stored_item(row) {

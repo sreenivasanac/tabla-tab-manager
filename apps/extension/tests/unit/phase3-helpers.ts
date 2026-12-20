@@ -33,9 +33,12 @@ export class FakeSyncServer {
   now = 1_766_000_000_000;
   private tokens = 0;
 
+  /** `origin`: where this server lives. Two servers in one test get two origins. */
+  constructor(readonly origin: string = SERVER) {}
+
   attach(w: World): void {
     const prev = w.fx.fetchHandler;
-    w.fx.fetchHandler = (url, init) => (url.startsWith(SERVER) ? this.handle(url, init) : prev ? prev(url, init) : Promise.reject(new TypeError('Failed to fetch')));
+    w.fx.fetchHandler = (url, init) => (url.startsWith(`${this.origin}/`) ? this.handle(url, init) : prev ? prev(url, init) : Promise.reject(new TypeError('Failed to fetch')));
   }
 
   pushes(): Recorded[] { return this.requests.filter((r) => r.path === '/api/v1/sync/push'); }
@@ -85,7 +88,7 @@ export class FakeSyncServer {
       const token = `tok${++this.tokens}`;
       const expiresAt = body.expiresInDays === null ? null : this.now + (body.expiresInDays ?? 30) * 86_400_000;
       this.shares.set(token, { shareId: body.shareId, ciphertext: body.ciphertext, passcode: body.passcode, createdAt: this.now, expiresAt });
-      return json(201, { token, shareId: body.shareId, url: `${SERVER}/s/${token}`, createdAt: this.now, expiresAt, hasPasscode: !!body.passcode });
+      return json(201, { token, shareId: body.shareId, url: `${this.origin}/s/${token}`, createdAt: this.now, expiresAt, hasPasscode: !!body.passcode });
     }
     if (u.pathname === '/api/v1/shares') return json(200, { shares: [...this.shares].filter(([, s]) => !s.revokedAt).map(([token, s]) => ({ token, shareId: s.shareId, createdAt: s.createdAt, expiresAt: s.expiresAt, hasPasscode: !!s.passcode })) });
     const revoke = /^\/api\/v1\/shares\/([^/]+)$/.exec(u.pathname);

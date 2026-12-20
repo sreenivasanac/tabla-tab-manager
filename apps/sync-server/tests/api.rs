@@ -176,6 +176,20 @@ async fn a_push_that_has_not_seen_another_devices_change_gets_it_back_as_a_confl
 }
 
 #[tokio::test]
+async fn a_push_that_names_no_cursor_has_seen_nothing_and_cannot_overwrite_another_device() {
+    let server = Server::new().await;
+    server.push("device-a", Some("0"), vec![tab("T1", &hlc(START_MS, "dev0000a"), "from A")]).await;
+    // A later clock is not enough: without a cursor, B has merged none of A's change.
+    let (_, refused) = server.push("device-b", None, vec![tab("T1", &hlc(START_MS + 10, "dev0000b"), "from B")]).await;
+    assert_eq!(refused["accepted"], json!(0));
+    assert_eq!(refused["conflicts"][0]["serverItem"]["payload"]["title"], json!("from A"));
+    assert_eq!(server.pull("0", None).await["items"][0]["payload"]["title"], json!("from A"));
+    // A device's own rows, and rows nobody wrote yet, need no cursor.
+    let (_, own) = server.push("device-a", None, vec![tab("T1", &hlc(START_MS + 20, "dev0000a"), "A again"), tab("T2", &hlc(START_MS, "dev0000a"), "new")]).await;
+    assert_eq!((own["accepted"].clone(), own["conflicts"].clone()), (json!(2), json!([])));
+}
+
+#[tokio::test]
 async fn pushing_exactly_what_is_stored_writes_nothing_and_moves_no_cursor() {
     let server = Server::new().await;
     let item = tab("T1", &hlc(START_MS, "dev0000a"), "One");
@@ -218,6 +232,7 @@ async fn a_malformed_push_is_a_bad_request_and_stores_nothing() {
     let cases = [
         json!({ "schemaVersion": 2, "deviceId": "d", "batchId": "b", "items": [good] }),
         json!({ "schemaVersion": 1, "deviceId": "", "batchId": "b", "items": [good] }),
+        json!({ "schemaVersion": 1, "deviceId": "d", "batchId": "", "items": [good] }),
         json!({ "schemaVersion": 1, "deviceId": "d", "batchId": "b", "items": [good, bad_clock] }),
         json!({ "schemaVersion": 1, "deviceId": "d", "batchId": "b", "baseServerCursor": "-1", "items": [good] }),
         json!({ "schemaVersion": 1, "deviceId": "d", "batchId": "b" }),
@@ -365,6 +380,9 @@ async fn a_share_expires_with_410_and_a_revoked_or_unknown_one_is_404() {
     server.advance(1);
     assert_eq!(status(week.clone()).await, StatusCode::GONE);
     assert_eq!(server.unlock(&week, "x", Some("203.0.113.9"), None).await.status(), StatusCode::GONE);
+    // Asking for an expired link is enough to drop its data: no owner has listed links since.
+    let (dropped,): (String,) = sqlx::query_as("SELECT ciphertext_json FROM shares WHERE token = ?").bind(&week).fetch_one(&server.state.pool).await.unwrap();
+    assert_eq!(dropped, "");
     server.advance(400 * 86_400_000);
     assert_eq!(status(forever.clone()).await, StatusCode::OK, "a link made with no expiry stays");
     // Listing drops the data of what has expired; the row stays so the page can say why.
