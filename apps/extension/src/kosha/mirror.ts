@@ -137,6 +137,8 @@ export class KoshaMirror {
     await this.persist();
     this.arm();
     this.host.changed();
+    // What can go now goes now; the timer and the alarm are for what must wait.
+    if (this.ready() && this.queue.some((q) => q.nextAt <= this.p.clock.now())) void this.sweep();
   }
 
   private enqueue(kind: Kind, spaceId: string, tabIds?: string[]): void {

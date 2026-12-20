@@ -21,21 +21,21 @@ export function promptSpace(space: Pick<Space, 'id' | 'title'>, tabs: Array<Pick
 }
 
 const words = (text: string) => new Set(text.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w.length > 2));
-function overlap(a: Set<string>, b: Set<string>): number {
-  let n = 0;
-  for (const w of a) if (b.has(w)) n += 1;
-  return n / Math.max(1, Math.min(a.size, b.size));
-}
 const spaceWords = (s: PromptSpace) => words(`${s.title} ${s.tabs.map((t) => `${t.title} ${t.url}`).join(' ')}`);
 
 /**
- * The few Spaces worth offering as destinations: those whose titles and pages share the most words
- * with the tabs being placed. Keeps a prompt small however many Spaces the library has.
+ * The few Spaces worth offering as destinations: those that share the most telling words with the
+ * tabs being placed. A word found in few Spaces counts for much, one found in all of them ("com",
+ * "docs") for almost nothing. Keeps a prompt small however many Spaces the library has.
  */
 export function shortlistSpaces(from: PromptSpace, candidates: PromptSpace[], limit = AI_SHORTLIST): PromptSpace[] {
   const mine = spaceWords(from);
+  const theirs = candidates.map(spaceWords);
+  const seenIn = new Map<string, number>();
+  for (const set of theirs) for (const w of set) seenIn.set(w, (seenIn.get(w) ?? 0) + 1);
+  const score = (set: Set<string>) => { let total = 0; for (const w of set) if (mine.has(w)) total += Math.log(1 + candidates.length / seenIn.get(w)!); return total; };
   return candidates
-    .map((c, i) => ({ c, i, score: overlap(mine, spaceWords(c)) }))
+    .map((c, i) => ({ c, i, score: score(theirs[i]!) }))
     .sort((a, b) => b.score - a.score || a.i - b.i)
     .slice(0, limit)
     .map((x) => x.c);
