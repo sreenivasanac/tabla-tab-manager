@@ -2,7 +2,7 @@ import Foundation
 
 /// One browser profile's library as the Mac app holds it: the four entity stores as raw fields, so
 /// nothing a newer extension wrote is lost. Value type; the owner decides where it lives.
-public struct Library: Sendable, Equatable {
+public struct Library: Sendable, Equatable, Codable {
     public var deviceId: String
     public var profileLabel: String
     public var libraryHlc: String
@@ -71,7 +71,7 @@ public struct Library: Sendable, Equatable {
                 for key in ShareKey.textFields {
                     if let text = out[key]?.stringValue { out[key] = .string(ShareKey.redact(text)) }
                 }
-                return .object(out)
+                return ShareKey.clean(.object(out))
             })
         }
         return [

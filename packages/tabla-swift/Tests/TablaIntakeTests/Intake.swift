@@ -1,0 +1,45 @@
+import Foundation
+import TablaCore
+import TablaIntake
+import Testing
+
+let fixtures = URL(filePath: #filePath).deletingLastPathComponent().appending(
+  path: "../../../../tests/fixtures")
+@Test func parity() throws {
+  for row in try JSON.decode(
+    [[String]].self, from: Data(contentsOf: fixtures.appending(path: "golden-url-keys.json")))
+  {
+    #expect(URLKeys.strict(row[0]) == row[1])
+    #expect(URLKeys.loose(row[0]) == row[2])
+  }
+  for scheme in ["chrome://settings", "file:///tmp", "javascript:alert(1)", "about:blank"] {
+    #expect(!URLKeys.canOpenOnPhone(scheme))
+  }
+}
+@Test func queue() throws {
+  let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+  let q = IntakeQueue(root: dir)
+  let item = try JSON.decode(
+    ShareIntakeItem.self, from: Data(contentsOf: fixtures.appending(path: "golden-intake.json")))
+  try q.save(item)
+  #expect(try q.items() == [item])
+  try q.handoff("https://tabla.pragnyalabs.com/s/token#k=sentinel")
+  #expect(try q.takeShare()?.hasSuffix("sentinel") == true)
+  #expect(try q.takeShare() == nil)
+  #expect(throws: (any Error).self) {
+    try IntakeQueue(root: dir.appending(path: "intake/\(item.id).json")).save(item)
+  }
+}
+@Test func nested() throws {
+  let value: JSONValue = [
+    "extra": [
+      [
+        "title": "https://custom.test/s/1#k=sentinel",
+        "url": "https://tabla.pragnyalabs.com/s/2#k=sentinel",
+      ]
+    ]
+  ]
+  #expect(
+    !String(decoding: try JSON.encode(ShareKey.clean(value, hosts: ["custom.test"])), as: UTF8.self)
+      .contains("sentinel"))
+}

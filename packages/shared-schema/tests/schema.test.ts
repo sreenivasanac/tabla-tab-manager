@@ -670,3 +670,10 @@ describe('share links on a self-hosted server', () => {
     expect(SyncPushRequestV1.safeParse(older).success).toBe(true);
   });
 });
+
+it('matches the iPhone URL identity vectors', () => {
+  for (const [url, strict, loose] of fixture('golden-url-keys.json')) {
+    expect(strictUrlKey(url)).toBe(strict);
+    expect(looseUrlKey(url)).toBe(loose);
+  }
+});

@@ -1,0 +1,109 @@
+import Foundation
+import TablaCore
+
+public struct ShareIntakeItem: Codable, Sendable, Equatable, Identifiable {
+  public let schemaVersion: Int, id: String, url: String, title: String, createdAt: Int64
+  public var targetSpaceId: String
+  public var lastError: String?
+  public init(url: String, title: String, target: String, id: String = TablaCore.ID.next()) {
+    self.id = id
+    schemaVersion = 1
+    createdAt = TablaCore.ID.now
+    targetSpaceId = target
+    self.url = ShareKey.clean(.string(url)).stringValue ?? ""
+    self.title = ShareKey.clean(.string(title)).stringValue ?? ""
+  }
+}
+public struct Destination: Codable, Sendable, Identifiable {
+  public let id: String, title: String, color: String, spaceKind: String, tabCount: Int,
+    groupTitle: String?, archived: Bool
+  public init(_ s: Space, count: Int, group: String?) {
+    id = s.id
+    title = s.title
+    color = s.color
+    spaceKind = s.spaceKind
+    tabCount = count
+    groupTitle = group
+    archived = s.state == 1
+  }
+}
+public struct SpacesIndex: Codable, Sendable {
+  public let schemaVersion: Int, updatedAt: Int64, spaces: [Destination]
+  public init(_ library: Library) {
+    schemaVersion = 1
+    updatedAt = TablaCore.ID.now
+    let counts = Dictionary(
+      grouping: library.all(.tabs).filter { $0["state"] == 0 },
+      by: { $0["spaceId"]?.stringValue ?? "" })
+    spaces = library.spaces().map { s in
+      Destination(
+        s, count: counts[s.id]?.count ?? 0,
+        group: s.groupId.flatMap { library.get(.spaceGroups, $0)?["title"]?.stringValue })
+    }
+  }
+}
+public struct IntakeQueue: Sendable {
+  public let root: URL
+  public init(root: URL) { self.root = root }
+  public var index: URL { root.appending(path: "spaces-index.json") }
+  private var pending: URL { root.appending(path: "pending-share.json") }
+  private func folder(_ failed: Bool) -> URL {
+    root.appending(path: failed ? "intake-failed" : "intake")
+  }
+  private func file(_ item: ShareIntakeItem, _ failed: Bool) throws -> URL {
+    guard item.id.wholeMatch(of: /[0-7][0-9A-HJKMNP-TV-Z]{25}/) != nil else {
+      throw CocoaError(.fileReadCorruptFile)
+    }
+    return folder(failed).appending(path: item.id + ".json")
+  }
+  // Coordinate the verification too, so a foreground drain cannot unlink a just-written record.
+  private func coordinated<T>(_ url: URL, _ body: (URL) throws -> T) throws -> T {
+    var failure: NSError?
+    var result: Result<T, Error>?
+    NSFileCoordinator().coordinate(writingItemAt: url, options: [], error: &failure) { u in
+      result = Result { try body(u) }
+    }
+    if let failure { throw failure }
+    guard let result else { throw CocoaError(.fileWriteUnknown) }
+    return try result.get()
+  }
+  private func put(_ data: Data, _ url: URL) throws {
+    try FileManager.default.createDirectory(
+      at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try coordinated(url) { u in
+      #if os(iOS)
+        try data.write(to: u, options: [.atomic, .completeFileProtection])
+      #else
+        try data.write(to: u, options: .atomic)
+      #endif
+      guard try Data(contentsOf: u) == data else { throw CocoaError(.fileWriteUnknown) }
+    }
+  }
+  public func save(_ item: ShareIntakeItem, failed: Bool = false) throws {
+    try put(JSON.encode(item), file(item, failed))
+  }
+  public func remove(_ item: ShareIntakeItem, failed: Bool = false) throws {
+    try coordinated(file(item, failed)) { try FileManager.default.removeItem(at: $0) }
+  }
+  public func items(failed: Bool = false) throws -> [ShareIntakeItem] {
+    let dir = folder(failed)
+    guard FileManager.default.fileExists(atPath: dir.path) else { return [] }
+    return try FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)
+      .filter { $0.pathExtension == "json" }.map { url in
+        let item = try JSON.decode(ShareIntakeItem.self, from: Data(contentsOf: url))
+        guard try file(item, failed).lastPathComponent == url.lastPathComponent else {
+          throw CocoaError(.fileReadCorruptFile)
+        }
+        return item
+      }.sorted { $0.createdAt < $1.createdAt }
+  }
+  public func handoff(_ link: String) throws { try put(JSON.encode(link), pending) }
+  public func takeShare() throws -> String? {
+    guard FileManager.default.fileExists(atPath: pending.path) else { return nil }
+    return try coordinated(pending) { u in
+      let link = try JSON.decode(String.self, from: Data(contentsOf: u))
+      try FileManager.default.removeItem(at: u)
+      return link
+    }
+  }
+}

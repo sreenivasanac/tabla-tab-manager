@@ -1,0 +1,94 @@
+import Foundation
+import TablaCore
+import TablaIntake
+import Observation
+
+struct Disk:Codable {
+ var library=Library(deviceId:ID.next(),profileLabel:"iPhone")
+ var drained=[String]()
+ var cursor="0",storeID:String?,origin:String?
+ var sent=[String:String]()
+ var sample:SyncItem?
+ var locked=false
+ var folderSent=[String:String]()
+ var folderID:String?
+}
+@Observable @MainActor public final class Store {
+ let file:URL
+ var disk:Disk
+ var epoch=0
+ var running=false
+ public var library:Library{disk.library}
+ public var locked:Bool{disk.locked}
+ public var encrypted:Bool{disk.sample != nil}
+ public var origin:String?{disk.origin}
+ public init(root:URL)throws{
+ file=root.appending(path:"phone.json")
+ disk=FileManager.default.fileExists(atPath:file.path) ? try JSON.decode(Disk.self,from:Data(contentsOf:file)):Disk()
+ }
+ // A failed disk write leaves the previous library, cursor and receipts together.
+ func commit(_ next:Disk)throws{
+ try JSON.encode(next).write(to:file,options:.atomic)
+ disk=next
+ }
+ public func configure(_ server:Server?)throws{
+ epoch+=1
+ var next=disk
+ next.origin=server?.origin;next.cursor="0";next.storeID=nil;next.sent=[:]
+ try commit(next)
+ }
+ static func edit(_ lib:inout Library,_ store:EntityStore,_ id:String,_ fields:[String:JSONValue])throws{
+ var clock=HLCClock(deviceId8:lib.deviceId8,seed:lib.libraryHlc)
+ let stamp=clock.tick(now:ID.now)
+ var row=lib.get(store,id) ?? [:]
+ var clocks=row["fieldHlcs"]?.objectValue ?? [:]
+ for (k,v) in fields{row[k]=ShareKey.clean(v);clocks[k] = .string(stamp)}
+ row["fieldHlcs"] = .object(clocks);row["id"] = .string(id);row["hlc"] = .string(stamp)
+ lib.apply([try SyncItem(store:store,fields:row)])
+ }
+ public func patch(_ store:EntityStore,_ id:String,_ fields:[String:JSONValue])throws{
+ var next=disk
+ guard next.library.get(store,id) != nil else{throw Issue.missing}
+ try Self.edit(&next.library,store,id,fields)
+ try commit(next)
+ }
+ public func reorder(_ ids:[String])throws{
+ var next=disk
+ for (i,id) in ids.enumerated(){try Self.edit(&next.library,.tabs,id,["order":.int(Int64(i))])}
+ try commit(next)
+ }
+ @discardableResult public func create(_ title:String,color:String="blue",kind:String="work",links:[(String,String)]=[])throws->String{
+ let id=ID.next(),now=ID.now
+ var next=disk
+ try Self.edit(&next.library,.spaces,id,["title":.string(title),"state":0,"groupId":.null,"color":.string(color),"order":.int(now),"isTemporary":false,"spaceKind":.string(kind),"spaceKindSource":"user","koshaSyncEnabled":false,"createdAt":.int(now)])
+ for (i,link) in links.enumerated(){try Self.add(&next.library,ShareIntakeItem(url:link.0,title:link.1,target:id),order:i)}
+ try commit(next)
+ return id
+ }
+ static func add(_ library:inout Library,_ item:ShareIntakeItem,order:Int)throws{
+ guard item.schemaVersion==1,URLKeys.canOpenOnPhone(item.url) else{throw Issue.invalid}
+ guard let state=library.get(.spaces,item.targetSpaceId)?["state"]?.intValue,state != 2 else{throw Issue.missing}
+ let url=item.url
+ try edit(&library,.tabs,item.id,["state":0,"spaceId":.string(item.targetSpaceId),"title":.string(String(item.title.prefix(2048))),"url":.string(url),"strictUrlKey":.string(URLKeys.strict(url)),"looseUrlKey":.string(URLKeys.loose(url)),"order":.int(Int64(order)),"pinned":false,"pinnedScope":"window","keepRunning":false])
+ }
+ public func accept(_ item:ShareIntakeItem)throws{
+ guard !disk.drained.contains(item.id),library.get(.tabs,item.id)==nil else{return}
+ var next=disk
+ try Self.add(&next.library,item,order:Int(ID.now))
+ next.drained=Array((next.drained+[item.id]).suffix(500))
+ try commit(next)
+ }
+ public func drain(_ q:IntakeQueue)throws{
+ for var item in try q.items(){
+ do{try accept(item)}catch let error as Issue{
+ item.lastError=error.localizedDescription
+ try q.save(item,failed:true)
+ }
+ try q.remove(item)
+ }
+ try index(q)
+ }
+ public func index(_ q:IntakeQueue)throws{
+ try JSON.encode(SpacesIndex(library)).write(to:q.index,options:.atomic)
+ }
+}

@@ -1,0 +1,22 @@
+[
+  [
+    "HTTPS://WWW.Example.org:443/a///?z=2&utm_source=test&a=b+c#top",
+    "https://www.example.org/a?z=2&utm_source=test&a=b+c",
+    "example.org/a?a=b%20c&z=2"
+  ],
+  [
+    "https://bücher.de/#/books",
+    "https://xn--bcher-kva.de#/books",
+    "xn--bcher-kva.de#/books"
+  ],
+  [
+    "https://mail.google.com/mail/#inbox",
+    "https://mail.google.com/mail#inbox",
+    "mail.google.com/mail#inbox"
+  ],
+  [
+    "chrome://settings/",
+    "chrome://settings",
+    "chrome://settings"
+  ]
+]
