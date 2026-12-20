@@ -380,3 +380,20 @@ let baking = AISpace(id: "baking", title: "Baking", tabs: [tab("b1", "Bread flou
         #expect(!KeychainStore.has(account, service: service))
     }
 }
+
+@Suite struct OnDeviceEmbedder {
+    @Test func aTitleLongerThanTheModelReadsIsEmbeddedNotCrashedOn() async throws {
+        let embedder = NLContextualEmbedder()
+        // The model's files are fetched by macOS on demand; without them there is nothing to check here.
+        guard embedder.isAvailable else { return }
+        let long = "Lamport timestamps " + String(repeating: "and hybrid logical clocks ", count: 80) // about 2,000 characters
+        let vectors = try #require(await embedder.embed([long, "Sourdough starter", ""]))
+        #expect(vectors.count == 3)
+        #expect(vectors[0].count == vectors[1].count && vectors[0].count > 0)
+        #expect(abs(Vector.dot(vectors[0], vectors[0]) - 1) < 0.001) // unit length
+        #expect(vectors[2].allSatisfy { $0 == 0 }) // nothing to embed
+        // Texts about the same thing are closer than texts about different things.
+        let more = try #require(await embedder.embed(["Vector clocks and causal ordering in distributed systems", "Bread flour protein content for baking"]))
+        #expect(Vector.cosine(vectors[0], more[0]) > Vector.cosine(vectors[0], more[1]))
+    }
+}

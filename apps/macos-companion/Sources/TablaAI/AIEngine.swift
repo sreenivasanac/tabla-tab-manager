@@ -239,6 +239,8 @@ public actor AIEngine: AIProviding {
             for (i, vector) in zip(batch, fresh) { cache.set(keysOf[i], vector) }
             next += batch.count
             embedded[profile] = docs.count - missing.count + next
+            // Kept as it goes, so quitting part-way through a large library does not start it over.
+            if (next / Self.embedBatch) % 16 == 0, let file = cacheFile(profile) { try? cache.write(to: file, keeping: Set(keysOf)) }
         }
         indexes[profile] = HybridIndex(docs: docs, vectors: keysOf.map { cache.entries[$0] ?? [] })
         if let file = cacheFile(profile) { try? cache.write(to: file, keeping: Set(keysOf)) }

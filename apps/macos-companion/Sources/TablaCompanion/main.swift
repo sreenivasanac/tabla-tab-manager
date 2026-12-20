@@ -98,11 +98,12 @@ if arguments.contains("--serve") {
     let core = makeCore()
     let server = try SocketServer(path: Tabla.socketPath(), core: core)
     server.start()
-    await core.warmUp()
     out("serving \(Tabla.socketPath())")
+    // Cached libraries are indexed in the background: a browser can connect straight away.
+    Task { await core.warmUp() }
     signal(SIGTERM, SIG_IGN)
     let stop = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
-    stop.setEventHandler { Task { await core.flush(); server.stop(); exit(0) } }
+    stop.setEventHandler { Task { await core.saveAll(); server.stop(); exit(0) } }
     stop.resume()
     while true { try await Task.sleep(for: .seconds(60)); await core.tick() }
 }

@@ -361,7 +361,15 @@ public actor CompanionCore {
         changeHandler?()
     }
 
-    /// Writes everything pending to disk now (before quitting, and in tests).
+    /// Writes every profile's library and bookkeeping to disk now. Quick: what quitting waits for.
+    public func saveAll() {
+        for id in Array(profiles.keys) {
+            profiles[id]?.save?.cancel()
+            saveNow(id)
+        }
+    }
+
+    /// Writes everything pending to disk and brings the search index up to date (tests).
     public func flush() async {
         for id in Array(profiles.keys) {
             profiles[id]?.save?.cancel()

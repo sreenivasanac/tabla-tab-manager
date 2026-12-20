@@ -12,6 +12,16 @@ Taken from the running extension with made-up demo data.
 |---|---|---|
 | ![Tabla's Home Tab in the dark Workona Slate theme: sidebar with Open and Spaces, and the Tabs card of the current space](docs/screenshots/home-populated-dark-1440.png) | ![The same screen in the light theme](docs/screenshots/home-populated-light-1440.png) | ![Tabla at 390 px, as it appears in the browser side panel](docs/screenshots/sidepanel-dark-390.png) |
 
+Phase 2, from the running extension with a scripted stand-in for the Mac app, and from the companion's own `--shot` mode:
+
+| Reorganize preview | Search by meaning | Settings, AI & Integrations |
+|---|---|---|
+| ![The reorganize preview: two proposed moves grouped by the existing space each tab would go to, each with a checkbox and a one-line reason](docs/screenshots/phase2/reorganize-ready-dark-1440.png) | ![Universal search finding a tab titled Lamport timestamps and HLC for the query distributed clock ordering, marked "by meaning", with a Hybrid badge](docs/screenshots/phase2/search-hybrid-dark-1440.png) | ![The AI & Integrations settings with the Mac app connected: Apple Intelligence, semantic search and native backups, folder sync off, and the Kosha section](docs/screenshots/phase2/settings-connected-dark-1440.png) |
+
+| Companion menu bar | Approval for an MCP change | API keys |
+|---|---|---|
+| ![The Tabla Companion popover listing connected browsers, what this Mac can do, the last backup and folder sync](docs/screenshots/phase2/companion-popover.png) | ![The approval window: an MCP client wants to move tabs and archive a space, with a countdown and Approve and Decline buttons](docs/screenshots/phase2/companion-approval.png) | ![The API keys window, where optional Claude and Jev keys are saved to the Keychain](docs/screenshots/phase2/companion-api-keys.png) |
+
 ## What it does
 
 - One Space per window. A pinned Home Tab at the far left of each window shows the Space's tabs; the browser side panel is available as an alternative.
@@ -37,11 +47,13 @@ Without a Mac, you can save your own Anthropic or TypeSafe Jev key in Settings, 
 
 Checked in this repository:
 
-- 232 unit tests (`pnpm test`: 42 schema + 190 extension) run the engine against an in-memory browser: first run, browser restart and extension reload recovery, window close and whole-browser quit, both switch modes, the tab-loss guard, undo, snapshots, import, backup and search.
-- 19 tests (`pnpm test:e2e`) drive the built extension in Chromium: adoption, 40-tab switches in both modes, a real browser restart, backup and restore into a new profile, the keyboard palette and the themes.
+- 337 unit tests (`pnpm test`: 55 schema + 282 extension) run the engine against an in-memory browser: first run, browser restart and extension reload recovery, window close and whole-browser quit, both switch modes, the tab-loss guard, undo, snapshots, import, backup and search; and, for Phase 2, the chunked bridge client, a change from another device arriving in a Space that is open, the Kosha mirror's rules, which AI provider may do what, and that a key is never saved without the site permission.
+- 85 Swift tests (`swift test` in `apps/macos-companion`): the same golden fixtures and clock vectors as the TypeScript side, a 5 MB library sent through the real `tabla-bridge` binary with a disconnect in the middle, two browser profiles kept apart, folder sync between two devices, the 14-day backup retention, prompt sizing and the on-device model's error cases, hybrid search ranking, and every MCP tool and approval state over the socket and over stdio.
+- 22 tests (`pnpm test:e2e`) drive the built extension in Chromium: adoption, 40-tab switches in both modes, a real browser restart, backup and restore into a new profile, the keyboard palette and the themes; the Phase 2 screens against a scripted Native Messaging host; and one against the real bridge and companion (a 5 MB library verified by checksum, a change over 1 MiB coming back, and the companion being stopped and started again). That last one is skipped when the Swift binaries have not been built.
 - Measured in Chromium on an Apple Silicon Mac with 608 Spaces and 6,729 tabs: import 0.28–0.39 s, search open to first result 56–96 ms, warm search p95 3.2–7.3 ms, sidebar scroll 60–61 fps. A 40-tab to 40-tab switch takes about 0.9 s, including a 0.4 s settle.
+- On-device AI, measured on the same Mac (macOS 26.7): naming a 60-tab Space 3.3 s, Work or Knowledge 0.8–1.0 s, proposing a reorganization of 60 tabs 23–26 s. Cost: none.
 
-Not yet verified in live hardware: the side panel inside Chrome's real panel frame, Split View restoration on Chrome 155+ (covered on fake browser only), and browser-level shortcuts on a real Comet keyboard.
+Not yet verified in live hardware: the side panel inside Chrome's real panel frame, Split View restoration on Chrome 155+ (covered on fake browser only), and browser-level shortcuts on a real Comet keyboard. For Phase 2: the companion installed in `/Applications` and signed with a Developer ID, the browser's permission prompt when a key is saved (a test browser cannot click it), the approval window clicked by hand, iCloud Drive as the sync folder, and a real Kosha server, which must first be updated to accept `source: "tabla"` (until then Settings shows "This Kosha server does not accept Tabla yet").
 
 ## Quick start
 

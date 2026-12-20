@@ -43,8 +43,10 @@ public final class NLContextualEmbedder: TextEmbedder, @unchecked Sendable {
                 // One vector per text: the mean of its token vectors.
                 var sum = [Double](repeating: 0, count: model.dimension)
                 var count = 0
-                if let result = try? model.embeddingResult(for: String(text.prefix(512)), language: nil) {
-                    result.enumerateTokenVectors(in: text.startIndex..<text.endIndex) { vector, _ in
+                // Long titles are cut to what the model reads; the range walked is that same clipped string's.
+                let clipped = String(text.prefix(512))
+                if let result = try? model.embeddingResult(for: clipped, language: nil) {
+                    result.enumerateTokenVectors(in: clipped.startIndex..<clipped.endIndex) { vector, _ in
                         for i in 0..<min(sum.count, vector.count) { sum[i] += vector[i] }
                         count += 1
                         return true
