@@ -85,15 +85,22 @@ function ServerBody({ s, savedSeq, now, on }: { s: ServerSyncView; savedSeq?: nu
   const [token, setToken] = useState('');
   const prevSavedSeq = useRef(savedSeq);
   const prevTokenSaved = useRef(s.tokenSaved);
+  const submittedToken = useRef('');
   // The address shown follows what is saved until the person types a different one; a token draft
-  // clears when credentials are saved (here or in another view), never on a background sync.
+  // clears only if it still matches what was submitted (or was saved elsewhere), never on a background sync.
   useEffect(() => { setUrl(s.url); }, [s.url]);
   useEffect(() => {
     const savedHere = savedSeq !== prevSavedSeq.current;
     const savedElsewhere = !prevTokenSaved.current && s.tokenSaved;
     prevSavedSeq.current = savedSeq;
     prevTokenSaved.current = s.tokenSaved;
-    if (savedHere || savedElsewhere) setToken('');
+    if (savedHere) {
+      const submitted = submittedToken.current;
+      submittedToken.current = '';
+      setToken((cur) => (cur === submitted ? '' : cur));
+    } else if (savedElsewhere) {
+      setToken('');
+    }
   }, [savedSeq, s.tokenSaved]);
   const notes: Partial<Record<ServerState, ReactNode>> = {
     offline: <>Could not reach {host(s.url)}. Changes stay on this device and sync when it is back.</>,
@@ -117,7 +124,7 @@ function ServerBody({ s, savedSeq, now, on }: { s: ServerSyncView; savedSeq?: nu
         </div>
       )}
       <div className="btnrow">
-        <button className="btn primary" disabled={!busy && !s.tokenSaved && !token.trim()} {...held(busy, () => on?.saveServer?.(url, token))}>{s.state === 'testing' ? <><span className="spin" />Testing connection…</> : 'Save and test'}</button>
+        <button className="btn primary" disabled={!busy && !s.tokenSaved && !token.trim()} {...held(busy, () => { submittedToken.current = token; on?.saveServer?.(url, token); })}>{s.state === 'testing' ? <><span className="spin" />Testing connection…</> : 'Save and test'}</button>
         {s.tokenSaved && <button className="btn" disabled={!busy && s.state === 'locked'} {...held(busy, () => on?.syncNow?.('server'))}>{s.state === 'syncing' ? <><span className="spin" />Syncing…</> : <><Icon name="refresh" sm />Sync now</>}</button>}
         {s.tokenSaved && <button className="btn ghost" {...held(busy, () => on?.disconnectServer?.())}>Disconnect</button>}
         {s.lastSyncedAt && <span className="hint num">{synced(s.lastSyncedAt, now)}</span>}

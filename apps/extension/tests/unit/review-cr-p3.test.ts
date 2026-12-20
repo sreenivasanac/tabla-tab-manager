@@ -236,6 +236,29 @@ describe('CodeRabbit review, Phase 3', () => {
     expect(JSON.stringify(await w.engine.lib.getMeta('shares'))).not.toContain('SECRET999');
   });
 
+  it('a Drive disconnect is not cancelled by an unrelated server change bumping sessionEpoch', async () => {
+    const drive = new FakeDrive();
+    const w = await device(new FakeSyncServer(), { connect: false });
+    await connectDrive(w, drive);
+    const realClear = w.engine.lib.clearPushed.bind(w.engine.lib);
+    let bumped = false;
+    w.engine.lib.clearPushed = async (backends, stores) => {
+      if (!bumped && backends.includes('gdrive')) {
+        bumped = true;
+        w.engine.sync.sessionEpoch += 1;
+      }
+      return realClear(backends, stores);
+    };
+    try {
+      await rpc(w.engine, { type: 'SYNC_CONFIGURE_GDRIVE', action: 'disconnect' });
+    } finally {
+      w.engine.lib.clearPushed = realClear;
+    }
+    expect(bumped).toBe(true);
+    expect((await syncView(w)).drive.state).toBe('unset');
+    expect((await w.engine.lib.getMeta<any>('syncSecrets'))?.gdriveAccessToken).toBeUndefined();
+  });
+
   it('a Drive sign-in that finishes after Drive was disconnected leaves no token behind', async () => {
     const drive = new FakeDrive();
     const w = await device(new FakeSyncServer(), { connect: false });

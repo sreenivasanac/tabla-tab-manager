@@ -241,7 +241,7 @@
     // back on the same control (matched by data-focus), or on the heading when that control is
     // gone, so a keyboard user is never thrown back to the top of the page.
     var prevPc = themeOnly ? document.getElementById('pc') : null;
-    var savedPc = prevPc ? { value: prevPc.value, start: prevPc.selectionStart, end: prevPc.selectionEnd } : null;
+    var savedPc = prevPc ? { value: prevPc.value, start: prevPc.selectionStart, end: prevPc.selectionEnd, dir: prevPc.selectionDirection } : null;
     var active = document.activeElement;
     var had = focusOwed || (!!active && app.contains(active));
     var keep = active && active.getAttribute ? active.getAttribute('data-focus') : null;
@@ -250,7 +250,7 @@
       var nextPc = document.getElementById('pc');
       if (nextPc) {
         nextPc.value = savedPc.value;
-        try { if (savedPc.start !== null && savedPc.end !== null) nextPc.setSelectionRange(savedPc.start, savedPc.end); } catch (e) { /* ignored */ }
+        try { if (savedPc.start !== null && savedPc.end !== null) nextPc.setSelectionRange(savedPc.start, savedPc.end, savedPc.dir || undefined); } catch (e) { /* ignored */ }
       }
     }
     if (had) {

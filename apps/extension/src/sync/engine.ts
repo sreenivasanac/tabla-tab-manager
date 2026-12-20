@@ -88,6 +88,8 @@ export class SyncEngine {
   private started = false;
   /** Bumped whenever a destination, its account or the encryption setting changes. Work begun before is dropped when it returns. */
   sessionEpoch = 0;
+  /** Bumped only by Drive connect/disconnect requests, so an unrelated server change never cancels a Drive disconnect. */
+  private driveConfigEpoch = 0;
   /** Tests lower this; production derives keys with the full count. */
   pbkdf2Iterations = E2E_PBKDF2_ITERATIONS;
   driveApiBase = GDRIVE_API_BASE;
@@ -869,8 +871,9 @@ export class SyncEngine {
       const clean = value === undefined || value instanceof CryptoKey ? null : deep(value);
       if (clean !== null) { await this.e.lib.setMeta(key, clean); cleaned += 1; }
     }
-    // The Kosha mirror holds its queue and log in memory, and share summaries live here: reload the cleaned copies.
-    this.shares = (await this.e.lib.getMeta<StoredShare[]>('shares')) ?? [];
+    // The Kosha mirror holds its queue and log in memory; redact share summaries in place without overwriting concurrent adds.
+    const cleanedShares = deep(this.shares);
+    if (cleanedShares !== null) this.shares = cleanedShares;
     await this.e.integrations.kosha.load();
     return cleaned;
   }
@@ -975,13 +978,14 @@ export class SyncEngine {
 
   private async configureDrive(action: 'connect' | 'disconnect', clientId?: string): Promise<SyncView> {
     this.drive = undefined;
-    const epoch = (this.sessionEpoch += 1);
+    const driveEpoch = (this.driveConfigEpoch += 1);
+    this.sessionEpoch += 1;
     if (action === 'disconnect') {
       // The next connection may be another Google account behind the same client ID: nothing is assumed held there.
       await this.forgetDestination('gdrive');
       delete this.cursors.gdrive;
       await this.e.lib.setMeta('syncCursors', this.cursors);
-      if (epoch !== this.sessionEpoch) return this.view();
+      if (driveEpoch !== this.driveConfigEpoch) return this.view();
       this.config = { ...this.config, gdriveEnabled: false };
       const { gdriveAccessToken: _token, gdriveTokenExpiresAt: _until, ...rest } = this.secrets;
       this.secrets = rest;
@@ -989,7 +993,7 @@ export class SyncEngine {
       const id = (clientId ?? this.config.gdriveClientId).trim();
       if (!/^[\w.-]+\.apps\.googleusercontent\.com$/.test(id)) throw new RpcError('BAD_REQUEST', 'Paste the OAuth client ID from Google Cloud. It ends in .apps.googleusercontent.com.');
       if (!(await this.e.p.hasOriginPermission(`${this.driveApiBase}/*`))) throw new RpcError('PERMISSION_MISSING', 'Tabla needs your permission to reach Google Drive.');
-      if (epoch !== this.sessionEpoch) return this.view();
+      if (driveEpoch !== this.driveConfigEpoch) return this.view();
       // Signing in may reach another Google account, behind this client ID or another: which one
       // cannot be told. So nothing is assumed held there, no cursor is kept, and this device's
       // files there are rewritten in the form it sends now.
@@ -997,19 +1001,22 @@ export class SyncEngine {
       delete this.cursors.gdrive;
       this.driveForm = undefined;
       await this.e.lib.setMetaMany({ syncCursors: this.cursors, syncDriveForm: undefined });
-      if (epoch !== this.sessionEpoch) return this.view();
+      if (driveEpoch !== this.driveConfigEpoch) return this.view();
       this.config = { ...this.config, gdriveClientId: id, gdriveEnabled: true };
       this.rt.gdrive.testing = true;
       this.e.scheduleEmit();
       try { await this.signIn(true); } catch (err) {
-        if (err instanceof StaleSession || epoch !== this.sessionEpoch) throw new RpcError('UNAVAILABLE', 'Google sign-in was superseded by a newer connection.');
+        if (err instanceof StaleSession || driveEpoch !== this.driveConfigEpoch) {
+          if (driveEpoch === this.driveConfigEpoch) this.rt.gdrive.testing = false;
+          throw new RpcError('UNAVAILABLE', 'Google sign-in was superseded. Try again.');
+        }
         this.config = { ...this.config, gdriveEnabled: false };
         this.rt.gdrive.testing = false;
         await this.e.lib.setMeta('syncConfig', this.config);
         throw new RpcError('UNAVAILABLE', err instanceof SyncAuthError ? 'Google sign-in did not finish. Try again.' : 'Google sign-in failed.');
       }
     }
-    if (epoch !== this.sessionEpoch) return this.view();
+    if (driveEpoch !== this.driveConfigEpoch) return this.view();
     await this.e.lib.setMeta('syncConfig', this.config);
     await this.e.lib.setMeta('syncSecrets', this.secrets);
     Object.assign(this.rt.gdrive, { error: undefined, message: undefined, failures: 0, serverErrors: 0, notBefore: 0 });
