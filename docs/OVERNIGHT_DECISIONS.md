@@ -238,9 +238,21 @@ Run `d42538b1d2807f816749cf5f3f194bdb`, branch `t3/phase-3-sync-share-server-1`.
 - **The sidebar footer shows the sync cue in place of the backup line** once a destination is set up. The backup line returns there when a backup needs attention, and is always in the profile menu.
 - **`rand 0.10`, `argon2 0.6`, `sqlx 0.9`, `axum 0.8`** as planned; `tower-http` was not needed (headers and the request log are 20 lines of middleware).
 
+### Changed in review round 1
+
+- **A destination that changes starts clean.** Another server, another token on it, or a Drive disconnect drops the "held there" marks, the quarantine and any lock that destination caused, so everything is owed to the new one and a lock never outlives the server that caused it.
+- **A merge checks its session under the commit lock** and writes the cursor in the same transaction, so a server disconnected while a merge waited merges nothing.
+- **A push without a cursor has seen nothing** (the server treats it as cursor 0), so it cannot overwrite another device's row.
+- **A device rewrites other devices' items only during its own encryption switch.** Two devices that disagree no longer rewrite each other for ever. Turning encryption off is still per device: a device left on keeps sending ciphertext, which the others can read. A library-wide setting would need a new synced record and was not added.
+- **A switch is not finished while an item is set aside**, and this device's Drive files are rewritten (snapshot in the new form, empty ops file) so no readable line stays under the encrypted ones. Other devices' Drive files change when those devices switch.
+- **Share links are bound to the server that issued them**; hosts of servers used earlier keep losing their link keys; a disconnected self-hosted server is no longer trusted and its page script is unregistered.
+- **Importing from a share page needs a real click** on the page's import button (`isTrusted`), one import per click.
+- **A rejected token or a lost Google sign-in is not retried** by edits or the alarm until the person acts; a wait the server asked for survives an edit.
+- **A restored backup** whose merge leaves an entity's clock unchanged is owed to every destination again and reaches the Mac app.
+
 ### Verified in this build step (this Mac)
 
-- `pnpm -r typecheck` clean; `pnpm -r test` 62 schema + 391 extension; `cargo test` 23; `swift test` 114.
+- `pnpm -r typecheck` clean; `pnpm -r test` 62 schema + 412 extension; `cargo test` 24; `swift test` 114.
 - `pnpm test:e2e` including three tests that run the built extension against the built server on `localhost` with a throwaway database: two browser profiles syncing, encryption switched on from Settings (the server's rows checked with `sqlite3` for plaintext), a share created from the Space menu, opened at 390 and 1440 px in Dark and Light, imported with one click, a forged-origin import refused, the link revoked, the passcode page and its limit, and the `.tabla-share.json` fallback in a browser without Tabla.
 - 9 server rules and 20 extension rules were each broken on purpose and the tests failed as expected (two gaps found this way were closed with new tests).
 - Cost: $0.00.
