@@ -514,7 +514,7 @@ export function Overlays() {
     case 'prompt': return <Prompt o={o} />;
     case 'confirm': return <Confirm o={o} />;
     case 'history': return <History />;
-    case 'settings': return <Settings initialTab={o.tab} focusLog={o.focusLog} />;
+    case 'settings': return <Settings initialTab={o.tab} focusLog={o.focusLog} request={o} />;
     case 'reorganize': return <ReorganizeModal spaceId={o.spaceId} mode={o.mode} />;
     case 'share': return <ShareModal key={o.spaceId} spaceId={o.spaceId} />;
     case 'import': return <ImportWizard />;

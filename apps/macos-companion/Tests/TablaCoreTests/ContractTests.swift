@@ -53,6 +53,20 @@ import Testing
         body["schemaVersion"] = 1
         body["items"] = [["entityType": "space", "entityId": "x", "hlc": "1766000000000:0000:dev00001", "state": 0, "encrypted": true, "payload": ["v": 99]]]
         #expect(throws: (any Error).self) { try JSON.decode(SyncEnvelope.self, from: JSON.encode(JSONValue.object(["kind": "push", "body": .object(body)]))) }
+        // Missing items in push or pullResponse is refused, while an explicit empty array is accepted.
+        body.removeValue(forKey: "items")
+        #expect(throws: EntityDecodingError.self) { try JSON.decode(SyncEnvelope.self, from: JSON.encode(JSONValue.object(["kind": "push", "body": .object(body)]))) }
+        let emptyPull: JSONValue = ["kind": "pullResponse", "body": ["schemaVersion": 1, "serverCursor": "0", "hasMore": false, "isEmptyStore": true, "items": []]]
+        #expect(try JSON.decode(SyncEnvelope.self, from: JSON.encode(emptyPull)).items.isEmpty)
+        let missingPullItems: JSONValue = ["kind": "pullResponse", "body": ["schemaVersion": 1, "serverCursor": "0", "hasMore": false, "isEmptyStore": true]]
+        #expect(throws: EntityDecodingError.self) { try JSON.decode(SyncEnvelope.self, from: JSON.encode(missingPullItems)) }
+        // pushResponse validates its own fields without requiring items.
+        let validPushResp: JSONValue = ["kind": "pushResponse", "body": ["accepted": 0, "serverCursor": "1", "rejected": [], "conflicts": []]]
+        #expect(try JSON.decode(SyncEnvelope.self, from: JSON.encode(validPushResp)).kind == "pushResponse")
+        let emptyPushResp: JSONValue = ["kind": "pushResponse", "body": [:]]
+        #expect(throws: EntityDecodingError.self) { try JSON.decode(SyncEnvelope.self, from: JSON.encode(emptyPushResp)) }
+        let badRejectedPushResp: JSONValue = ["kind": "pushResponse", "body": ["accepted": 0, "serverCursor": "1", "rejected": [["entityType": "tab", "entityId": "T1", "hlc": "bad", "code": "invalid", "message": "x"]], "conflicts": []]]
+        #expect(throws: EntityDecodingError.self) { try JSON.decode(SyncEnvelope.self, from: JSON.encode(badRejectedPushResp)) }
     }
 
     @Test func encryptedPayloadRoundTripsAndDecryptsToTheVectorPlaintext() throws {
@@ -93,6 +107,13 @@ import Testing
         #expect(try roundTrip(JSON.decode(ShareBundle.self, from: JSON.encode(JSONValue.object(bundle)))) == .object(bundle))
         bundle["schemaVersion"] = 2
         #expect(throws: EntityDecodingError.self) { try JSON.decode(ShareBundle.self, from: JSON.encode(JSONValue.object(bundle))) }
+        bundle["schemaVersion"] = 1
+        var badDesc = bundle
+        badDesc["description"] = 123
+        #expect(throws: EntityDecodingError.self) { try JSON.decode(ShareBundle.self, from: JSON.encode(JSONValue.object(badDesc))) }
+        var badExp = bundle
+        badExp["expiresAt"] = "tomorrow"
+        #expect(throws: EntityDecodingError.self) { try JSON.decode(ShareBundle.self, from: JSON.encode(JSONValue.object(badExp))) }
     }
 
     @Test func koshaEnvelopeRoundTripsAndRefusesAShareKey() throws {

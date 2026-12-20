@@ -139,6 +139,8 @@ public struct ShareBundle: Codable, Sendable, Equatable {
         raw = try [String: JSONValue](from: decoder)
         guard raw["schemaVersion"]?.intValue == Tabla.schemaVersion else { throw EntityDecodingError("Unknown share schema version") }
         guard raw["shareId"]?.stringValue != nil, raw["title"]?.stringValue != nil, raw["createdAt"]?.doubleValue != nil, let spaces = raw["spaces"]?.arrayValue else { throw EntityDecodingError("A share needs shareId, title, createdAt and spaces") }
+        if let desc = raw["description"], desc.stringValue == nil { throw EntityDecodingError("Share description must be a string") }
+        if let exp = raw["expiresAt"], exp.doubleValue == nil { throw EntityDecodingError("Share expiresAt must be a number") }
         for space in spaces {
             guard space["title"]?.stringValue != nil, let color = space["color"]?.stringValue, ShareBundle.colors.contains(color), let tabs = space["tabs"]?.arrayValue else { throw EntityDecodingError("A shared space needs a title, a colour and tabs") }
             guard tabs.allSatisfy({ $0["title"]?.stringValue != nil && $0["url"]?.stringValue != nil }) else { throw EntityDecodingError("A shared tab needs a title and an address") }
@@ -166,14 +168,52 @@ public struct SyncEnvelope: Codable, Sendable, Equatable {
         try validate()
     }
 
+    private static let rejectionCodes: Set<String> = ["invalid", "too_large", "schema", "conflict"]
+
+    private static func validateItem(_ item: SyncItem) throws {
+        guard EntityStore(syncType: item.entityType) != nil, HLC.isValid(item.hlc), (0...2).contains(item.state) else { throw EntityDecodingError("Malformed sync item") }
+        if item.encrypted { try JSON.decode(EncryptedPayload.self, from: JSON.encode(item.payload)).validate() } else if item.payload.objectValue == nil { throw EntityDecodingError("A plain sync item carries an object") }
+    }
+
     public func validate() throws {
         guard Self.kinds.contains(kind) else { throw EntityDecodingError("Unknown sync envelope kind \(kind)") }
-        if kind != "pushResponse" {
+        switch kind {
+        case "push":
             guard body["schemaVersion"]?.intValue == Tabla.schemaVersion else { throw EntityDecodingError("Unknown sync schema version") }
-            for item in try items {
-                guard EntityStore(syncType: item.entityType) != nil, HLC.isValid(item.hlc), (0...2).contains(item.state) else { throw EntityDecodingError("Malformed sync item") }
-                if item.encrypted { try JSON.decode(EncryptedPayload.self, from: JSON.encode(item.payload)).validate() } else if item.payload.objectValue == nil { throw EntityDecodingError("A plain sync item carries an object") }
+            guard body["deviceId"]?.stringValue != nil, body["batchId"]?.stringValue != nil else { throw EntityDecodingError("A sync push needs deviceId and batchId") }
+            if let cursor = body["baseServerCursor"], cursor.stringValue == nil { throw EntityDecodingError("baseServerCursor must be a string") }
+            guard let rawItems = body["items"]?.arrayValue else { throw EntityDecodingError("A sync push needs an items array") }
+            for item in try JSON.decode([SyncItem].self, from: JSON.encode(JSONValue.array(rawItems))) { try Self.validateItem(item) }
+        case "pullResponse":
+            guard body["schemaVersion"]?.intValue == Tabla.schemaVersion else { throw EntityDecodingError("Unknown sync schema version") }
+            guard body["serverCursor"]?.stringValue != nil, body["hasMore"]?.boolValue != nil, body["isEmptyStore"]?.boolValue != nil else { throw EntityDecodingError("A pull response needs serverCursor, hasMore and isEmptyStore") }
+            if let storeId = body["storeId"], storeId.stringValue == nil { throw EntityDecodingError("storeId must be a string") }
+            guard let rawItems = body["items"]?.arrayValue else { throw EntityDecodingError("A pull response needs an items array") }
+            for item in try JSON.decode([SyncItem].self, from: JSON.encode(JSONValue.array(rawItems))) { try Self.validateItem(item) }
+        case "pushResponse":
+            guard body["accepted"]?.intValue != nil, body["serverCursor"]?.stringValue != nil,
+                  let rejected = body["rejected"]?.arrayValue,
+                  let conflicts = body["conflicts"]?.arrayValue
+            else { throw EntityDecodingError("A push response needs accepted, serverCursor, rejected and conflicts") }
+            for entry in rejected {
+                guard let obj = entry.objectValue,
+                      obj["entityType"]?.stringValue != nil,
+                      obj["entityId"]?.stringValue != nil,
+                      let hlc = obj["hlc"]?.stringValue, HLC.isValid(hlc),
+                      let code = obj["code"]?.stringValue, Self.rejectionCodes.contains(code),
+                      obj["message"]?.stringValue != nil
+                else { throw EntityDecodingError("Malformed rejected entry in push response") }
             }
+            for entry in conflicts {
+                guard let obj = entry.objectValue,
+                      obj["entityType"]?.stringValue != nil,
+                      obj["entityId"]?.stringValue != nil,
+                      let rawServerItem = obj["serverItem"]
+                else { throw EntityDecodingError("Malformed conflict entry in push response") }
+                try Self.validateItem(JSON.decode(SyncItem.self, from: JSON.encode(rawServerItem)))
+            }
+        default:
+            throw EntityDecodingError("Unknown sync envelope kind \(kind)")
         }
     }
 }

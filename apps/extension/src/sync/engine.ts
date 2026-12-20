@@ -23,7 +23,7 @@ interface SyncSecrets { serverToken?: string; /** The origin the token was saved
 interface CursorRecord { cursor: string; schemaVersion: number; e2eEnabled: boolean }
 /** kind -> where (server origin, Drive folder) -> which account. A cursor is never used for another one. */
 type Cursors = Record<string, Record<string, Record<string, CursorRecord>>>;
-interface BlockedItem { entityType: string; entityId: string; hlc: string; code: string; message: string; blockedAt: number }
+interface BlockedItem { entityType: string; entityId: string; hlc: string; clockPrint?: string; code: string; message: string; blockedAt: number }
 type Blocked = Record<string, Record<string, BlockedItem>>;
 interface E2eConfig { enabled: boolean; saltB64?: string; /** A small ciphertext made with the key: a key offered later must open it. */ keyCheck?: EncryptedPayload; /** Encrypted data arrived that this device cannot read yet. */ locked?: boolean; /** The destination whose data locked sync: the lock is lifted only by unlocking, or when that destination goes. */ lockedBy?: BackendKey; /** The salt of the item that locked sync: the library it came from, which need not be the one this device set up earlier. */ lockSaltB64?: string }
 interface E2eMigration { targetEncrypted: boolean; startedAt: number; completedStores: EntityStore[] }
@@ -84,6 +84,7 @@ export class SyncEngine {
   private strikes = new Map<string, number>();
   private rt: Record<BackendKey, BackendRuntime> = { server: freshRuntime(), gdrive: freshRuntime() };
   private drive: GoogleDriveAppDataAdapter | undefined;
+  private shareBridgeWork: Promise<void> = Promise.resolve();
   private started = false;
   /** Bumped whenever a destination, its account or the encryption setting changes. Work begun before is dropped when it returns. */
   sessionEpoch = 0;
@@ -164,6 +165,7 @@ export class SyncEngine {
       fetch: (u, i) => this.e.p.fetch(u, i), apiBase: this.driveApiBase, token: (renew) => this.driveToken(renew), deviceId: this.e.lib.deviceId, label: () => this.e.profileLabel, now: () => this.e.now(), clientId: this.config.gdriveClientId,
       // Asked for by a rewrite or a fold of this device's ops. Never answered while sending is paused.
       snapshotItems: async () => { if (this.pausedByPeer()) throw new StaleSession(); return { items: await this.encodeAll(), libraryHlc: this.e.lib.libraryHlc() }; },
+      beforeWrite: () => { if (this.pausedByPeer()) throw new StaleSession(); },
     });
     return this.drive;
   }
@@ -194,11 +196,15 @@ export class SyncEngine {
   }
 
   /** The share-page content script follows the configured server: registered for it while its site is allowed, and for nothing else. */
-  async syncShareBridge(): Promise<void> {
-    const origin = this.trustedCustomOrigin();
-    const pattern = origin ? originPattern(origin) : null;
-    const matches = pattern && (await this.e.p.hasOriginPermission(pattern)) ? [`${pattern.slice(0, -2)}/s/*`] : [];
-    try { await this.e.p.registerShareBridge(matches); } catch (err) { this.e.p.log('share bridge registration failed', err); }
+  syncShareBridge(): Promise<void> {
+    const next = this.shareBridgeWork.then(async () => {
+      const origin = this.trustedCustomOrigin();
+      const pattern = origin ? originPattern(origin) : null;
+      const matches = pattern && (await this.e.p.hasOriginPermission(pattern)) ? [`${pattern.slice(0, -2)}/s/*`] : [];
+      try { await this.e.p.registerShareBridge(matches); } catch (err) { this.e.p.log('share bridge registration failed', err); }
+    });
+    this.shareBridgeWork = next.catch(() => undefined);
+    return next;
   }
 
   async refreshPermissions(): Promise<void> {
@@ -362,7 +368,7 @@ export class SyncEngine {
    *     disagree settle (on the encrypted form) instead of rewriting each other for ever. Such
    *     items are remembered: while any is known, this device pauses sending and says why.
    */
-  private async decryptAll(items: SyncItem[], from: BackendKey): Promise<{ items: SyncItem[]; owedBack: Set<string> } | null> {
+  private async decryptAll(items: SyncItem[], from: BackendKey, epoch: number): Promise<{ items: SyncItem[]; owedBack: Set<string> } | null> {
     const out: SyncItem[] = [];
     const owedBack = new Set<string>();
     // Kept per destination: what one destination holds says nothing about another.
@@ -383,11 +389,12 @@ export class SyncEngine {
         note();
       } catch (err) {
         if (!(err instanceof SyncCryptoError)) throw err;
+        this.check(epoch);
         await this.lock(item, from);
         return null;
       }
     }
-    if (peersChanged) await this.savePeers();
+    if (peersChanged) { this.check(epoch); await this.savePeers(); }
     return { items: out, owedBack };
   }
 
@@ -440,13 +447,18 @@ export class SyncEngine {
       this.check(epoch);
       if (cursor !== undefined && backend.lostData(cursor, page)) {
         // The destination holds less than it did (reset, or replaced by an empty one). Local data
-        // is never deleted for that: instead everything here is owed to it again.
+        // is never deleted for that: instead everything here is owed to it again, and any pause
+        // caused by encrypted items on the old store is cleared so the new store is read from 0.
         await this.e.lib.clearPushed([backend.key]);
+        if (this.peerEncrypted[backend.key].size > 0) {
+          this.peerEncrypted[backend.key].clear();
+          await this.savePeers();
+        }
         await this.saveCursor(backend, undefined);
         cursor = undefined;
         continue;
       }
-      const readable = await this.decryptAll(page.items, backend.key);
+      const readable = await this.decryptAll(page.items, backend.key, epoch);
       if (!readable) return false;
       // The session is checked again inside the commit, under its lock, and the cursor is written in
       // the same transaction as the merge: a destination disconnected while this waited for the lock
@@ -473,8 +485,9 @@ export class SyncEngine {
   private isDirty(key: BackendKey, store: EntityStore, entity: AnyEntity): boolean {
     const mark = entity.pushedHlcByBackend?.[key];
     if (mark !== undefined && entity.hlc <= mark) return false;
-    // Set aside until it changes: a new clock means a new item, which gets its own chance.
-    return this.blocked[key]?.[`${SYNC_TYPE[store]}/${entity.id}`]?.hlc !== entity.hlc;
+    // Set aside until it changes: a new clock or field-clock print means a new version, which gets its own chance.
+    const blocked = this.blocked[key]?.[`${SYNC_TYPE[store]}/${entity.id}`];
+    return !(blocked && blocked.hlc === entity.hlc && (blocked.clockPrint === undefined || blocked.clockPrint === clockPrint(entity)));
   }
 
   /** What is owed to a destination, deletions first, then parents before the things inside them. */
@@ -495,8 +508,8 @@ export class SyncEngine {
     return items;
   }
 
-  private async block(key: BackendKey, item: { entityType: string; entityId: string; hlc: string }, code: string, message: string): Promise<void> {
-    (this.blocked[key] ??= {})[`${item.entityType}/${item.entityId}`] = { entityType: item.entityType, entityId: item.entityId, hlc: item.hlc, code, message, blockedAt: this.e.now() };
+  private async block(key: BackendKey, item: { entityType: string; entityId: string; hlc: string }, code: string, message: string, print?: string): Promise<void> {
+    (this.blocked[key] ??= {})[`${item.entityType}/${item.entityId}`] = { entityType: item.entityType, entityId: item.entityId, hlc: item.hlc, ...(print !== undefined ? { clockPrint: print } : {}), code, message, blockedAt: this.e.now() };
     await this.e.lib.setMeta('syncBlocked', this.blocked);
   }
 
@@ -517,7 +530,7 @@ export class SyncEngine {
     for (const { store, entity } of owed) {
       const item = await this.encode(store, entity);
       const size = bytesOf(JSON.stringify(item)) + 1;
-      if (overhead + size > SYNC_PUSH_MAX_BYTES) { await this.block(backend.key, item, 'too_large', 'This item is larger than one sync request can carry.'); continue; }
+      if (overhead + size > SYNC_PUSH_MAX_BYTES) { await this.block(backend.key, item, 'too_large', 'This item is larger than one sync request can carry.', clockPrint(entity)); continue; }
       const ack: PushedAck = { store, id: entity.id, hlc: entity.hlc, clockPrint: clockPrint(entity) };
       const last = batches[batches.length - 1];
       if (last && last.bytes + size <= rt.maxBytes && last.items.length < rt.maxItems) { last.items.push(item); last.acks.push(ack); last.bytes += size; }
@@ -526,6 +539,7 @@ export class SyncEngine {
     let moved = false;
     for (const batch of batches) {
       this.check(epoch);
+      if (this.pausedByPeer()) return false;
       let res: SyncPushResponse;
       try { res = await backend.push(envelope(batch.items)); } catch (err) {
         if (!(err instanceof SyncHttpError) || err.status !== 413) throw err;
@@ -534,7 +548,7 @@ export class SyncEngine {
         // Too large for the server or a proxy on the way. One item alone is set aside; a batch is
         // tried again with half as many items, down to one, so the item at fault is found.
         // Either way the cycle stops here: what follows may depend on what was refused.
-        if (batch.items.length === 1) { await this.block(backend.key, batch.items[0]!, 'too_large', err.message); this.schedule(backend.key, SYNC_RETRY_BASE_MS); return false; }
+        if (batch.items.length === 1) { await this.block(backend.key, batch.items[0]!, 'too_large', err.message, batch.acks[0]?.clockPrint); this.schedule(backend.key, SYNC_RETRY_BASE_MS); return false; }
         rt.maxBytes = Math.max(MIN_BATCH_BYTES, Math.floor(rt.maxBytes / 2));
         rt.maxItems = Math.ceil(batch.items.length / 2);
         throw err;
@@ -555,17 +569,20 @@ export class SyncEngine {
       if (retired.length) { for (const k of retired) delete this.blocked[backend.key]![k]; await this.e.lib.setMeta('syncBlocked', this.blocked); }
       this.reportProgress();
       if (res.conflicts.length) {
-        const theirs = await this.decryptAll(res.conflicts.map((c) => c.serverItem), backend.key);
+        const theirs = await this.decryptAll(res.conflicts.map((c) => c.serverItem), backend.key, epoch);
         if (!theirs) return false;
         await this.e.applyRemoteDelta(theirs.items, { syncBackendKey: backend.key, owedBack: theirs.owedBack, guard: () => this.check(epoch) });
         moved = true;
       }
       if (res.rejected.length) {
+        const ackByKey = new Map(batch.acks.map((a) => [`${SYNC_TYPE[a.store]}/${a.id}`, a]));
         for (const r of res.rejected) {
-          const strikes = (this.strikes.get(`${backend.key}:${keyOf(r)}:${r.hlc}`) ?? 0) + 1;
-          this.strikes.set(`${backend.key}:${keyOf(r)}:${r.hlc}`, strikes);
+          const print = ackByKey.get(keyOf(r))?.clockPrint;
+          const strikeKey = `${backend.key}:${keyOf(r)}:${r.hlc}:${print ?? ''}`;
+          const strikes = (this.strikes.get(strikeKey) ?? 0) + 1;
+          this.strikes.set(strikeKey, strikes);
           // A size or schema refusal will never pass; "invalid" gets three tries; a conflict is simply pulled again.
-          if (r.code === 'too_large' || r.code === 'schema' || (r.code === 'invalid' && strikes >= SYNC_INVALID_STRIKES)) await this.block(backend.key, r, r.code, r.message);
+          if (r.code === 'too_large' || r.code === 'schema' || (r.code === 'invalid' && strikes >= SYNC_INVALID_STRIKES)) await this.block(backend.key, r, r.code, r.message, print);
         }
         this.schedule(backend.key, SYNC_RETRY_BASE_MS);
         return false;
@@ -852,7 +869,8 @@ export class SyncEngine {
       const clean = value === undefined || value instanceof CryptoKey ? null : deep(value);
       if (clean !== null) { await this.e.lib.setMeta(key, clean); cleaned += 1; }
     }
-    // The Kosha mirror holds its queue and log in memory: it reads the cleaned copies back.
+    // The Kosha mirror holds its queue and log in memory, and share summaries live here: reload the cleaned copies.
+    this.shares = (await this.e.lib.getMeta<StoredShare[]>('shares')) ?? [];
     await this.e.integrations.kosha.load();
     return cleaned;
   }
@@ -957,12 +975,13 @@ export class SyncEngine {
 
   private async configureDrive(action: 'connect' | 'disconnect', clientId?: string): Promise<SyncView> {
     this.drive = undefined;
-    this.sessionEpoch += 1;
+    const epoch = (this.sessionEpoch += 1);
     if (action === 'disconnect') {
       // The next connection may be another Google account behind the same client ID: nothing is assumed held there.
       await this.forgetDestination('gdrive');
       delete this.cursors.gdrive;
       await this.e.lib.setMeta('syncCursors', this.cursors);
+      if (epoch !== this.sessionEpoch) return this.view();
       this.config = { ...this.config, gdriveEnabled: false };
       const { gdriveAccessToken: _token, gdriveTokenExpiresAt: _until, ...rest } = this.secrets;
       this.secrets = rest;
@@ -970,6 +989,7 @@ export class SyncEngine {
       const id = (clientId ?? this.config.gdriveClientId).trim();
       if (!/^[\w.-]+\.apps\.googleusercontent\.com$/.test(id)) throw new RpcError('BAD_REQUEST', 'Paste the OAuth client ID from Google Cloud. It ends in .apps.googleusercontent.com.');
       if (!(await this.e.p.hasOriginPermission(`${this.driveApiBase}/*`))) throw new RpcError('PERMISSION_MISSING', 'Tabla needs your permission to reach Google Drive.');
+      if (epoch !== this.sessionEpoch) return this.view();
       // Signing in may reach another Google account, behind this client ID or another: which one
       // cannot be told. So nothing is assumed held there, no cursor is kept, and this device's
       // files there are rewritten in the form it sends now.
@@ -977,16 +997,19 @@ export class SyncEngine {
       delete this.cursors.gdrive;
       this.driveForm = undefined;
       await this.e.lib.setMetaMany({ syncCursors: this.cursors, syncDriveForm: undefined });
+      if (epoch !== this.sessionEpoch) return this.view();
       this.config = { ...this.config, gdriveClientId: id, gdriveEnabled: true };
       this.rt.gdrive.testing = true;
       this.e.scheduleEmit();
       try { await this.signIn(true); } catch (err) {
+        if (err instanceof StaleSession || epoch !== this.sessionEpoch) throw new RpcError('UNAVAILABLE', 'Google sign-in was superseded by a newer connection.');
         this.config = { ...this.config, gdriveEnabled: false };
         this.rt.gdrive.testing = false;
         await this.e.lib.setMeta('syncConfig', this.config);
         throw new RpcError('UNAVAILABLE', err instanceof SyncAuthError ? 'Google sign-in did not finish. Try again.' : 'Google sign-in failed.');
       }
     }
+    if (epoch !== this.sessionEpoch) return this.view();
     await this.e.lib.setMeta('syncConfig', this.config);
     await this.e.lib.setMeta('syncSecrets', this.secrets);
     Object.assign(this.rt.gdrive, { error: undefined, message: undefined, failures: 0, serverErrors: 0, notBefore: 0 });

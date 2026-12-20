@@ -26,6 +26,8 @@ use crate::rate_limit::RateLimiter;
 
 /// At most this many (address, share) pairs are remembered by the passcode limiter.
 pub const RATE_LIMIT_MAX_KEYS: usize = 100_000;
+/// At most this many open (address, share) pairs one client address may hold in the passcode limiter.
+pub const RATE_LIMIT_MAX_KEYS_PER_IP: usize = 1_000;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -43,7 +45,7 @@ impl AppState {
             pool,
             token_hash: config.token_hash,
             public_base_url: Arc::from(config.public_base_url.as_str()),
-            unlock_limiter: Arc::new(RateLimiter::new(contracts::SHARE_UNLOCK_RATE_MAX, contracts::SHARE_UNLOCK_RATE_WINDOW_MS, RATE_LIMIT_MAX_KEYS)),
+            unlock_limiter: Arc::new(RateLimiter::new(contracts::SHARE_UNLOCK_RATE_MAX, contracts::SHARE_UNLOCK_RATE_WINDOW_MS, RATE_LIMIT_MAX_KEYS).with_max_keys_per_ip(RATE_LIMIT_MAX_KEYS_PER_IP)),
             now_ms: Arc::new(system_now_ms),
         }
     }

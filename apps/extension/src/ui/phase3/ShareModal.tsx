@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { SHARE_DEFAULT_TTL_DAYS, type ShareCreated } from '@tabla/shared-schema';
 import { useUiCtx } from '../context';
 import { copyText } from '../kit';
@@ -21,6 +21,8 @@ export function ShareModal({ spaceId }: { spaceId: string }) {
   const [made, setMade] = useState<ShareCreated>();
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState<string>();
+  // Another window can remove tabs while this dialog stays open: let the user try again.
+  useEffect(() => { setPhase((p) => (p === 'tooLarge' ? 'idle' : p)); }, [tabCount]);
   if (!space) return null;
 
   const status: ShareStatus = phase === 'created' || phase === 'creating' || phase === 'tooLarge' || phase === 'error' ? phase : serverState === 'unset' ? 'noServer' : tabCount === 0 ? 'empty' : 'idle';
@@ -47,7 +49,7 @@ export function ShareModal({ spaceId }: { spaceId: string }) {
       onPasscode={(on) => { setPasscode(on); if (!on) setPasscodeText(''); if (phase === 'error') setPhase('idle'); }}
       onPasscodeText={setPasscodeText}
       onCreate={() => void create()}
-      onCopy={() => { if (made) void copyText(made.link).then(() => setCopied(true), () => setError('Could not copy. Select the link and copy it yourself.')); }}
+      onCopy={() => { if (made) { setError(undefined); void copyText(made.link).then(() => setCopied(true), () => setError('Could not copy. Select the link and copy it yourself.')); } }}
       onManage={settings} onSetUp={settings}
     />
   );

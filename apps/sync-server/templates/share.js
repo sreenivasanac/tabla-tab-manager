@@ -30,7 +30,7 @@
   function currentMode() { return root.dataset.mode || (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark'); }
   if (savedMode()) root.dataset.mode = savedMode();
   // Following the system: when it switches between light and dark, the toggle's icon and label follow.
-  if (window.matchMedia) window.matchMedia('(prefers-color-scheme: light)').addEventListener('change', function () { if (!root.dataset.mode) render(); });
+  if (window.matchMedia) window.matchMedia('(prefers-color-scheme: light)').addEventListener('change', function () { if (!root.dataset.mode) render(true); });
 
   // ---- Small DOM helpers ----
   function el(tag, attrs, children) {
@@ -113,7 +113,7 @@
           var next = dark ? 'light' : 'dark';
           root.dataset.mode = next;
           try { localStorage.setItem(MODE_KEY, next); } catch (e) { /* private window: the choice lasts for this page */ }
-          render();
+          render(true);
         } }, [icon(dark ? 'sun' : 'moon')])
       ])
     ];
@@ -140,11 +140,11 @@
 
   function formatCooldown(seconds) { return Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0'); }
 
-  function passcodeView() {
+  function passcodeView(themeOnly) {
     var limited = view.until !== undefined && view.until > Date.now();
     var wrong = view.error === 'wrong';
     var busy = view.name === 'unlocking';
-    var input = el('input', { id: 'pc', type: 'password', autocomplete: 'off', 'aria-invalid': wrong ? 'true' : undefined, 'aria-describedby': wrong ? 'pce' : undefined, disabled: limited || busy });
+    var input = el('input', { id: 'pc', 'data-focus': 'pc', type: 'password', autocomplete: 'off', 'aria-invalid': wrong ? 'true' : undefined, 'aria-describedby': wrong ? 'pce' : undefined, disabled: limited || busy });
     var form = el('form', { onsubmit: function (event) { event.preventDefault(); if (!limited && !busy && input.value) unlock(input.value); } }, [
       el('label', { for: 'pc', text: 'Passcode' }),
       el('div', { class: 'row' }, [
@@ -155,7 +155,7 @@
       view.error === 'network' ? el('p', { class: 'err', role: 'alert' }, [icon('alert'), 'Could not reach the server. Check your connection and try again.']) : null,
       limited ? el('p', { class: 'err', role: 'alert' }, [icon('clock'), el('span', { class: 'num', id: 'cool', text: 'Too many tries. Try again in ' + formatCooldown(Math.ceil((view.until - Date.now()) / 1000)) + '.' })]) : null
     ]);
-    setTimeout(function () { if (!input.disabled) input.focus(); }, 0);
+    if (!themeOnly) setTimeout(function () { if (!input.disabled) input.focus(); }, 0);
     return gate('lock', 'This space needs a passcode', 'Enter the passcode from the person who shared it.', [form, zeroKnowledgeNote()]);
   }
 
@@ -231,7 +231,7 @@
     }
   };
 
-  function render() {
+  function render(themeOnly) {
     var app = document.getElementById('app');
     if (!app) return;
     var color = view.name === 'unlocked' && share.bundle.spaces[0] && SPACE_COLORS.indexOf(share.bundle.spaces[0].color) >= 0 ? share.bundle.spaces[0].color : null;
@@ -240,10 +240,19 @@
     // Redrawing replaces every node, and with it whatever had the keyboard focus. The focus is put
     // back on the same control (matched by data-focus), or on the heading when that control is
     // gone, so a keyboard user is never thrown back to the top of the page.
+    var prevPc = themeOnly ? document.getElementById('pc') : null;
+    var savedPc = prevPc ? { value: prevPc.value, start: prevPc.selectionStart, end: prevPc.selectionEnd } : null;
     var active = document.activeElement;
     var had = focusOwed || (!!active && app.contains(active));
     var keep = active && active.getAttribute ? active.getAttribute('data-focus') : null;
-    app.replaceChildren.apply(app, frameTop().concat([(VIEWS[view.name] || loadingView)()]));
+    app.replaceChildren.apply(app, frameTop().concat([(VIEWS[view.name] || loadingView)(!!themeOnly)]));
+    if (savedPc) {
+      var nextPc = document.getElementById('pc');
+      if (nextPc) {
+        nextPc.value = savedPc.value;
+        try { if (savedPc.start !== null && savedPc.end !== null) nextPc.setSelectionRange(savedPc.start, savedPc.end); } catch (e) { /* ignored */ }
+      }
+    }
     if (had) {
       var next = keep ? app.querySelector('[data-focus="' + keep + '"]:not([disabled])') : null;
       next = next || app.querySelector('h1');

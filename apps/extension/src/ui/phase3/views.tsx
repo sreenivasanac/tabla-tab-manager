@@ -42,6 +42,8 @@ export interface SyncHandlers {
 
 export interface SyncSettingsProps {
   server: ServerSyncView; drive: DriveSyncView; folder: MacFolderView; e2e: E2eView; shares: ShareRow[] | null;
+  /** Incremented after credentials are saved, so a replacement token draft clears only on save and not on background sync. */
+  serverSavedSeq?: number;
   error?: string;
   now?: number;
   on?: Partial<SyncHandlers>;
@@ -77,13 +79,22 @@ function KeyField({ id, label, saved, placeholder, value, onChange }: { id: stri
 }
 
 /** Self-hosted or Tabla server: address, origin-bound token, test, sync now and the quarantine notice. */
-function ServerBody({ s, now, on }: { s: ServerSyncView; now?: number; on?: Partial<SyncHandlers> }) {
+function ServerBody({ s, savedSeq, now, on }: { s: ServerSyncView; savedSeq?: number; now?: number; on?: Partial<SyncHandlers> }) {
   const busy = s.state === 'testing' || s.state === 'syncing';
   const [url, setUrl] = useState(s.url);
   const [token, setToken] = useState('');
-  // The address shown follows what is saved until the person types a different one; a saved token clears the field.
+  const prevSavedSeq = useRef(savedSeq);
+  const prevTokenSaved = useRef(s.tokenSaved);
+  // The address shown follows what is saved until the person types a different one; a token draft
+  // clears when credentials are saved (here or in another view), never on a background sync.
   useEffect(() => { setUrl(s.url); }, [s.url]);
-  useEffect(() => { if (s.tokenSaved) setToken(''); }, [s.tokenSaved, s.lastSyncedAt]);
+  useEffect(() => {
+    const savedHere = savedSeq !== prevSavedSeq.current;
+    const savedElsewhere = !prevTokenSaved.current && s.tokenSaved;
+    prevSavedSeq.current = savedSeq;
+    prevTokenSaved.current = s.tokenSaved;
+    if (savedHere || savedElsewhere) setToken('');
+  }, [savedSeq, s.tokenSaved]);
   const notes: Partial<Record<ServerState, ReactNode>> = {
     offline: <>Could not reach {host(s.url)}. Changes stay on this device and sync when it is back.</>,
     unauthorized: <>{host(s.url)} rejected the token. Paste a new token and save again. Nothing on this device was changed.</>,
@@ -269,12 +280,12 @@ function Section({ id, icon, title, status, children }: { id: string; icon: Para
 const folderStatus = (f: MacFolderView): [string, Tone] => !f.companionRunning ? ['Mac app not running', 'off'] : f.mode === 'off' ? ['Off', 'off'] : ['On', 'ok'];
 
 /** Settings → Sync & Sharing: one section per destination, as AI & Integrations does, then encryption and share links. */
-export function SyncSettingsView({ server, drive, folder, e2e, shares, error, now, on }: SyncSettingsProps) {
+export function SyncSettingsView({ server, drive, folder, e2e, shares, serverSavedSeq, error, now, on }: SyncSettingsProps) {
   return (
     <>
       <h3>Sync &amp; Sharing</h3>
       {error && <ErrText>{error}</ErrText>}
-      <Section id="sec-server" icon="globe" title="Tabla server" status={SERVER_STATUS[server.state]}><ServerBody s={server} now={now} on={on} /></Section>
+      <Section id="sec-server" icon="globe" title="Tabla server" status={SERVER_STATUS[server.state]}><ServerBody s={server} savedSeq={serverSavedSeq} now={now} on={on} /></Section>
       <Section id="sec-drive" icon="archive" title="Google Drive" status={DRIVE_STATUS[drive.state]}><DriveBody d={drive} now={now} on={on} /></Section>
       <Section id="sec-folder" icon="monitor" title="Mac folder" status={folderStatus(folder)}><FolderBody f={folder} now={now} on={on} /></Section>
       <Section id="sec-e2e" icon="eyeoff" title="End-to-end encryption" status={e2e.state === 'migrating' && e2e.encrypting === false ? ['Decrypting…', 'busy'] : E2E_STATUS[e2e.state]}><E2eBody e={e2e} on={on} /></Section>
@@ -330,6 +341,7 @@ export function ShareModalView({ space, status, expiryDays, passcode, passcodeTe
               <button className="btn primary" data-autofocus ref={copyButton} onClick={onCopy}>{copied ? <><Icon name="check" sm />Link copied</> : <><Icon name="copy" sm />Copy link</>}</button>
               <button className="btn ghost" onClick={onManage}>Manage share links</button>
             </div>
+            {error && <ErrText>{error}</ErrText>}
           </>
         ) : (
           <>

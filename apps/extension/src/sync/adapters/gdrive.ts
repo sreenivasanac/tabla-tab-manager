@@ -19,6 +19,8 @@ export interface DriveContext {
   clientId: string;
   /** Everything this device holds, as sync items (encrypted when the person turned that on): the content of its snapshot. */
   snapshotItems(): Promise<{ items: SyncItem[]; libraryHlc: string }>;
+  /** Called synchronously immediately before each Drive write request (POST/PATCH), after any await. Throwing aborts the write. */
+  beforeWrite?: () => void;
   compactLines?: number;
 }
 
@@ -44,8 +46,10 @@ export class GoogleDriveAppDataAdapter implements SyncBackend {
 
   constructor(private readonly ctx: DriveContext) { this.accountId = ctx.clientId; }
 
-  private async call(path: string, init: RequestInit = {}): Promise<Response> {
+  private async call(path: string, init: RequestInit = {}, isWrite = false): Promise<Response> {
     const send = async (token: string) => {
+      // Checked synchronously with no await between the check and fetch(), outside the network catch so a pause error propagates.
+      if (isWrite) this.ctx.beforeWrite?.();
       try {
         return await this.ctx.fetch(`${this.ctx.apiBase}${path}`, { ...init, credentials: 'omit', cache: 'no-store', headers: { authorization: `Bearer ${token}`, ...(init.headers as Record<string, string> | undefined) } });
       } catch { throw new SyncHttpError(0, 'Google Drive could not be reached.'); }
@@ -86,11 +90,11 @@ export class GoogleDriveAppDataAdapter implements SyncBackend {
   private async write(name: string, content: string, type: string): Promise<void> {
     let id = this.ids.get(name);
     if (!id) {
-      const made = (await (await this.call('/drive/v3/files?fields=id', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name, parents: ['appDataFolder'] }) })).json()) as { id: string };
+      const made = (await (await this.call('/drive/v3/files?fields=id', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name, parents: ['appDataFolder'] }) }, true)).json()) as { id: string };
       id = made.id;
       this.ids.set(name, id);
     }
-    await this.call(`/upload/drive/v3/files/${encodeURIComponent(id)}?uploadType=media`, { method: 'PATCH', headers: { 'content-type': type }, body: content });
+    await this.call(`/upload/drive/v3/files/${encodeURIComponent(id)}?uploadType=media`, { method: 'PATCH', headers: { 'content-type': type }, body: content }, true);
   }
 
   async pull(cursor: string | undefined): Promise<SyncPullResponse> {

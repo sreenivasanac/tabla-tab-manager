@@ -244,12 +244,12 @@ function NumberSetting({ label, value, min, max, onCommit }: { label: string; va
   );
 }
 
-export function Settings({ initialTab, focusLog }: { initialTab?: string; focusLog?: boolean }) {
+export function Settings({ initialTab, focusLog, request }: { initialTab?: string; focusLog?: boolean; request?: unknown }) {
   const rt = useUi((x) => x.runtime);
   const ui = useUiCtx();
   const [tab, setTab] = useState(initialTab ?? 'General');
-  // Settings can be asked for a section while it is already open (a link from one section to another).
-  useEffect(() => { if (initialTab) setTab(initialTab); }, [initialTab]);
+  // Settings can be asked for a section while it is already open (a link from one section to another), including the same section name again.
+  useEffect(() => { if (initialTab) setTab(initialTab); }, [initialTab, request]);
   // At phone width the section tabs are one row that scrolls sideways: the open one is kept in view.
   const nav = useRef<HTMLElement>(null);
   // Done when the section changes and whenever the row's width does (the window was narrowed).

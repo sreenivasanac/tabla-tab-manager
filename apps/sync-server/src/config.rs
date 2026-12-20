@@ -26,7 +26,7 @@ impl fmt::Display for ConfigError {
             Self::MissingTokenHash => write!(f, "TABLA_AUTH_TOKEN_HASH is not set: refusing to start without an access token"),
             Self::MalformedTokenHash => write!(f, "TABLA_AUTH_TOKEN_HASH must be the 64 hex characters of a SHA-256 digest"),
             Self::BadPort(v) => write!(f, "PORT is not a port number: {v}"),
-            Self::BadBaseUrl(v) => write!(f, "PUBLIC_BASE_URL must start with https:// or http://: {v}"),
+            Self::BadBaseUrl(v) => write!(f, "PUBLIC_BASE_URL must be an http:// or https:// URL with a host and no query string: {v}"),
         }
     }
 }
@@ -46,7 +46,8 @@ impl Config {
             None => DEFAULT_PORT,
         };
         let public_base_url = get("PUBLIC_BASE_URL").unwrap_or_else(|| DEFAULT_PUBLIC_BASE_URL.to_owned()).trim().trim_end_matches('/').to_owned();
-        if !(public_base_url.starts_with("https://") || public_base_url.starts_with("http://")) {
+        let uri = public_base_url.parse::<axum::http::Uri>().map_err(|_| ConfigError::BadBaseUrl(public_base_url.clone()))?;
+        if !matches!(uri.scheme_str(), Some("http" | "https")) || !uri.host().is_some_and(|h| !h.is_empty()) || uri.query().is_some() {
             return Err(ConfigError::BadBaseUrl(public_base_url));
         }
         let database_url = get("DATABASE_URL").unwrap_or_else(|| DEFAULT_DATABASE_URL.to_owned());

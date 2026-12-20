@@ -35,14 +35,23 @@ export function SyncSettings() {
   const [setup, setSetup] = useState(false);
   const [prepared, setPrepared] = useState<{ recoveryKey: string; saltB64: string } | null>(null);
   const [e2eError, setE2eError] = useState<string>();
+  const [serverSavedSeq, setServerSavedSeq] = useState(0);
   const asked = useRef(0);
+  const sharesSeq = useRef(0);
 
   const serverState = sync?.server.state;
+  const serverUrl = sync?.server.url;
   const loadShares = useCallback(async () => {
-    try { setShares((await rpc<ShareSummary[]>({ type: 'LIST_SHARES' }, { quiet: true })).map(shareRow)); } catch { setShares([]); }
+    const seq = ++sharesSeq.current;
+    try {
+      const rows = (await rpc<ShareSummary[]>({ type: 'LIST_SHARES' }, { quiet: true })).map(shareRow);
+      if (seq === sharesSeq.current) setShares(rows);
+    } catch {
+      if (seq === sharesSeq.current) setShares([]);
+    }
   }, []);
-  // Asked again whenever the server's state changes (set up, disconnected, back online).
-  useEffect(() => { void loadShares(); }, [loadShares, serverState]);
+  // Asked again whenever the server's state or address changes (set up, switched, disconnected, back online).
+  useEffect(() => { void loadShares(); }, [loadShares, serverState, serverUrl]);
 
   if (!sync) return <><h3>Sync &amp; Sharing</h3><p className="hint">Starting…</p></>;
 
@@ -62,6 +71,7 @@ export function SyncSettings() {
       run('server', async () => {
         if (!(await granted)) throw new Error(`Tabla was not allowed to reach ${hostOf(pattern)}, so nothing was saved.`);
         const view = await rpc<SyncView>({ type: 'SYNC_CONFIGURE_SERVER', url: url.trim(), ...(token.trim() ? { token: token.trim() } : {}) }, { quiet: true });
+        setServerSavedSeq((n) => n + 1);
         if (view.server.state === 'connected') showToast({ message: `Connected to ${hostOf(pattern)}` });
       });
     },
@@ -113,7 +123,7 @@ export function SyncSettings() {
     <SyncSettingsView
       server={busy === 'server' ? { ...sync.server, state: 'testing' } : sync.server}
       drive={busy === 'drive' && sync.drive.state !== 'connected' ? { ...sync.drive, state: 'connecting' } : sync.drive}
-      folder={folder} e2e={e2e} shares={sync.server.state === 'unset' ? [] : shares} error={error} on={on}
+      folder={folder} e2e={e2e} shares={sync.server.state === 'unset' ? [] : shares} serverSavedSeq={serverSavedSeq} error={error} on={on}
     />
   );
 }

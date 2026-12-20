@@ -217,7 +217,7 @@ Run `d42538b1d2807f816749cf5f3f194bdb`, branch `t3/phase-3-sync-share-server-1`.
 ### Options the harness picked while the owner was away
 
 - `tabla.pragnyalabs.com` is public for sync and share links; share links expire after 30 days by default; one Space per share; the sync token is delivered as a private file on this Mac (`~/.config/tabla/sync-token.txt`).
-- Sharing is reached from the Space `⋮` menu only; active links are listed and revoked in Settings, Sync & Sharing.
+- Sharing is reached from the Space `⋮` menu only; active links are listed and revoked in Settings, Sync & Sharing. Active share rows intentionally offer **Revoke** only (no Copy action), reconciling R7 with the approved stacked mockup, because zero-knowledge share keys (`#k=...`) are shown once at creation and intentionally never stored anywhere.
 - Settings, Sync & Sharing uses stacked sections (one per destination), and the public share page uses the "Space page" layout. The other two drawn options (a destinations list, and a summary beside the tab list) were removed from the code.
 
 ### Decisions made during the build

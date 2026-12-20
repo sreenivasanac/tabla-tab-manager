@@ -508,6 +508,42 @@ fn the_limiter_forgets_closed_windows_and_never_grows_past_its_cap() {
     assert!(limiter.len() <= 4);
 }
 
+#[test]
+fn the_limiter_caps_open_keys_per_address_without_blocking_other_addresses() {
+    let limiter = RateLimiter::new(5, 1_000, 10).with_max_keys_per_ip(2);
+    let key = |ip: &str, tok: &str| (ip.to_owned(), tok.to_owned());
+    assert_eq!(limiter.check(key("203.0.113.1", "tok1"), 0), Ok(()));
+    assert_eq!(limiter.check(key("203.0.113.1", "tok2"), 10), Ok(()));
+    // Address 1 hit its per-IP cap; a new token waits without evicting open windows.
+    assert_eq!(limiter.check(key("203.0.113.1", "tok3"), 20), Err(1));
+    // Address 1 can still hit its already-open key, and address 2 can open its own keys.
+    assert_eq!(limiter.check(key("203.0.113.1", "tok1"), 30), Ok(()));
+    assert_eq!(limiter.check(key("203.0.113.2", "tok3"), 40), Ok(()));
+    // Once address 1's oldest window expires, it frees a slot.
+    assert_eq!(limiter.check(key("203.0.113.1", "tok3"), 1_000), Ok(()));
+}
+
+#[test]
+fn config_rejects_public_base_urls_without_a_host_or_with_a_query() {
+    let good_hash = token_hash_hex(TOKEN);
+    for bad in ["https://", "https://?bad", "http:///path", "ftp://example.com", "https://example.com?x=1", "not-a-url"] {
+        let err = Config::from_lookup(|key| match key {
+            "TABLA_AUTH_TOKEN_HASH" => Some(good_hash.clone()),
+            "PUBLIC_BASE_URL" => Some(bad.to_owned()),
+            _ => None,
+        })
+        .unwrap_err();
+        assert!(matches!(err, ConfigError::BadBaseUrl(_)), "{bad}: {err:?}");
+    }
+    let ok = Config::from_lookup(|key| match key {
+        "TABLA_AUTH_TOKEN_HASH" => Some(good_hash.clone()),
+        "PUBLIC_BASE_URL" => Some("https://tabla.example.com/".to_owned()),
+        _ => None,
+    })
+    .expect("valid base url");
+    assert_eq!(ok.public_base_url, "https://tabla.example.com");
+}
+
 // ------------------------------------------------------------------------------------------
 // The public surface
 // ------------------------------------------------------------------------------------------

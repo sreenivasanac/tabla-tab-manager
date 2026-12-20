@@ -21,6 +21,7 @@ describe('end-to-end encryption', () => {
     const { spaceId } = await namedSpace(a, 'Secret plans', urls('secret-doc', 2));
     await sync(a);
     expect(server.stored(spaceId)!.encrypted).toBe(false);
+    const before = server.pushes().length;
     const recoveryKey = await turnOn(a);
     expect(recoveryKey).toMatch(/^TBLA(-[A-Z2-7]{4}){13}$/);
     expect(await syncView(a)).toMatchObject({ e2e: { state: 'on' }, server: { state: 'connected' } });
@@ -28,8 +29,8 @@ describe('end-to-end encryption', () => {
     const stored = JSON.stringify([...server.rows.values()].map((r) => r.item));
     expect([...server.rows.values()].every((r) => r.item.encrypted)).toBe(true);
     for (const secret of ['Secret plans', 'secret-doc', 'example.com']) expect(stored).not.toContain(secret);
-    // And nothing sent after switching it on was readable.
-    const after = server.pushes().filter((p) => p.body.items.some((i: any) => i.encrypted));
+    // And nothing sent after switching it on was readable (including any readable-only push during migration).
+    const after = server.pushes().slice(before);
     expect(after.length).toBeGreaterThan(0);
     for (const p of after) { expect(p.body.items.every((i: any) => i.encrypted)).toBe(true); expect(p.raw).not.toContain('Secret plans'); expect(p.raw).not.toContain('secret-doc'); }
     // The key itself is not in what the UI is told, nor readable from storage.
