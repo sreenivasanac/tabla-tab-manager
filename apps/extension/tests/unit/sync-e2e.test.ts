@@ -83,7 +83,8 @@ describe('end-to-end encryption', () => {
     const recoveryKey = await turnOn(a);
     const b = await device(server);
     expect(await syncView(b)).toMatchObject({ e2e: { state: 'locked' } });
-    await expect(rpc(b.engine, { type: 'SYNC_UNLOCK_E2E', secret: recoveryKey.replace(/.$/, (c) => (c === 'A' ? 'B' : 'A')) })).rejects.toThrow(/does not unlock/);
+    // One character off (the first of the key itself: every bit of it counts).
+    await expect(rpc(b.engine, { type: 'SYNC_UNLOCK_E2E', secret: recoveryKey.replace(/^TBLA-(.)/, (_m, c: string) => `TBLA-${c === 'A' ? 'B' : 'A'}`) })).rejects.toThrow(/does not unlock/);
     await rpc(b.engine, { type: 'SYNC_UNLOCK_E2E', secret: recoveryKey.toLowerCase() });
     await b.fx.settle();
     expect(await titles(b)).toEqual(['Encrypted on A']);
@@ -188,7 +189,10 @@ class FakeDrive {
     return new Response('{}', { status: 404 });
   }
 }
-const landed = (token: string) => `https://fakeextensionidfakeextensionidfa.chromiumapp.org/#access_token=${token}&token_type=Bearer&expires_in=3600`;
+// Where a sign-in returns to: the browser's own address for this extension's id.
+const EXT_ID = 'fakeextensionidfakeextensionidfa';
+const REDIRECT = `https://${EXT_ID}.chromiumapp.org/`;
+const landed = (token: string) => `${REDIRECT}#access_token=${token}&token_type=Bearer&expires_in=3600`;
 async function connectDrive(w: World, drive: FakeDrive): Promise<void> {
   drive.attach(w);
   w.fx.authFlow = () => landed('drive-token-1');
@@ -204,12 +208,12 @@ describe('Google Drive app folder', () => {
     await expect(rpc(a.engine, { type: 'SYNC_CONFIGURE_GDRIVE', action: 'connect', clientId: 'not-a-client-id' })).rejects.toThrow(/apps\.googleusercontent\.com/);
     a.fx.authFlow = () => undefined; // the person closed the sign-in window
     await expect(rpc(a.engine, { type: 'SYNC_CONFIGURE_GDRIVE', action: 'connect', clientId: DRIVE_CLIENT })).rejects.toThrow(/did not finish/);
-    expect(await syncView(a)).toMatchObject({ drive: { state: 'unset', redirectUri: 'https://fakeextensionidfakeextensionidfa.chromiumapp.org/' } });
+    expect(await syncView(a)).toMatchObject({ drive: { state: 'unset', redirectUri: REDIRECT } });
     await connectDrive(a, drive);
     const [url, interactive] = a.fx.calls.filter((c) => c.method === 'identity.launchWebAuthFlow').at(-1)!.args as [string, boolean];
     const q = new URL(url).searchParams;
     expect(interactive).toBe(true);
-    expect(Object.fromEntries(q)).toMatchObject({ client_id: DRIVE_CLIENT, response_type: 'token', redirect_uri: 'https://fakeextensionidfakeextensionidfa.chromiumapp.org/' });
+    expect(Object.fromEntries(q)).toMatchObject({ client_id: DRIVE_CLIENT, response_type: 'token', redirect_uri: REDIRECT });
     expect(q.get('scope')).toMatch(/drive\.appdata$/);
     expect(await syncView(a)).toMatchObject({ drive: { state: 'connected', clientId: DRIVE_CLIENT } });
     expect(JSON.stringify(await rpc(a.engine, { type: 'GET_STATE' }))).not.toContain('drive-token-1');

@@ -34,6 +34,14 @@ describe('sync with the server', () => {
     expect(await rpc(w.engine, { type: 'SYNC_CONFIGURE_SERVER', url: elsewhere })).toMatchObject({ server: { state: 'unset', tokenSaved: false } });
     await w.fx.advance(10 * 60_000);
     expect(w.fx.fetchLog.slice(before).filter((r) => r.url.startsWith(elsewhere))).toEqual([]);
+    // Even if the saved address were changed underneath a saved token, the token stays tied to its own server.
+    await connect(w);
+    w.engine.sync.config = { ...w.engine.sync.config, serverUrl: elsewhere };
+    const mark = w.fx.fetchLog.length;
+    await rpc(w.engine, { type: 'SYNC_NOW' }).catch(() => undefined);
+    await w.fx.advance(10 * 60_000);
+    expect(w.fx.fetchLog.slice(mark).filter((r) => r.url.startsWith(elsewhere))).toEqual([]);
+    expect(JSON.stringify(w.fx.fetchLog.slice(mark).map((r) => [r.url.startsWith(SERVER), r.init?.headers]))).not.toContain('false,{"authorization"');
   });
 
   it('two devices that both edited while apart end with the same library', async () => {
@@ -353,6 +361,18 @@ describe('the Mac app beside the server', () => {
     await flush(w);
     expect(deltas().slice(sent)).not.toContain(fromMac.id);
     expect(server.stored(fromMac.id)).toBeDefined();
+    // A merge that leaves the entity's own clock where it was (an older edit of another field,
+    // made on a third device) is still news to the Mac app.
+    const held = server.rows.get(`space/${fromB}`)!;
+    server.rows.set(`space/${fromB}`, { deviceId: 'third-device', seq: ++server.seq, item: { ...held.item, payload: { ...held.item.payload, description: 'older note', fieldHlcs: { ...(held.item.payload as any).fieldHlcs, description: '1700000000000:0000:thirddev' } } } as never });
+    const clockBefore = (await w.engine.lib.get('spaces', fromB))!.hlc;
+    const seen = deltas().length;
+    await syncNow(w);
+    await w.fx.advance(600);
+    await flush(w);
+    expect(await w.engine.lib.get('spaces', fromB)).toMatchObject({ description: 'older note', hlc: clockBefore });
+    const forwarded = w.companion.of('library.delta').flatMap((m) => m.payload.items).slice(seen).filter((i: any) => i.entityId === fromB);
+    expect(forwarded.map((i: any) => i.payload.description)).toEqual(['older note']);
     // And nothing bounces: a further sync sends neither of them anywhere again.
     const [d, p] = [deltas().length, server.pushes().length];
     await syncNow(w);
