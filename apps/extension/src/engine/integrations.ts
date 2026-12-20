@@ -1,5 +1,5 @@
 import {
-  JEV_ACCEPT_THRESHOLD, McpBridgeRequestSchema, NATIVE_HOST_NAME, originPattern, toSyncItem,
+  ANTHROPIC_DEFAULT_MODEL, JEV_ACCEPT_THRESHOLD, McpBridgeRequestSchema, NATIVE_HOST_NAME, originPattern, toSyncItem,
   type AiAction, type AiClassifyResult, type AiMove, type AiMovesView, type AiNameResult, type AiProviderName, type AnthropicModel, type BridgeDomainType, type CompanionStatus, type KoshaTestResult,
   type RuntimeView, type SecretName, type SecretStatus, type SemanticSearchResult, type Space, type SwRpcRequest, type TabRecord,
 } from '@tabla/shared-schema';
@@ -21,6 +21,8 @@ const originOf = (url: string): string | undefined => { try { return new URL(url
 const RESYNC_MS = 5_000;
 const STATUS_REFRESH_MS = 60_000;
 const PROVIDER_LABEL: Record<string, string> = { 'apple-intelligence': 'Apple Intelligence', anthropic: 'Claude', jev: 'Jev' };
+/** The clocks of a Space's type and of who set it: they change whenever anyone, here or on another device, sets the type. */
+const kindChoice = (s: Space): string => `${s.fieldHlcs.spaceKind ?? ''}|${s.fieldHlcs.spaceKindSource ?? ''}|${s.fieldHlcs.koshaSyncEnabled ?? ''}`;
 const SECRET_FIELD: Record<SecretName, keyof Secrets> = { anthropic: 'anthropicKey', jev: 'jevKey', kosha: 'koshaToken' };
 const FIXED_ORIGIN: Partial<Record<SecretName, string>> = { anthropic: 'https://api.anthropic.com/*', jev: 'https://api.typesafe.ai/*' };
 /** Edits are gathered for this long before they are sent to the Mac app as one delta. */
@@ -45,6 +47,8 @@ export class Integrations {
   private outbox = new Map<string, unknown>();
   private outboxTimer: unknown;
   private resyncTimer: unknown;
+  /** Snapshots being built or sent right now (deltas wait for them). */
+  private snapshotting = 0;
   private statusAt = 0;
   /** Reorganize previews open in Tabla pages: background classification waits while any is. */
   private previewsOpen = 0;
@@ -97,15 +101,45 @@ export class Integrations {
   private async onConnected(): Promise<void> {
     this.e.scheduleEmit();
     // The whole library first; edits made from here on follow as deltas.
-    this.e.spawn(this.sendSnapshot().then(() => this.refreshStatus()).then(() => this.scheduleClassify(CLASSIFY_PAUSE_MS)).catch((err) => { if (!(err instanceof BridgeError)) this.e.p.log('library snapshot failed', err); }));
+    this.e.spawn(this.initialise());
+  }
+
+  /**
+   * What every connection starts with: the whole library, then what the Mac app can do. If the Mac
+   * app refuses or does not answer while the link stays up, it is tried again until it goes through;
+   * a connection is not left "connected" with nothing behind it.
+   */
+  private async initialise(): Promise<void> {
+    try {
+      await this.sendSnapshot();
+      await this.refreshStatus(); // also wakes the background classifier
+    } catch (err) {
+      if (!(err instanceof BridgeError)) this.e.p.log('library snapshot failed', err);
+      this.scheduleResync();
+    }
   }
 
   private async sendSnapshot(): Promise<void> {
-    this.outbox.clear();
-    const backup = await this.e.backup.payload();
-    const reply = await this.bridge.request('library.syncSnapshot', { libraryHlc: this.e.lib.libraryHlc(), backup });
-    const chunked = this.bridge.lastChunked?.type === 'library.syncSnapshot' ? this.bridge.lastChunked : undefined;
-    this.lastSnapshot = { sent: chunked?.sha256 ?? reply.sha256, acknowledged: reply.sha256, bytes: chunked?.bytes ?? 0 };
+    // No delta goes out while a snapshot is being built and sent: one that overtook it would be
+    // wiped when the (older) snapshot replaces the Mac app's copy. Edits made meanwhile wait in the
+    // outbox and follow the snapshot.
+    this.snapshotting += 1;
+    try {
+      this.outbox.clear();
+      const libraryHlc = this.e.lib.libraryHlc();
+      const backup = await this.e.backup.payload();
+      const reply = await this.bridge.request('library.syncSnapshot', { libraryHlc, backup });
+      const chunked = this.bridge.lastChunked?.type === 'library.syncSnapshot' ? this.bridge.lastChunked : undefined;
+      this.lastSnapshot = { sent: chunked?.sha256 ?? reply.sha256, acknowledged: reply.sha256, bytes: chunked?.bytes ?? 0 };
+    } finally {
+      this.snapshotting -= 1;
+      this.scheduleFlush();
+    }
+  }
+
+  private scheduleFlush(): void {
+    if (this.outbox.size === 0 || this.outboxTimer) return;
+    this.outboxTimer = this.e.p.clock.setTimeout(() => { this.outboxTimer = undefined; this.e.spawn(this.flushOutbox()); }, DELTA_DEBOUNCE_MS);
   }
 
   private async refreshStatus(): Promise<void> {
@@ -123,12 +157,11 @@ export class Integrations {
     // A change that came from another device is already known to the Mac app: it is not sent back.
     if (event.origin === 'sync' || this.bridge.state !== 'connected') return;
     for (const { store, pre, post } of event.ops) if (!pre || pre.hlc !== post.hlc) this.outbox.set(`${store}/${post.id}`, toSyncItem(store, post as never));
-    if (this.outbox.size === 0 || this.outboxTimer) return;
-    this.outboxTimer = this.e.p.clock.setTimeout(() => { this.outboxTimer = undefined; this.e.spawn(this.flushOutbox()); }, DELTA_DEBOUNCE_MS);
+    this.scheduleFlush();
   }
 
   private async flushOutbox(): Promise<void> {
-    if (this.outbox.size === 0 || this.bridge.state !== 'connected') return;
+    if (this.outbox.size === 0 || this.bridge.state !== 'connected' || this.snapshotting > 0) return;
     const items = [...this.outbox.values()];
     this.outbox.clear();
     try { await this.bridge.request('library.delta', { libraryHlc: this.e.lib.libraryHlc(), items }); } catch (err) {
@@ -144,7 +177,7 @@ export class Integrations {
     this.resyncTimer = this.e.p.clock.setTimeout(() => {
       this.resyncTimer = undefined;
       if (this.bridge.state !== 'connected') return;
-      this.e.spawn(this.sendSnapshot().catch(() => this.scheduleResync()));
+      this.e.spawn(this.initialise());
     }, RESYNC_MS);
   }
 
@@ -166,11 +199,8 @@ export class Integrations {
         if (req.action === 'apply') return this.e.guarded(() => this.e.applyOps(req.ops, { origin: 'mcp', expectedLibraryHlc: req.expectedLibraryHlc, source: 'Claude' }));
         if (req.action === 'restore_snapshot') return this.e.handleMessage({ type: 'RESTORE_SNAPSHOT', spaceId: req.spaceId, snapshotId: req.snapshotId, tabIds: req.tabIds, expectedLibraryHlc: req.expectedLibraryHlc });
         if (req.action === 'describe_undo') return this.e.guarded(() => this.e.describeUndo(req.batchId));
-        if (req.action === 'undo') {
-          // An undo approved in the Mac app was approved for one revision of the library.
-          if (req.expectedLibraryHlc !== undefined && req.expectedLibraryHlc !== this.e.lib.libraryHlc()) return { ok: false, code: 'STALE', message: 'Your spaces changed after this undo was approved.' };
-          return this.e.handleMessage({ type: 'UNDO_BATCH', batchId: req.batchId });
-        }
+        // An undo approved in the Mac app was approved for one revision of the library: the undo itself checks it, under the commit lock.
+        if (req.action === 'undo') return this.e.handleMessage({ type: 'UNDO_BATCH', batchId: req.batchId, expectedLibraryHlc: req.expectedLibraryHlc });
         return this.e.handleMessage({ type: 'LIST_SNAPSHOTS', spaceId: req.spaceId });
       }
       default: throw new Error(`The extension does not answer ${type}`);
@@ -202,13 +232,21 @@ export class Integrations {
     return provider === 'apple-intelligence' || !this.ownKey(provider);
   }
 
+  /** Keys this browser does not hold but the Mac app does. */
+  private keysInMacApp() {
+    const mac = this.bridge.state === 'connected' ? this.bridge.capabilities : undefined;
+    return { anthropic: !this.ownKey('anthropic') && !!mac?.byoLlmConfigured, jev: !this.ownKey('jev') && !!mac?.jevConfigured };
+  }
+
   view(): Pick<RuntimeView, 'companion' | 'ai' | 'kosha'> {
     const providers = this.providers();
+    const keysInMacApp = this.keysInMacApp();
     const connected = this.bridge.state === 'connected';
     const status: CompanionStatus | undefined = connected ? this.status ?? { version: this.bridge.version ?? '', capabilities: this.bridge.capabilities, profiles: 1, folderSync: { mode: 'off' }, nativeBackup: {}, embeddings: { indexed: 0, total: 0 } } : undefined;
     return {
       companion: { state: this.bridge.state, ...(status ? { status } : {}), ...(connected && this.lastSnapshot ? { snapshot: { bytes: this.lastSnapshot.bytes, sha256: this.lastSnapshot.sent, verified: this.lastSnapshot.sent === this.lastSnapshot.acknowledged } } : {}) },
-      ai: { providers, can: capabilityMap(providers), anthropicModel: this.e.settings.anthropicModel, permissionRemoved: this.permissionRemoved },
+      // The Mac app runs its own key with its own model: what is shown is what will be used.
+      ai: { providers, can: capabilityMap(providers), anthropicModel: keysInMacApp.anthropic ? ANTHROPIC_DEFAULT_MODEL : this.e.settings.anthropicModel, keysInMacApp, permissionRemoved: this.permissionRemoved },
       kosha: this.kosha.view(),
     };
   }
@@ -267,12 +305,17 @@ export class Integrations {
   }
 
   /** Asks for a verdict, and says which tabs it was asked about (`key`): the verdict is for those and no others. */
-  private async classifyWith(provider: AiProviderName, spaceId: string, background = false): Promise<{ result: AiClassifyResult; key: string }> {
-    const key = tabsKey(await this.e.lib.tabsOf(spaceId));
-    const { mine } = await this.promptSpaces(spaceId);
-    if (mine.tabs.length === 0) return { result: { skipped: 'empty', provider }, key };
-    if (this.viaMac(provider)) return { result: await this.bridge.request('ai.classifySpace', { spaceId, ...(background ? { background: true } : {}) }), key };
-    return { result: provider === 'anthropic' ? await this.anthropic().classify(mine) : await this.jev().classify(mine), key };
+  private async classifyWith(provider: AiProviderName, spaceId: string, background = false): Promise<{ result: AiClassifyResult; key: string; choice: string }> {
+    const space = await this.e.lib.get('spaces', spaceId);
+    if (!space || space.state === 2) throw new RpcError('NOT_FOUND', 'That space no longer exists.');
+    // One read of the tabs gives both the fingerprint and what the model is shown, wherever it runs.
+    const tabs = await this.e.lib.tabsOf(spaceId);
+    const [key, choice, mine] = [tabsKey(tabs), kindChoice(space), promptSpace(space, tabs)];
+    if (mine.tabs.length === 0) return { result: { skipped: 'empty', provider }, key, choice };
+    // The Mac app is given these tabs, not asked to use its own copy: that copy can be an edit behind
+    // (a page opened a moment ago), and its verdict would then be about tabs it never saw.
+    if (this.viaMac(provider)) return { result: await this.bridge.request('ai.classifySpace', { spaceId, title: space.title, tabs: tabs.map((t) => ({ id: t.id, title: t.title, url: t.url })), ...(background ? { background: true } : {}) }), key, choice };
+    return { result: provider === 'anthropic' ? await this.anthropic().classify(mine) : await this.jev().classify(mine), key, choice };
   }
 
   /** Writes an AI verdict onto the Space, and mirrors a confident Knowledge verdict to Kosha. */
@@ -281,12 +324,18 @@ export class Integrations {
    * verdict on this Space, so it replaces their earlier choice; unasked, it never does.
    * Resolves to true when the verdict was written.
    */
-  private async applyClassification(spaceId: string, result: AiClassifyResult, key: string, manual = false): Promise<boolean> {
+  private async applyClassification(spaceId: string, result: AiClassifyResult, key: string, choice: string, manual = false): Promise<boolean> {
     const autoSync = result.spaceKind === 'knowledge' && (result.confidence ?? 0) >= JEV_ACCEPT_THRESHOLD && this.kosha.automatic();
     const { result: written } = await this.e.lib.commit(async (w) => {
       const cur = await w.get('spaces', spaceId);
       // A person's choice made in the meantime stands: unasked, the AI only fills in a Space nobody has typed.
       if (!cur || cur.state !== 0 || cur.isTemporary || (!manual && cur.spaceKindSource === 'user')) return false;
+      // Asked for by the person, the verdict replaces the choice that stood when they asked, and
+      // only that one: a type set while the model was thinking is newer than the question.
+      if (kindChoice(cur) !== choice) return false;
+      // Unasked, it also waits for whatever paused the classifier meanwhile: an open reorganize
+      // preview, the setting switched off, or the browser shutting down. The Space is looked at again later.
+      if (!manual && (this.previewsOpen > 0 || !this.e.settings.autoClassifySpaces || this.e.frozen())) return false;
       // Checked under the commit lock: if the tabs are no longer the ones the model saw, its answer
       // is about a different Space. It is dropped, and the Space is looked at again as it is now.
       if (tabsKey(await this.e.lib.tabsOf(spaceId)) !== key) return false;
@@ -360,8 +409,8 @@ export class Integrations {
     this.classifying = true;
     let again = CLASSIFY_PAUSE_MS;
     try {
-      const { result, key } = await this.classifyWith('apple-intelligence', space.id, true);
-      await this.applyClassification(space.id, result, key);
+      const { result, key, choice } = await this.classifyWith('apple-intelligence', space.id, true);
+      await this.applyClassification(space.id, result, key, choice);
       await this.e.emit();
     } catch (err) {
       // Busy, offline or failing: leave the Space as it is and come back later.
@@ -386,8 +435,8 @@ export class Integrations {
       case 'AI_SUGGEST_NAME': return this.suggestName(req.spaceId);
       case 'AI_CLASSIFY_SPACE': {
         const provider = this.pick('classify');
-        const { result, key } = await this.run(() => this.classifyWith(provider, req.spaceId));
-        const written = await this.applyClassification(req.spaceId, result, key, true);
+        const { result, key, choice } = await this.run(() => this.classifyWith(provider, req.spaceId));
+        const written = await this.applyClassification(req.spaceId, result, key, choice, true);
         // The note says what happened, and who answered: a cloud answer is never passed off as on-device.
         const who = PROVIDER_LABEL[result.provider] ?? 'AI';
         await this.e.emit({ message: !written ? 'Not classified: this space changed while it was being looked at. Try again.' : result.spaceKind ? `Classified as ${result.spaceKind === 'knowledge' ? 'Knowledge' : 'Work'} by ${who}` : `Not classified: ${who} would not look at these tabs` });

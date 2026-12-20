@@ -7,9 +7,15 @@ import type { CommitEvent, Library } from '../storage/library';
 
 type Kind = KoshaCaptureEnvelope['kind'];
 /** A send waiting to go out (or to be retried). Kept in the database so a worker restart loses none. */
-interface QueuedSend { id: string; kind: Kind; spaceId: string; tabIds?: string[]; attempts: number; nextAt: number; /** Asked for by the person ("Sync now"): sent even while automatic syncing is off. */ explicit?: true }
+interface QueuedSend { id: string; kind: Kind; spaceId: string; /** For an archive of tabs: each tab as it last was in this Space. */ items?: Left[]; attempts: number; nextAt: number; /** Asked for by the person ("Sync now"): sent even while automatic syncing is off. */ explicit?: true }
 /** Tabs a person took out of a Knowledge Space, waiting out the undo window before Kosha is told. */
-interface PendingArchive { id: string; spaceId: string; tabIds: string[]; fireAt: number }
+interface PendingArchive { id: string; spaceId: string; items: Left[]; fireAt: number }
+/**
+ * A tab as it was when it left a mirrored Space. Kosha is told about that page, the one it holds.
+ * Where the tab went and what it shows now is not Kosha's to know: it may be in a Work Space.
+ */
+interface Left { tabId: string; url: string; strictUrlKey: string; title: string }
+const left = (t: TabRecord): Left => ({ tabId: t.id, url: t.url, strictUrlKey: t.strictUrlKey, title: t.title });
 
 export interface KoshaHost {
   settings(): { koshaUrl: string; koshaAutoSync: boolean };
@@ -51,6 +57,8 @@ export class KoshaMirror {
   private draining: Promise<void> | undefined;
   private timer: unknown;
   private seq = 0;
+  /** The send whose request is out right now. */
+  private sending: QueuedSend | undefined;
   /** Spaces whose next successful upsert should be announced (an AI or manual first sync). */
   private announce = new Set<string>();
 
@@ -58,8 +66,10 @@ export class KoshaMirror {
 
   async load(): Promise<void> {
     const m = <T>(k: string) => this.lib.getMeta<T>(k);
-    this.queue = (await m<QueuedSend[]>('koshaQueue')) ?? [];
-    this.pending = (await m<PendingArchive[]>('koshaPendingArchives')) ?? [];
+    // An archive saved by an earlier build named its tabs by id only. It is dropped: what it would
+    // send can only be read from where those tabs are now, which is the very thing never to send.
+    this.queue = ((await m<QueuedSend[]>('koshaQueue')) ?? []).filter((q) => q.kind !== 'space_archive_items' || Array.isArray(q.items));
+    this.pending = ((await m<PendingArchive[]>('koshaPendingArchives')) ?? []).filter((x) => Array.isArray(x.items));
     this.log = (await m<KoshaLogEntry[]>('koshaSyncLog')) ?? [];
     this.unsupported = (await m<boolean>('koshaServerUnsupported')) ?? false;
     await this.refreshPermission();
@@ -117,12 +127,16 @@ export class KoshaMirror {
     // An undo brings tabs back: they are no longer waiting to be archived, and a later close starts its own window.
     if (event.undoOf) {
       const back = new Map(event.ops.filter((op) => op.store === 'tabs' && op.post.state === 0).map((op) => [op.post.id, (op.post as TabRecord).spaceId]));
-      this.pending = this.pending.map((x) => ({ ...x, tabIds: x.tabIds.filter((id) => back.get(id) !== x.spaceId) })).filter((x) => x.tabIds.length > 0);
+      this.pending = this.pending.map((x) => ({ ...x, items: x.items.filter((i) => back.get(i.tabId) !== x.spaceId) })).filter((x) => x.items.length > 0);
+      // An archive already past its window but not delivered yet (the server was down) is withdrawn
+      // the same way. Left queued, it would go out the moment the tab is closed again, inside the new undo window.
+      for (const q of this.queue) if (q.kind === 'space_archive_items' && q !== this.sending) q.items = (q.items ?? []).filter((i) => back.get(i.tabId) !== q.spaceId);
+      this.queue = this.queue.filter((q) => q.kind !== 'space_archive_items' || q === this.sending || (q.items ?? []).length > 0);
     }
     if (!this.automatic()) { await this.persist(); this.arm(); return; }
     const byPerson = event.origin !== 'engine';
     const upserts = new Set<string>();
-    const archives = new Map<string, string[]>();
+    const archives = new Map<string, Left[]>();
     for (const op of event.ops) {
       if (op.store === 'spaces') {
         const [pre, post] = [op.pre as Space | null, op.post as Space];
@@ -143,13 +157,13 @@ export class KoshaMirror {
       const [pre, post] = [op.pre as TabRecord | null, op.post as TabRecord];
       if (post.importedFrom === 'workona-resource') continue;
       // Left a Space: closed, or moved elsewhere. Only a person's own action counts, and never its undo.
-      if (pre && pre.state === 0 && !liveIn(post, pre.spaceId) && event.origin === 'user' && !event.undoOf) archives.set(pre.spaceId, [...(archives.get(pre.spaceId) ?? []), post.id]);
+      if (pre && pre.state === 0 && !liveIn(post, pre.spaceId) && event.origin === 'user' && !event.undoOf) archives.set(pre.spaceId, [...(archives.get(pre.spaceId) ?? []), left(pre)]);
       // Arrived in, or changed inside, a Space (an undo bringing a tab back lands here too).
       if (post.state === 0 && (!liveIn(pre, post.spaceId) || pre!.url !== post.url || pre!.title !== post.title)) upserts.add(post.spaceId);
     }
-    for (const [spaceId, tabIds] of archives) {
+    for (const [spaceId, items] of archives) {
       if (!mirrored(await this.lib.get('spaces', spaceId))) continue;
-      this.pending.push({ id: `a${this.p.clock.now()}-${++this.seq}`, spaceId, tabIds, fireAt: this.p.clock.now() + UNDO_TOAST_MS });
+      this.pending.push({ id: `a${this.p.clock.now()}-${++this.seq}`, spaceId, items, fireAt: this.p.clock.now() + UNDO_TOAST_MS });
     }
     // What the browser did on its own (a page loading, a title arriving) comes in bursts: one send a few seconds later covers them.
     for (const spaceId of upserts) if (mirrored(await this.lib.get('spaces', spaceId))) this.enqueue('space_upsert', spaceId, undefined, byPerson ? 0 : ENGINE_COALESCE_MS);
@@ -160,11 +174,12 @@ export class KoshaMirror {
     if (this.ready() && this.queue.some((q) => q.nextAt <= this.p.clock.now())) void this.sweep();
   }
 
-  private enqueue(kind: Kind, spaceId: string, tabIds?: string[], delay = 0, explicit = false): void {
+  private enqueue(kind: Kind, spaceId: string, items?: Left[], delay = 0, explicit = false): void {
     // One whole-Space send is enough however many edits asked for it. A person's request makes a waiting one go now.
-    const waiting = kind === 'space_archive_items' ? undefined : this.queue.find((q) => q.kind === kind && q.spaceId === spaceId && q.attempts === 0);
+    // The one being sent this moment does not count: its body is already built, so a later edit needs a send of its own.
+    const waiting = kind === 'space_archive_items' ? undefined : this.queue.find((q) => q.kind === kind && q.spaceId === spaceId && q.attempts === 0 && q !== this.sending);
     if (waiting) { if (delay === 0) waiting.nextAt = Math.min(waiting.nextAt, this.p.clock.now()); if (explicit) waiting.explicit = true; return; }
-    this.queue.push({ id: `q${this.p.clock.now()}-${++this.seq}`, kind, spaceId, ...(tabIds ? { tabIds } : {}), attempts: 0, nextAt: this.p.clock.now() + delay, ...(explicit ? { explicit: true as const } : {}) });
+    this.queue.push({ id: `q${this.p.clock.now()}-${++this.seq}`, kind, spaceId, ...(items ? { items } : {}), attempts: 0, nextAt: this.p.clock.now() + delay, ...(explicit ? { explicit: true as const } : {}) });
   }
 
   /** Sends every mirrored Space again: after syncing is switched back on, to catch up on what changed meanwhile. */
@@ -208,15 +223,17 @@ export class KoshaMirror {
     for (const due of this.pending.filter((x) => x.fireAt <= now)) {
       this.pending = this.pending.filter((x) => x !== due);
       // The library is the truth: a tab the person brought back (undo) is in its Space again and is left alone.
-      const gone: string[] = [];
-      for (const id of due.tabIds) if (!liveIn(await this.lib.get('tabs', id), due.spaceId)) gone.push(id);
+      const gone: Left[] = [];
+      for (const item of due.items) if (!liveIn(await this.lib.get('tabs', item.tabId), due.spaceId)) gone.push(item);
       if (gone.length && this.automatic() && mirrored(await this.lib.get('spaces', due.spaceId))) this.enqueue('space_archive_items', due.spaceId, gone);
     }
     let sent = 0;
     while (this.ready()) {
       const next = this.queue.filter((q) => q.nextAt <= this.p.clock.now() && this.maySend(q))[0];
       if (!next) break;
-      const outcome = await this.send(next);
+      this.sending = next;
+      let outcome: 'ok' | 'dropped' | 'retry';
+      try { outcome = await this.send(next); } finally { this.sending = undefined; }
       if (outcome === 'retry') {
         next.attempts += 1;
         const base = Math.min(SYNC_RETRY_BASE_MS * 2 ** (next.attempts - 1), SYNC_RETRY_MAX_MS);
@@ -256,12 +273,16 @@ export class KoshaMirror {
     if (q.kind === 'space_archive' && mirrored(space)) return null;
     if (q.kind === 'space_archive_items' && !mirrored(space)) return null;
     const now = new Date(this.p.clock.now()).toISOString();
-    let tabs: TabRecord[] = [];
-    if (q.kind === 'space_upsert') tabs = await this.lib.tabsOf(space.id);
-    else if (q.kind === 'space_archive_items') tabs = (await Promise.all((q.tabIds ?? []).map((id) => this.lib.get('tabs', id)))).filter((t): t is TabRecord => !!t && !liveIn(t, space.id));
+    let tabs: Left[] = [];
+    if (q.kind === 'space_upsert') tabs = (await this.lib.tabsOf(space.id)).filter((t) => t.importedFrom !== 'workona-resource').map(left);
+    else if (q.kind === 'space_archive_items') {
+      // The library is asked one thing only: is the tab back in this Space? What is sent is the page
+      // as it was here. The tab's record now may describe another Space and another page.
+      for (const item of q.items ?? []) if (!liveIn(await this.lib.get('tabs', item.tabId), space.id)) tabs.push(item);
+    }
     const items = tabs
-      .filter((t) => t.importedFrom !== 'workona-resource' && /^https?:\/\//i.test(t.url))
-      .map((t) => { const url = redactShareKey(t.url); return { tabId: t.id, url, strictUrlKey: redactShareKey(t.strictUrlKey), title: redactShareKey(t.title), capturedAt: now }; });
+      .filter((t) => /^https?:\/\//i.test(t.url))
+      .map((t) => { const url = redactShareKey(t.url); return { tabId: t.tabId, url, strictUrlKey: redactShareKey(t.strictUrlKey), title: redactShareKey(t.title), capturedAt: now }; });
     if (q.kind === 'space_archive_items' && items.length === 0) return null;
     const built = { source: 'tabla' as const, kind: q.kind, meta: { captured_at: now, client: BRAND.clientId, schema_version: SCHEMA_VERSION }, payload: { spaceId: space.id, spaceTitle: redactShareKey(space.title), spaceColor: space.color, spaceKindSource: space.spaceKindSource === 'ai' ? 'ai' as const : 'user' as const, items } };
     // The schema is the last gate: an envelope that still carries a share key is never sent.

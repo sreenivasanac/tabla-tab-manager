@@ -175,10 +175,10 @@ export function Check({ on, onChange, label }: { on: boolean; onChange: (on: boo
 }
 
 /** Single-line text input that commits on Enter (never while an IME is composing) and cancels on Escape. */
-export function InlineEdit({ initial, placeholder, onCommit, onCancel, className = 'ed', label }: { initial: string; placeholder?: string; onCommit: (value: string) => void; onCancel: () => void; className?: string; label: string }) {
+export function InlineEdit({ initial, placeholder, onCommit, onCancel, className = 'ed', label, saved = initial }: { initial: string; placeholder?: string; onCommit: (value: string) => void; onCancel: () => void; className?: string; label: string; /** What is saved now, when the field opens with something else (a suggestion): Enter keeps whatever differs from this. */ saved?: string }) {
   const [value, setValue] = useState(initial);
   const done = useRef(false);
-  const finish = (commit: boolean) => { if (done.current) return; done.current = true; if (commit && value.trim() && value.trim() !== initial) onCommit(value.trim()); else onCancel(); };
+  const finish = (commit: boolean) => { if (done.current) return; done.current = true; if (commit && value.trim() && value.trim() !== saved) onCommit(value.trim()); else onCancel(); };
   return (
     <input
       className={className} aria-label={label} value={value} placeholder={placeholder} autoFocus spellCheck={false}

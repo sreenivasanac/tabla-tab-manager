@@ -137,16 +137,18 @@ extension CompanionCore {
             // An undo is a change like any other: undoing a 6-tab move moves 6 tabs, undoing a "create"
             // deletes. The browser says what this one would do, and the same rule decides whether to ask.
             let what = try await forward(["action": "describe_undo", "batchId": .string(batchId)], deviceId: deviceId)
-            let tabs = what["tabs"]?.intValue ?? Int.max
+            // An answer that cannot be read is treated as the kind that needs approval.
+            let tabs = what["tabs"]?.intValue
             let destructive = what["destructive"]?.boolValue ?? true
-            let request: JSONValue = ["action": "undo", "batchId": .string(batchId), "expectedLibraryHlc": .string(library.libraryHlc)]
-            guard tabs > Tabla.mcpConfirmThresholdTabs || destructive else {
+            // The revision the description was given for: the library as it is now, after the browser answered.
+            let request: JSONValue = ["action": "undo", "batchId": .string(batchId), "expectedLibraryHlc": .string(profiles[deviceId]?.library.libraryHlc ?? library.libraryHlc)]
+            guard tabs.map({ $0 > Tabla.mcpConfirmThresholdTabs }) ?? true || destructive else {
                 var out = try await forward(request, deviceId: deviceId)
                 out["status"] = "undone"
                 return out
             }
             let label = what["label"]?.stringValue ?? "a change"
-            return propose(tool: tool, deviceId: deviceId, diff: ["undo": .string(batchId)], summary: ["Undo “\(label)” (\(tabs) tab\(tabs == 1 ? "" : "s")\(destructive ? ", removes or archives something" : ""))"], request: request)
+            return propose(tool: tool, deviceId: deviceId, diff: ["undo": .string(batchId)], summary: ["Undo “\(label)” (\(tabs.map { "\($0) tab\($0 == 1 ? "" : "s")" } ?? "tabs not counted")\(destructive ? ", removes or archives something" : ""))"], request: request)
 
         case "tabla_get_theme":
             try requireConnected(deviceId)

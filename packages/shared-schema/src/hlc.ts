@@ -38,7 +38,11 @@ export interface HlcClock {
   /** Fold in a timestamp seen from another device so later ticks sort after it. */
   receive(remote: HlcTimestamp): void;
   last(): HlcTimestamp | undefined;
+  /** The clock's whole state, to put back with `restore` when the work that ticked it was abandoned. */
+  state(): HlcClockState;
+  restore(state: HlcClockState): void;
 }
+export interface HlcClockState { lastMs: number; counter: number; last: HlcTimestamp | undefined }
 
 export function createHlcClock(deviceId8: string, now: () => number = Date.now, seed?: HlcTimestamp): HlcClock {
   let lastMs = 0;
@@ -73,6 +77,8 @@ export function createHlcClock(deviceId8: string, now: () => number = Date.now, 
     },
     receive: absorb,
     last: () => last,
+    state: () => ({ lastMs, counter, last }),
+    restore(state) { ({ lastMs, counter, last } = state); },
   };
 }
 

@@ -123,6 +123,9 @@ public struct FolderSyncStore: Sendable {
     }
 
     /// Other devices' latest snapshots: what a device joining the folder starts from.
+    /// The snapshot this device last left in the folder, if it has been here before.
+    public func ownSnapshot() -> Snapshot? { try? JSON.decode(Snapshot.self, from: Data(contentsOf: ownSnapshotFile)) }
+
     public func otherSnapshots() -> [Snapshot] {
         let names = (try? FileManager.default.contentsOfDirectory(atPath: snapshotsDirectory.path)) ?? []
         return names.filter { $0.hasSuffix("-latest.json") && $0 != "\(deviceId)-latest.json" }.sorted().compactMap {

@@ -299,7 +299,20 @@ public actor CompanionCore {
             let background = payload["background"]?.boolValue == true
             let busy = BridgeFailure(code: .unavailable, message: "Waiting: a change is being approved in the Tabla Mac app")
             if background, !awaitingProposals().isEmpty { throw busy }
-            let verdict = try await ai.classify(try aiSpace(try spaceId(), deviceId))
+            // The extension names the tabs it wants judged. They are used as given: this app's own
+            // copy of the Space can be one edit behind, and the answer is recorded against those tabs.
+            let space: AISpace
+            if let given = payload["tabs"]?.arrayValue {
+                let tabs = given.compactMap { tab -> AITab? in
+                    guard let id = tab["id"]?.stringValue, let url = tab["url"]?.stringValue else { return nil }
+                    return AITab(id: id, title: tab["title"]?.stringValue ?? "", url: url)
+                }
+                guard tabs.count == given.count else { throw BridgeFailure(code: .badRequest, message: "ai.classifySpace tabs need id and url") }
+                space = AISpace(id: try spaceId(), title: payload["title"]?.stringValue ?? "", tabs: tabs)
+            } else {
+                space = try aiSpace(try spaceId(), deviceId)
+            }
+            let verdict = try await ai.classify(space)
             if background, !awaitingProposals().isEmpty { throw busy }
             return classificationPayload(verdict)
         case "ai.suggestMoves", "ai.reorganize":
@@ -497,13 +510,17 @@ public actor CompanionCore {
         var merged = profile.library
         let changed = merged.apply(incoming)
         if !changed.isEmpty {
+            let reply: JSONValue
             do {
-                _ = try await request(deviceId, type: "library.remoteDelta", payload: ["items": try JSON.value(from: JSON.encode(changed))])
+                reply = try await request(deviceId, type: "library.remoteDelta", payload: ["items": try JSON.value(from: JSON.encode(changed))])
             } catch {
                 return // offsets stay where they were: the same lines are read again on the next pass
             }
             // The library may have moved while the extension answered: merge into what it is now.
             profiles[deviceId]?.library.apply(changed)
+            // The browser's revision after the merge. It moves on every accepted change, also one older
+            // than its newest clock, so an approval given before this merge no longer matches.
+            if let hlc = reply["libraryHlc"]?.stringValue, !hlc.isEmpty { profiles[deviceId]?.library.libraryHlc = hlc }
             libraryChanged(deviceId)
         }
         // While the browser was answering, the person may have picked another folder or turned sync
@@ -543,7 +560,15 @@ public actor CompanionCore {
             profiles[deviceId]!.state.seenSnapshots = []
             profiles[deviceId]!.state.folderSyncError = nil
             try? store.saveState(profiles[deviceId]!.state, for: deviceId)
-            publishToFolder(deviceId, changed: [], snapshot: true)
+            // Back in a folder this profile has written to before (sync was off for a while, or another
+            // folder was used): the other devices read a snapshot only on first sight and follow the
+            // change log after that, so whatever changed since this device's last snapshot here goes into the log.
+            var missed: [SyncItem] = []
+            if let folder = folderStore(deviceId), let mine = folder.ownSnapshot() {
+                let known = Dictionary(mine.items.map { ("\($0.entityType)/\($0.entityId)", $0.hlc) }, uniquingKeysWith: { a, _ in a })
+                missed = profiles[deviceId]!.library.syncItems().filter { known["\($0.entityType)/\($0.entityId)"] != $0.hlc }
+            }
+            publishToFolder(deviceId, changed: missed, snapshot: true)
             await pullFromFolder(deviceId)
         }
         changeHandler?()

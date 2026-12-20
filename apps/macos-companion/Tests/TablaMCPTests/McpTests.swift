@@ -189,6 +189,10 @@ private func move(_ n: Int) -> JSONValue { ["op": "move_tabs", "tabIds": .array(
             }
             let asked = await rig.core.callTool("tabla_undo_batch", arguments: ["batchId": "batch-apply"])
             #expect(asked["status"] == "approval_required", "\(what)")
+            // The sheet says what is known; an unreadable answer is not shown as a tab count.
+            let line = asked["summary"]?.arrayValue?.first?.stringValue ?? ""
+            #expect(what == [:] ? line.contains("tabs not counted") : !line.contains("not counted"), "\(line)")
+            #expect(!line.contains("9223372036854775807"))
             let proposalId = try #require(asked["proposalId"]?.stringValue)
             // Only the question reached the browser; the undo itself waits for the person.
             #expect(peer.next(where: isMcpRequest) != nil)

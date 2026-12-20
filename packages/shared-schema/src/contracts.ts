@@ -153,10 +153,15 @@ export interface CompanionStatus {
 export interface BridgePayloads {
   'library.syncSnapshot': { req: { libraryHlc: string; backup: Backup }; res: { libraryHlc: string; sha256: string } };
   'library.delta': { req: { libraryHlc: string; items: unknown[] }; res: { applied: number } };
-  'library.remoteDelta': { req: { items: unknown[] }; res: { applied: number } };
+  /** `libraryHlc`: the library's revision once the items are merged, which the Mac app adopts. */
+  'library.remoteDelta': { req: { items: unknown[] }; res: { applied: number; libraryHlc?: string } };
   'ai.suggestSpaceName': { req: { spaceId: string }; res: AiNameResult };
   /** `background`: asked by Tabla itself, not a person. The Mac app refuses it while an MCP change is waiting for approval. */
-  'ai.classifySpace': { req: { spaceId: string; background?: boolean }; res: AiClassifyResult };
+  /**
+   * `title` and `tabs`: exactly what the extension fingerprinted. The Mac app classifies these and not
+   * its own copy of the Space, which can be an edit behind; the verdict is then about known tabs.
+   */
+  'ai.classifySpace': { req: { spaceId: string; background?: boolean; title?: string; tabs?: Array<{ id: string; title: string; url: string }> }; res: AiClassifyResult };
   'ai.suggestMoves': { req: { spaceId: string }; res: AiMovesResult };
   'ai.reorganize': { req: { spaceId: string }; res: AiMovesResult };
   'search.semantic': { req: { query: string; limit?: number }; res: SemanticSearchResult };
@@ -280,6 +285,8 @@ export interface AiView {
   /** Which provider would run each action right now; absent when none can. */
   can: Partial<Record<AiAction, AiProviderName>>;
   anthropicModel: string;
+  /** Keys that only the Mac app holds (in its Keychain): used through it, with its own model, and removed there. */
+  keysInMacApp: { anthropic: boolean; jev: boolean };
   /** Saved keys whose site permission the person took away in the browser's settings. */
   permissionRemoved: SecretName[];
 }
@@ -379,7 +386,7 @@ export const SwRpcRequestSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('LIST_SNAPSHOTS'), spaceId: id }),
   z.object({ type: z.literal('RESTORE_SNAPSHOT'), spaceId: id, snapshotId: id, tabIds: z.array(id).optional(), expectedLibraryHlc: hlcGuard }),
   z.object({ type: z.literal('LIST_UNDO_JOURNAL') }),
-  z.object({ type: z.literal('UNDO_BATCH'), batchId: id }),
+  z.object({ type: z.literal('UNDO_BATCH'), batchId: id, expectedLibraryHlc: z.string().optional() }),
   z.object({ type: z.literal('PREVIEW_WORKONA'), rawJson: z.string() }),
   z.object({ type: z.literal('IMPORT_WORKONA'), rawJson: z.string(), options: z.object({ includeEmptyArchived: z.boolean(), importLegacyResourcesAsTabs: z.boolean() }) }),
   z.object({ type: z.literal('LIST_DUPLICATES'), spaceId: id.optional() }),

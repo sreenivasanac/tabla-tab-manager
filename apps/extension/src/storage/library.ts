@@ -149,7 +149,11 @@ export class Library {
   async commit<T>(fn: (w: Writer) => Promise<T> | T, opts: CommitOptions = {}): Promise<{ result: T; batchId?: string }> {
     return this.p.locks.request(LOCK.commit, async () => {
       const w = new Writer(this);
-      const result = await fn(w);
+      // Every write mints a clock value. If the work is then refused or fails, nothing was written,
+      // so the clock goes back too: the library's revision must only move when the library did.
+      const clock = this.hlc.state();
+      let result: T;
+      try { result = await fn(w); } catch (err) { this.hlc.restore(clock); throw err; }
       if (w.ops.size === 0 && w.meta.size === 0) return { result };
       const now = this.p.clock.now();
       let batchId: string | undefined;
@@ -177,13 +181,15 @@ export class Library {
    * Forward undo: writes new mutations with fresh clocks, field by field, and only where the
    * current value is still what the original operation left. Fields edited since are skipped.
    */
-  async undo(batchId: string): Promise<{ reverted: number; skipped: number; affectedSpaceIds: string[] } | null> {
+  async undo(batchId: string, check?: () => void): Promise<{ reverted: number; skipped: number; affectedSpaceIds: string[] } | null> {
     const row = await this.db.get('undoJournal', batchId);
     if (!row || row.undoneAt || row.expiresAt < this.p.clock.now()) return null;
     let reverted = 0;
     let skipped = 0;
     const spaces = new Set<string>();
     await this.commit(async (w) => {
+      // The caller's own condition (the revision an approval was given for), tested under the commit lock.
+      check?.();
       const changedSince = (cur: Record<string, unknown>, op: UndoOp, fields: string[]) => fields.some((f) => (cur.fieldHlcs as Record<string, string>)[f] !== (op.post.fieldHlcs as Record<string, string>)[f]);
       // First decide which of the Spaces this operation created must stay. A Space that was renamed,
       // recoloured or retyped later is someone's work now. So is one that holds a tab this operation

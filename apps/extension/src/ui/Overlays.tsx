@@ -95,15 +95,18 @@ function Palette({ mode }: { mode: 'search' | 'commands' | 'switcher' }) {
 
   // Matches by meaning from the Mac app arrive after the keyword results and are fused into them.
   // They belong to one query: a late answer for an earlier query is dropped.
-  const hybrid = !!s.runtime?.ai.providers.localEmbeddings && mode === 'search' && !isCmd;
+  // Asked whenever the Mac app is connected, even while it reports no model for meaning: the
+  // question is also what makes the worker look again, so a model that has arrived since is noticed.
+  const asks = s.runtime?.companion.state === 'connected' && mode === 'search' && !isCmd;
+  const hybrid = asks && !!s.runtime?.ai.providers.localEmbeddings;
   const [meaning, setMeaning] = useState<{ query: string; hits: SemanticHit[] } | null>(null);
   const [merging, setMerging] = useState(false);
   const asked = useRef(0);
   useEffect(() => {
     const q = query.trim();
-    if (!hybrid || q.length < 3) { setMeaning(null); setMerging(false); return; }
+    if (!asks || q.length < 3) { setMeaning(null); setMerging(false); return; }
     const mine = ++asked.current;
-    setMerging(true);
+    setMerging(hybrid);
     const timer = setTimeout(() => {
       void rpc<SemanticSearchResult>({ type: 'SEARCH_SEMANTIC', query: q, limit: 40 }, { quiet: true })
         .then((res) => { if (mine === asked.current) setMeaning(res.mode === 'hybrid' ? { query: q, hits: res.hits } : null); })
@@ -111,7 +114,7 @@ function Palette({ mode }: { mode: 'search' | 'commands' | 'switcher' }) {
         .finally(() => { if (mine === asked.current) setMerging(false); });
     }, 150);
     return () => clearTimeout(timer);
-  }, [query, hybrid]);
+  }, [query, hybrid, asks]);
 
   const shown: Item[] = useMemo(() => {
     if (!hybrid || !meaning || meaning.query !== query.trim() || meaning.hits.length === 0) return items;

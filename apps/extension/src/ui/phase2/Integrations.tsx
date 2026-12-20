@@ -14,10 +14,10 @@ const KOSHA_STATUS: Record<KoshaView['state'] | 'testing', [string, 'ok' | 'err'
 const LOG_ACTION: Record<string, string> = { space_upsert: 'Synced', space_archive_items: 'Archived tabs', space_archive: 'Archived space', probe: 'Connection test' };
 
 /** A password field for a key that is never shown again once saved: only that it is saved. */
-function KeyField({ id, label, saved, placeholder, value, onChange }: { id: string; label: string; saved: boolean; placeholder: string; value: string; onChange: (v: string) => void }) {
+function KeyField({ id, label, saved, savedLabel = 'Saved', placeholder, value, onChange }: { id: string; label: string; saved: boolean; savedLabel?: string; placeholder: string; value: string; onChange: (v: string) => void }) {
   return (
     <div className="fld"><label htmlFor={id}>{label}</label>
-      <div className="inp"><input id={id} type="password" autoComplete="off" spellCheck={false} value={value} placeholder={saved ? 'Paste to replace' : placeholder} onChange={(e) => onChange(e.target.value)} />{saved && <span className="saved"><Icon name="check" />Saved</span>}</div>
+      <div className="inp"><input id={id} type="password" autoComplete="off" spellCheck={false} value={value} placeholder={saved ? 'Paste to replace' : placeholder} onChange={(e) => onChange(e.target.value)} />{saved && <span className="saved"><Icon name="check" />{savedLabel}</span>}</div>
     </div>
   );
 }
@@ -72,7 +72,10 @@ export function AiIntegrations({ focusLog }: { focusLog?: boolean }) {
   const remove = (name: SecretName) => void rpc({ type: 'SAVE_SECRET_CONFIG', name, value: null }).catch(() => undefined);
   const folder = async (mode: 'off' | 'icloud' | 'choose') => { setBusy('folder'); try { await rpc({ type: 'CONFIGURE_FOLDER_SYNC', mode }); } catch { /* shown as a toast */ } setBusy(null); };
 
-  const needsToken = !rt.kosha.tokenSaved || originPattern(koshaUrl.trim()) !== originPattern(rt.kosha.url);
+  // A token is for one server (scheme, host and port): any other address needs its own.
+  const originOf = (url: string) => { try { return new URL(url).origin; } catch { return undefined; } };
+  const inMac = rt.ai.keysInMacApp;
+  const needsToken = !rt.kosha.tokenSaved || originOf(koshaUrl.trim()) !== originOf(rt.kosha.url);
   const koshaState: KoshaView['state'] | 'testing' = busy === 'kosha' ? 'testing' : rt.kosha.state;
   const [koshaLabel, koshaTone] = KOSHA_STATUS[koshaState];
   const koshaHost = rt.kosha.url.replace(/^https?:\/\//, '') || 'the server';
@@ -150,16 +153,16 @@ export function AiIntegrations({ focusLog }: { focusLog?: boolean }) {
       <section className="isec" aria-labelledby="sec-ai">
         <div className="isec-h"><h4 id="sec-ai"><Icon name="sparkles" />Your own AI keys</h4>{rt.ai.providers.anthropic || rt.ai.providers.jev ? <StatusPill tone="ok">{[rt.ai.providers.anthropic && 'Claude', rt.ai.providers.jev && 'Jev'].filter(Boolean).join(' and ')} saved</StatusPill> : removed.has('anthropic') || removed.has('jev') ? <StatusPill tone="err">Permission removed</StatusPill> : <StatusPill tone="off">None</StatusPill>}</div>
         <div className="row2">
-          <KeyField id="akey" label="Anthropic API key" saved={rt.ai.providers.anthropic || removed.has('anthropic')} placeholder="sk-ant-…" value={anthropicKey} onChange={setAnthropicKey} />
-          <div className="fld"><label htmlFor="amodel">Claude model</label><div className="inp"><select id="amodel" value={rt.ai.anthropicModel} onChange={(e) => act.settings({ anthropicModel: e.target.value })}>{ANTHROPIC_MODELS.map((m) => <option key={m} value={m}>{ANTHROPIC_MODEL_LABELS[m] ?? m}</option>)}</select></div></div>
+          <KeyField id="akey" label="Anthropic API key" saved={rt.ai.providers.anthropic || removed.has('anthropic')} savedLabel={inMac.anthropic ? 'Saved in the Mac app' : 'Saved'} placeholder="sk-ant-…" value={anthropicKey} onChange={setAnthropicKey} />
+          <div className="fld"><label htmlFor="amodel">Claude model</label><div className="inp"><select id="amodel" value={rt.ai.anthropicModel} disabled={inMac.anthropic} onChange={(e) => act.settings({ anthropicModel: e.target.value })}>{ANTHROPIC_MODELS.map((m) => <option key={m} value={m}>{ANTHROPIC_MODEL_LABELS[m] ?? m}</option>)}</select></div></div>
         </div>
-        <p className="disc"><Icon name="info" sm />Tab titles and URLs are sent to api.anthropic.com only when you click an AI action. Model: {rt.ai.anthropicModel}.</p>
+        <p className="disc"><Icon name="info" sm />Tab titles and URLs are sent to api.anthropic.com only when you click an AI action. Model: {rt.ai.anthropicModel}.{inMac.anthropic && <> This key is kept by the Mac app, which uses that model; change or remove it in the Mac app, under API keys. A key saved here is used instead, with the model you choose.</>}</p>
         {errors.anthropic ? <ErrText>{errors.anthropic}</ErrText> : removed.has('anthropic') ? <ErrText>Permission removed: the browser no longer lets Tabla reach api.anthropic.com. Save the key again to allow it.</ErrText> : null}
-        <div className="btnrow"><button className="btn primary" disabled={busy === 'anthropic' || !anthropicKey.trim()} onClick={() => onSaveKey('anthropic', anthropicKey.trim(), () => setAnthropicKey(''))}>{busy === 'anthropic' ? <><span className="spin" />Saving…</> : 'Save Claude key'}</button>{(rt.ai.providers.anthropic || removed.has('anthropic')) && <button className="btn ghost" onClick={() => remove('anthropic')}>Remove</button>}</div>
-        <KeyField id="jkey" label="TypeSafe Jev API key" saved={rt.ai.providers.jev || removed.has('jev')} placeholder="Paste your Jev key" value={jevKey} onChange={setJevKey} />
-        <p className="disc"><Icon name="info" sm />Sent to api.typesafe.ai (jev-latest) only when you click an AI action. Supports Space classification and tab moves; it cannot write names.</p>
+        <div className="btnrow"><button className="btn primary" disabled={busy === 'anthropic' || !anthropicKey.trim()} onClick={() => onSaveKey('anthropic', anthropicKey.trim(), () => setAnthropicKey(''))}>{busy === 'anthropic' ? <><span className="spin" />Saving…</> : 'Save Claude key'}</button>{((rt.ai.providers.anthropic && !inMac.anthropic) || removed.has('anthropic')) && <button className="btn ghost" onClick={() => remove('anthropic')}>Remove</button>}</div>
+        <KeyField id="jkey" label="TypeSafe Jev API key" saved={rt.ai.providers.jev || removed.has('jev')} savedLabel={inMac.jev ? 'Saved in the Mac app' : 'Saved'} placeholder="Paste your Jev key" value={jevKey} onChange={setJevKey} />
+        <p className="disc"><Icon name="info" sm />Sent to api.typesafe.ai (jev-latest) only when you click an AI action. Supports Space classification and tab moves; it cannot write names.{inMac.jev && <> This key is kept by the Mac app; change or remove it there, under API keys.</>}</p>
         {errors.jev ? <ErrText>{errors.jev}</ErrText> : removed.has('jev') ? <ErrText>Permission removed: the browser no longer lets Tabla reach api.typesafe.ai. Save the key again to allow it.</ErrText> : null}
-        <div className="btnrow"><button className="btn primary" disabled={busy === 'jev' || !jevKey.trim()} onClick={() => onSaveKey('jev', jevKey.trim(), () => setJevKey(''))}>{busy === 'jev' ? <><span className="spin" />Saving…</> : 'Save Jev key'}</button>{(rt.ai.providers.jev || removed.has('jev')) && <button className="btn ghost" onClick={() => remove('jev')}>Remove</button>}</div>
+        <div className="btnrow"><button className="btn primary" disabled={busy === 'jev' || !jevKey.trim()} onClick={() => onSaveKey('jev', jevKey.trim(), () => setJevKey(''))}>{busy === 'jev' ? <><span className="spin" />Saving…</> : 'Save Jev key'}</button>{((rt.ai.providers.jev && !inMac.jev) || removed.has('jev')) && <button className="btn ghost" onClick={() => remove('jev')}>Remove</button>}</div>
         <div className="line" style={{ borderBottom: 0, paddingBottom: 0 }}>
           <div className="tx">Classify spaces automatically<span>{freeAi ? 'Runs free on this Mac with Apple Intelligence, one space at a time while you are idle.' : 'Needs the Mac app. Your own keys are used only when you click an AI action.'}</span></div>
           <Toggle on={rt.settings.autoClassifySpaces && freeAi} disabled={!freeAi} onChange={(v) => act.settings({ autoClassifySpaces: v })} label="Classify spaces automatically" />

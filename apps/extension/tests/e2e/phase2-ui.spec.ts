@@ -107,6 +107,14 @@ test('with the Mac app: Suggest name, the reorganize preview with undo and a sta
   expect(((await state(tabla)).spaces as any[]).find((s) => s.id === inbox).title).toBe('Inbox'); // nothing renamed until Enter
   await home.keyboard.press('Escape');
   await expect(home.locator('.titlerow h1')).toHaveText('Inbox');
+  // Enter keeps the suggestion as it stands, without the person having to change a letter of it.
+  await chip.click();
+  await expect(field).toHaveValue('Clock papers');
+  await home.keyboard.press('Enter');
+  await expect(home.locator('.titlerow h1')).toHaveText('Clock papers');
+  expect(((await state(tabla)).spaces as any[]).find((s) => s.id === inbox).title).toBe('Clock papers');
+  await tabla.rpc({ type: 'UPDATE_SPACE', spaceId: inbox, patch: { title: 'Inbox' } });
+  await expect(home.locator('.titlerow h1')).toHaveText('Inbox');
 
   // Reorganize: moves grouped by the existing Space they go to.
   await home.getByRole('button', { name: 'Space menu' }).last().click();

@@ -21,7 +21,7 @@ describe('remote delta on a Space that is open in a window', () => {
     w.engine.lib.commitListeners.push((e) => commits.push(e));
     const added = remoteTab(spaceId, u('from-phone'), 'Saved on the phone');
 
-    expect(await w.engine.applyRemoteDelta([asRemote(added)])).toEqual({ applied: 1 });
+    expect(await w.engine.applyRemoteDelta([asRemote(added)])).toMatchObject({ applied: 1 });
     // It is saved-but-not-loaded for this window: nothing was opened in the browser.
     expect(w.engine.bindings.get(windowId)!.deferredTabIds).toContain(added.id);
     expect(pages(w, windowId)).toEqual(urls('paper', 3));
@@ -97,10 +97,10 @@ describe('remote delta on a Space that is open in a window', () => {
     const { spaceId } = await namedSpace(w, 'Research', urls('paper', 1));
     const added = remoteTab(spaceId, u('x'), 'X');
     const before = w.engine.lib.libraryHlc();
-    expect(await w.engine.applyRemoteDelta(['garbage', { ...asRemote(added), hlc: 'bad' }, { ...asRemote(added), payload: { url: 5 } }])).toEqual({ applied: 0 });
+    expect(await w.engine.applyRemoteDelta(['garbage', { ...asRemote(added), hlc: 'bad' }, { ...asRemote(added), payload: { url: 5 } }])).toMatchObject({ applied: 0 });
     expect(w.engine.lib.libraryHlc()).toBe(before);
-    expect(await w.engine.applyRemoteDelta([asRemote(added)])).toEqual({ applied: 1 });
-    expect(await w.engine.applyRemoteDelta([asRemote(added)])).toEqual({ applied: 0 });
+    expect(await w.engine.applyRemoteDelta([asRemote(added)])).toMatchObject({ applied: 1 });
+    expect(await w.engine.applyRemoteDelta([asRemote(added)])).toMatchObject({ applied: 0 });
     // The library clock moved past the remote change, so later local edits sort after it.
     expect(w.engine.lib.libraryHlc() >= added.hlc).toBe(true);
     expect(await rpc(w.engine, { type: 'GET_STATE' })).toMatchObject({ runtime: { libraryHlc: w.engine.lib.libraryHlc() } });

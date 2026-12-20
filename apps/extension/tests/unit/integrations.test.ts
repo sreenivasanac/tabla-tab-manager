@@ -55,7 +55,7 @@ describe('the Mac app connection', () => {
     const item = { entityType: 'tab', entityId: local.id, hlc: '1999999999999:0000:otherdev', state: 0, encrypted: false, payload: { title: 'Renamed elsewhere', fieldHlcs: { title: '1999999999999:0000:otherdev' } } };
     // Sent without the required fields a full item has: the missing ones come from the local record's merge.
     const full = { ...item, payload: { ...Object.fromEntries(Object.entries(local).filter(([k]) => !['id', 'hlc', 'state', 'lastActiveAt'].includes(k))), ...item.payload, fieldHlcs: { ...local.fieldHlcs, ...item.payload.fieldHlcs } } };
-    expect(await w.companion.ask('library.remoteDelta', { items: [full] })).toEqual({ applied: 1 });
+    expect(await w.companion.ask('library.remoteDelta', { items: [full] })).toMatchObject({ applied: 1 });
     await w.fx.advance(600); await flush(w);
     expect((await w.engine.lib.get('tabs', local.id))!.title).toBe('Renamed elsewhere');
     expect(w.companion.of('library.delta').length).toBe(before);

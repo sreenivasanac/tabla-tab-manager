@@ -1302,12 +1302,16 @@ export class Engine extends EngineCore {
       case 'LIST_UNDO_JOURNAL': return (await this.lib.listUndo()).map((r): UndoEntryView => ({ batchId: r.batchId, at: r.at, label: r.label, undoneAt: r.undoneAt, expiresAt: r.expiresAt }));
       case 'UNDO_BATCH': {
         // What is on screen is saved first, so the undo compares against the present, not a stale copy.
-        for (const b of this.bindings.values()) await this.saveWindow(b.windowId, 'undo', true);
+        // With a revision (an undo approved in the Mac app), each save and the undo itself check it,
+        // as every other approved change does: nothing from elsewhere lands in between.
+        this.guard(req.expectedLibraryHlc);
+        const seen = await this.saveGuarded([...this.bindings.keys()], 'undo', req.expectedLibraryHlc);
+        const check = () => this.guard(seen);
         // An operation that finishes in its window after its record is listed (adoption saves its
         // tabs in a second step) holds that window's lock until it is done: undo waits for it, so it
         // reverts the whole operation and never a half-written record.
         const ctx = (await this.lib.db.get('undoJournal', req.batchId))?.windowContext;
-        const r = ctx === undefined ? await this.lib.undo(req.batchId) : await this.withWindow(ctx, () => this.lib.undo(req.batchId));
+        const r = ctx === undefined ? await this.lib.undo(req.batchId, check) : await this.withWindow(ctx, () => this.lib.undo(req.batchId, check));
         if (!r) throw new RpcError('NOT_FOUND', 'That action can no longer be undone.');
         // A window whose Space was un-created is simply left alone again: its tabs stay open.
         for (const b of [...this.bindings.values()]) { const s = await this.lib.get('spaces', b.spaceId); if (s?.state === 2) { this.bindings.delete(b.windowId); this.unmanaged.add(b.windowId); } }

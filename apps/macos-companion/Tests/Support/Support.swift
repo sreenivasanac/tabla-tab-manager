@@ -22,7 +22,9 @@ public actor FakeAI: AIProviding {
     public func setMoves(_ moves: [AIMove]) { self.moves = moves }
     public func capabilities() async -> BridgeCapabilities { BridgeCapabilities(foundationModels: true, localEmbeddings: true) }
     public func suggestSpaceName(_ space: AISpace) async throws -> (title: String, provider: AIProviderName) { (name, .appleIntelligence) }
-    public func classify(_ space: AISpace) async throws -> AIClassification { classification }
+    /// The Spaces handed to `classify`, as they were handed over.
+    public var classified: [AISpace] = []
+    public func classify(_ space: AISpace) async throws -> AIClassification { classified.append(space); return classification }
     public func suggestMoves(in space: AISpace, candidates: [AISpace], mode: AIMoveMode) async throws -> (moves: [AIMove], provider: AIProviderName) {
         (moves.filter { move in space.tabs.contains { $0.id == move.tabId } }, .appleIntelligence)
     }

@@ -416,7 +416,7 @@ export class EngineCore {
   protected integrationsView(): Pick<RuntimeView, 'companion' | 'ai' | 'kosha'> {
     return {
       companion: { state: 'disconnected' },
-      ai: { providers: { appleIntelligence: false, anthropic: false, jev: false, localEmbeddings: false }, can: {}, anthropicModel: this.settings.anthropicModel, permissionRemoved: [] },
+      ai: { providers: { appleIntelligence: false, anthropic: false, jev: false, localEmbeddings: false }, can: {}, anthropicModel: this.settings.anthropicModel, keysInMacApp: { anthropic: false, jev: false }, permissionRemoved: [] },
       kosha: { url: this.settings.koshaUrl, tokenSaved: false, state: 'unset', autoSync: this.settings.koshaAutoSync, pending: 0, log: [] },
     };
   }
@@ -1070,8 +1070,9 @@ export class EngineCore {
    * marked "saved, not loaded" for that binding, and a tab another device removed is let go of.
    * No browser tab is ever opened or closed by this: a page that is on screen stays on screen.
    */
-  async applyRemoteDelta(items: unknown[]): Promise<{ applied: number }> {
+  async applyRemoteDelta(items: unknown[]): Promise<{ applied: number; libraryHlc: string }> {
     let applied = 0;
+    let detached = false;
     await this.lib.commit(async (w) => {
       const touched: TabRecord[] = [];
       const readdressed = new Set<string>();
@@ -1093,7 +1094,14 @@ export class EngineCore {
           if (local && (local as TabRecord).strictUrlKey !== (merged as TabRecord).strictUrlKey) readdressed.add(entity.id);
         }
       }
+      // The library's revision is what an approval is tied to. A merged field can be older than the
+      // newest clock seen here, so receiving it alone may leave the revision where it was: every
+      // accepted change moves it.
+      if (applied) this.lib.hlc.tick();
       if (touched.length === 0) return;
+      // A page resting in the Vault or a parked group for a tab that now points elsewhere is let go
+      // of as well; otherwise switching back would bind it again and save the old page over the new address.
+      for (const registry of [this.vaultTabs, this.parked]) for (const [cid, e] of [...registry]) if (readdressed.has(e.tabId)) { registry.delete(cid); detached = true; }
       const holders: Array<{ spaceId: string; deferredTabIds: string[]; tabMap?: Record<string, string> }> = [...this.bindings.values(), ...this.softClosed];
       for (const tab of touched) {
         for (const b of holders) {
@@ -1111,8 +1119,10 @@ export class EngineCore {
       }
       this.persistRuntime(w);
     }, { origin: 'sync' });
+    // A page let go of in the Vault is moved into a window of its own, never closed.
+    if (detached) await this.sweepVaultStrays();
     if (applied) await this.emit();
-    return { applied };
+    return { applied, libraryHlc: this.lib.libraryHlc() };
   }
 
   /** Hook for work that follows a successful save (the first backup). */

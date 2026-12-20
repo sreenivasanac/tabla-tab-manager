@@ -590,3 +590,20 @@ describe('review round 3 and the approved design-review changes', () => {
     expect(FolderSyncV1.shape.snapshot.safeParse({ schemaVersion: 2, deviceId: 'd', libraryHlc: item.hlc, writtenAt: 1, items: [] }).success).toBe(false);
   });
 });
+
+describe('a clock put back after abandoned work', () => {
+  it('issues the same next timestamp as if the abandoned ticks had never happened', () => {
+    let now = 1_766_000_000_000;
+    const clock = createHlcClock('dev0000a', () => now);
+    clock.tick();
+    const before = clock.last();
+    const saved = clock.state();
+    clock.tick(); clock.tick();
+    clock.receive('1766000009999:0003:otherdev');
+    clock.restore(saved);
+    expect(clock.last()).toBe(before);
+    expect(clock.tick()).toBe('1766000000000:0001:dev0000a');
+    now += 5;
+    expect(clock.tick()).toBe('1766000000005:0000:dev0000a');
+  });
+});

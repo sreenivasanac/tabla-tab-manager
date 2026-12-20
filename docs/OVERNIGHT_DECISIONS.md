@@ -168,6 +168,19 @@ Run `5fb1e138b9a7875a53b232de1cc440ff`, build step on branch `t3/native-companio
 8. **Packaging signs with any code-signing certificate before falling back to ad hoc** (hardened runtime only with Developer ID), and stops only a copy running from the bundle it replaces.
 9. **Still not done: the Kosha backend change** (decision 11 above), for the same reason.
 
+### Changed in review round 2
+
+1. **Kosha is told about a removed tab as it was in the Knowledge Space.** The page's address and title are kept from the moment it left; where the tab went and what it shows afterwards is never read for an archive. An undo also withdraws an archive that was waiting for a retry.
+2. **The Mac app classifies the tabs the extension sends** (`ai.classifySpace` carries `title` and `tabs`), not its own copy of the Space, which can be an edit behind.
+3. **An AI verdict yields to a newer choice.** It is applied only if the Space's type has not been set since the question was asked, and an unasked verdict is dropped if a reorganize preview opened or automatic classification was switched off meanwhile.
+4. **The library revision moves on every accepted change from another device,** including one older than this browser's newest clock, and the Mac app adopts the revision the browser reports after a merge. A refused or failed commit puts the clock back.
+5. **An approved undo checks its revision under the commit lock,** as other approved changes do.
+6. **A page resting in the Vault for a tab another device re-addressed is let go of** and moved into a window of its own; the saved tab keeps the new address.
+7. **A key kept only by the Mac app is shown as "Saved in the Mac app"** with the model the Mac app uses (`ANTHROPIC_DEFAULT_MODEL`); the model picker is disabled and there is no Remove button in the browser for it.
+8. **Turning folder sync back on writes what changed since this device's last snapshot in that folder into its change log,** because other devices read a snapshot only once.
+9. **Deltas wait while a whole-library send is in progress,** and a refused first send is retried on the same connection.
+10. **Still not done: the Kosha backend change** (decision 11 above). It needs the owner's go-ahead to change `kosha-knowledge-library`, which this run may only read.
+
 ### Live results (this Mac, macOS 26.7.4, Apple Intelligence available)
 
 - `TablaCompanion --smoke-ai`: name a 60-tab Space 3.3 s; classify 0.8–1.0 s; reorganize 60 tabs into 3 existing Spaces 23–26 s (20/20/20, matching the synthetic split); hybrid search for "distributed clock ordering" returned the clock papers first. Cost $0.00.
