@@ -220,6 +220,15 @@ export class Library {
               skipped += 1;
             }
           }
+          // A tab group is only restored together with the Space it belongs to: a tab that stays in
+          // another Space (its move back was skipped) stays ungrouped there.
+          if (op.store === 'tabs' && 'tabGroupId' in patch) {
+            const endSpace = 'spaceId' in patch ? patch.spaceId : cur.spaceId;
+            if (!same(endSpace, op.pre.spaceId)) {
+              delete patch.tabGroupId;
+              skipped += 1;
+            }
+          }
           if (op.store !== 'spaces' && typeof op.pre.spaceId === 'string') spaces.add(op.pre.spaceId);
         }
         if (Object.keys(patch).length) {

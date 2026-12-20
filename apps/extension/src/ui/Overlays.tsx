@@ -93,7 +93,7 @@ function Palette({ mode }: { mode: 'search' | 'commands' | 'switcher' }) {
 
   useEffect(() => { setAt(0); }, [query, isCmd, scope, filters, mode]);
   // A result set that shrank for any other reason (a library change) keeps the cursor on a real row.
-  useEffect(() => { if (at >= items.length) setAt(Math.max(0, items.length - 1)); }, [items.length, at]);
+  useEffect(() => { setAt((a) => Math.min(a, Math.max(0, items.length - 1))); }, [items.length, at]);
   useEffect(() => { listRef.current?.querySelector('.pi.on')?.scrollIntoView({ block: 'nearest' }); }, [at]);
 
   const openItem = (item: Item, how: { copy?: boolean; background?: boolean } = {}) => {

@@ -127,6 +127,26 @@ describe('PR #1 review regressions', () => {
     expect(res.skipped).toBeGreaterThanOrEqual(1);
   });
 
+  it('undoing a tab move never gives the tab back a group from a Space it is no longer in', async () => {
+    const w = await installed();
+    const { spaceId: a } = await rpc(w.engine, { type: 'CREATE_SPACE', title: 'A' });
+    const { spaceId: b } = await rpc(w.engine, { type: 'CREATE_SPACE', title: 'B' });
+    const { spaceId: c } = await rpc(w.engine, { type: 'CREATE_SPACE', title: 'C' });
+    await w.engine.lib.commit((wr) => { wr.create('tabs', { ...w.engine.lib.tabFields(w.fx.clock.t, a, { url: u('t'), order: 0 }), tabGroupId: 'g-a' } as never); });
+    const tab = (await w.engine.lib.tabsOf(a))[0]!;
+    await rpc(w.engine, { type: 'MOVE_TABS', tabIds: [tab.id], fromSpaceId: a, toSpaceId: b });
+    const move = await journal(w, 'Move');
+    // Dragged B -> C -> B: each drag patches only spaceId, so the tabGroupId clock is untouched.
+    for (const to of [c, b]) {
+      const cur = (await w.engine.lib.get('tabs', tab.id))!;
+      await w.engine.lib.commit((wr) => { wr.patch('tabs', cur as never, { spaceId: to } as never); });
+    }
+    await rpc(w.engine, { type: 'UNDO_BATCH', batchId: move.batchId });
+    const after = (await w.engine.lib.get('tabs', tab.id))!;
+    expect(after.spaceId).toBe(b);
+    expect(after.tabGroupId).toBeUndefined();
+  });
+
   it('undo of an adoption that is still saving its tabs waits and reverts all of them', async () => {
     const w = await installed();
     const win = await w.fx.userOpenWindow(urls('adopt', 3));
