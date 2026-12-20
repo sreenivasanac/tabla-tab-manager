@@ -25,7 +25,10 @@ export default defineConfig({
     // `downloads` writes the local backup files. Tabla does not ask for `downloads.ui` (it never
     // changes Chrome's download UI) or for `history`.
     // `nativeMessaging` reaches the optional Mac companion (com.pragnyalabs.tabla); without it installed nothing happens.
-    permissions: ['sidePanel', 'tabs', 'tabGroups', 'storage', 'unlimitedStorage', 'downloads', 'offscreen', 'alarms', 'favicon', 'nativeMessaging'],
+    // `identity` runs the Google sign-in for Drive sync (launchWebAuthFlow with the person's own client ID).
+    // `scripting` registers the share-page script for a self-hosted server's /s/* pages; the built-in
+    // host's script comes from entrypoints/share-bridge.content.ts.
+    permissions: ['sidePanel', 'tabs', 'tabGroups', 'storage', 'unlimitedStorage', 'downloads', 'offscreen', 'alarms', 'favicon', 'nativeMessaging', 'identity', 'scripting'],
     // No site access by default. One origin is asked for, inside the click, when the person saves a
     // Claude key (api.anthropic.com), a Jev key (api.typesafe.ai) or their Kosha server's address.
     optional_host_permissions: ['https://*/*', 'http://localhost/*', 'http://127.0.0.1/*'],

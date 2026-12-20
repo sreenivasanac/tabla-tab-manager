@@ -2,7 +2,7 @@ import { ulid } from 'ulid';
 import {
   ALARM, BRAND, DRAG_LOCK_RETRY_MS, LOCK, MAX_URL_LENGTH, LAZY_MATERIALIZE_NEIGHBORS, PARKED_GROUP_MARKER, PARKED_SOUND_GRACE_MIN, SEARCH_INDEX_MAX_SNAPSHOTS_PER_SPACE, SWITCH_FENCE_SETTLE_MS,
   BackupV1, SettingsSchema, SwRpcRequestSchema, builtInTheme, domainOf, isNewTabUrl, isRealWebsite, isRestorableUrl, looseUrlKey, normalizeRestorableUrl, parseTheme,
-  smartSessionTitle, strictUrlKey, SchemaVersionError,
+  smartSessionTitle, strictUrlKey, SchemaVersionError, originOf,
   type BackupStatus, type DuplicateGroup, type ErrorCode, type McpWriteOp, type RuntimeView, type SnapshotView, type Space, type SwRpcRequest, type SwRpcResponse, type TabRecord, type UiIntent, type UndoEntryView, type UndoToast,
 } from '@tabla/shared-schema';
 import { findDuplicates } from '../importer/duplicates';
@@ -13,6 +13,7 @@ import type { WalRow } from '../storage/db';
 import type { CommitOrigin } from '../storage/library';
 import { EngineCore, RpcError, soft, type Binding, type Tab } from './core';
 import { Integrations } from './integrations';
+import { SyncEngine } from '../sync/engine';
 import { SHUTDOWN_ERROR, TRANSIENT_TAB_ERROR, pickMaterialized } from './pure';
 
 /** How a tab came into a window during a switch, so a failed switch can put it back where it was. */
@@ -24,6 +25,8 @@ export class Engine extends EngineCore {
   backup!: BackupManager;
   /** The Mac app bridge, the optional AI keys and the Kosha mirror. */
   integrations!: Integrations;
+  /** Sync with the Tabla server and Google Drive, end-to-end encryption and share links. */
+  sync!: SyncEngine;
 
   constructor(p: Platform) { super(p); }
 
@@ -41,6 +44,8 @@ export class Engine extends EngineCore {
       this.backupIfDue();
       this.integrations = new Integrations(this);
       await this.integrations.start();
+      this.sync = new SyncEngine(this);
+      await this.sync.start();
     });
     return this.ready;
   }
@@ -51,10 +56,43 @@ export class Engine extends EngineCore {
     return this.integrations ? this.integrations.view() : super.integrationsView();
   }
 
+  override async runtimeView(): Promise<RuntimeView> {
+    const view = await super.runtimeView();
+    return this.sync ? { ...view, sync: this.sync.view() } : view;
+  }
+
+  override async idle(): Promise<void> {
+    // A sync cycle can start background work and background work can start a cycle: both are waited out.
+    for (let i = 0; i < 20; i++) {
+      await super.idle();
+      if (!this.sync) return;
+      const before = this.sync.cyclesRun;
+      await this.sync.idle();
+      await super.idle();
+      if (this.sync.cyclesRun === before) return;
+    }
+  }
+
   /** The person took a site permission away in the browser's settings. */
   async onPermissionsRemoved(): Promise<void> {
     await this.ready;
-    if (!this.bootError) await this.integrations.onPermissionsRemoved();
+    if (this.bootError) return;
+    await this.sync.onPermissionsChanged();
+    await this.integrations.onPermissionsRemoved();
+  }
+
+  /** A site permission was granted: the share-page script may now run on the person's own server. */
+  async onPermissionsAdded(): Promise<void> {
+    await this.ready;
+    if (this.bootError) return;
+    await this.sync.onPermissionsChanged();
+    await this.emit();
+  }
+
+  /** The browser started or the extension was updated: registrations made at run time are put back. */
+  async onInstalledOrStartup(): Promise<void> {
+    await this.ready;
+    if (!this.bootError) await this.sync.syncShareBridge();
   }
 
   /** Runs a backup now if one is owed: the first save, or an hourly run the sleeping worker missed. */
@@ -956,6 +994,7 @@ export class Engine extends EngineCore {
     if (alarm.name === ALARM.backup && this.settings.backupEnabled && !this.frozen()) await this.backup.run();
     if (alarm.name === ALARM.parkedGrace) await this.sweepParked();
     if (alarm.name === ALARM.koshaSweep) await this.integrations.onAlarm();
+    if (alarm.name === ALARM.sync) await this.sync.onAlarm();
   }
 
   onDownloadChanged(delta: { id: number; state?: { current?: string } }): void { this.backup?.onDownloadChanged(delta); }
@@ -969,11 +1008,17 @@ export class Engine extends EngineCore {
   // RPC
   // ------------------------------------------------------------------------------------------
 
-  async handleMessage(message: unknown): Promise<SwRpcResponse> {
+  /**
+   * `sender`: who sent a runtime message (absent for the engine's own callers). Tabla's own pages
+   * may ask anything. A content script runs inside a web page, so it may ask for exactly one thing:
+   * to import a share, and only from a share page (`/s/...`) of a server this profile trusts.
+   */
+  async handleMessage(message: unknown, sender?: { id?: string; origin?: string; url?: string }): Promise<SwRpcResponse> {
     try {
       await this.ready;
       if (this.bootError) throw this.bootError;
       const parsed = SwRpcRequestSchema.safeParse(message);
+      if (sender && !this.senderMay(sender, parsed.success ? parsed.data.type : undefined)) throw new RpcError('BAD_REQUEST', 'This page may not ask Tabla for that.');
       if (!parsed.success) throw new RpcError('BAD_REQUEST', 'Unknown or malformed request.');
       return { ok: true, data: await this.rpc(parsed.data) };
     } catch (err) {
@@ -981,6 +1026,13 @@ export class Engine extends EngineCore {
       if (code === 'INTERNAL') this.p.log('rpc failed', (message as { type?: string })?.type, err);
       return { ok: false, code, message: (err as Error)?.message ?? 'Something went wrong.' };
     }
+  }
+
+  private senderMay(sender: { id?: string; origin?: string; url?: string }, type: string | undefined): boolean {
+    const origin = sender.origin ?? originOf(sender.url ?? '');
+    if (origin === this.origin) return true;
+    if (type !== 'IMPORT_SHARE' || !origin || !this.sync.shareOrigins().includes(origin)) return false;
+    try { return new URL(sender.url ?? '').pathname.startsWith('/s/'); } catch { return false; }
   }
 
   /** Runs engine work for a caller outside the UI and answers in the same { ok, data } / { ok, code, message } form. */
@@ -1094,12 +1146,13 @@ export class Engine extends EngineCore {
   }
 
   private async rpc(req: SwRpcRequest): Promise<unknown> {
-    const readOnly = req.type === 'GET_STATE' || req.type === 'UI_READY' || req.type.startsWith('LIST_') || req.type === 'PREVIEW_WORKONA' || req.type === 'SEARCH_SEMANTIC' || req.type === 'GET_SECRET_STATUS' || req.type === 'AI_PREVIEW_OPEN';
+    const readOnly = req.type === 'GET_STATE' || req.type === 'UI_READY' || req.type.startsWith('LIST_') || req.type === 'PREVIEW_WORKONA' || req.type === 'SEARCH_SEMANTIC' || req.type === 'GET_SECRET_STATUS' || req.type === 'AI_PREVIEW_OPEN' || req.type === 'SYNC_PREPARE_E2E';
     await this.checkDeadlines(!readOnly);
     if (this.restoring && !readOnly) throw new RpcError('RECOVERING', 'Tabla is restoring your windows. Try again in a moment.');
     const toast = (message: string, batchId?: string) => this.emit({ message, ...(batchId ? { batchId } : {}) });
     const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
     if (this.integrations.handles(req)) return this.integrations.rpc(req);
+    if (this.sync.handles(req)) return this.sync.rpc(req);
 
     switch (req.type) {
       case 'GET_STATE':

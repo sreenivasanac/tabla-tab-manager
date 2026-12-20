@@ -72,9 +72,13 @@ export interface CommitOptions {
   origin?: CommitOrigin;
   /** Set on the commit that undoes an earlier batch. */
   undoOf?: string;
+  /** For a `sync` commit: where the change came from (`native`, `server`, `gdrive`), so it is not sent back there. */
+  syncBackendKey?: string;
 }
 /** One committed change set, as the listeners (the Mac bridge, the Kosha mirror) see it. */
-export interface CommitEvent { ops: Array<{ store: EntityStore; pre: AnyEntity | null; post: AnyEntity }>; origin: CommitOrigin; batchId?: string; undoLabel?: string; undoOf?: string }
+export interface CommitEvent { ops: Array<{ store: EntityStore; pre: AnyEntity | null; post: AnyEntity }>; origin: CommitOrigin; batchId?: string; undoLabel?: string; undoOf?: string; syncBackendKey?: string }
+/** One item a sync destination kept: the clock it was sent at, and the print of its field clocks then. */
+export interface PushedAck { store: EntityStore; id: string; hlc: string; clockPrint: string }
 
 export class Library {
   hlc!: HlcClock;
@@ -173,7 +177,7 @@ export class Library {
       } catch (err) { this.hlc.restore(clock); throw err; }
       for (const { store, post } of w.ops.values()) (this.changed[store] as Map<string, AnyEntity>).set(post.id, post);
       if (w.ops.size) {
-        const event: CommitEvent = { ops: [...w.ops.values()], origin: opts.origin ?? 'engine', batchId, undoLabel: opts.undoLabel, undoOf: opts.undoOf };
+        const event: CommitEvent = { ops: [...w.ops.values()], origin: opts.origin ?? 'engine', batchId, undoLabel: opts.undoLabel, undoOf: opts.undoOf, ...(opts.syncBackendKey ? { syncBackendKey: opts.syncBackendKey } : {}) };
         for (const listener of this.commitListeners) { try { listener(event); } catch (err) { this.p.log('commit listener failed', err); } }
       }
       return { result, batchId };
@@ -282,6 +286,46 @@ export class Library {
       await this.db.put('undoJournal', { ...latest, undoneAt: this.p.clock.now() });
     });
     return { reverted, skipped, affectedSpaceIds: [...spaces] };
+  }
+
+  /**
+   * Records that a sync destination now holds these entities. Compare-and-set: the mark is written
+   * only while the entity is still exactly what was sent (same clock, same field clocks). One that
+   * changed while the request was in flight, by an edit here or a merge from elsewhere, keeps no
+   * mark and is sent again. Marks belong to this profile only: no clock moves and no listener runs.
+   */
+  async ackPushed(backendKey: string, acks: PushedAck[], print: (entity: AnyEntity) => string): Promise<number> {
+    if (acks.length === 0) return 0;
+    return this.p.locks.request(LOCK.commit, async () => {
+      const tx = this.db.transaction(STORES, 'readwrite');
+      let marked = 0;
+      for (const ack of acks) {
+        const store = tx.objectStore(ack.store);
+        const row = (await store.get(ack.id)) as AnyEntity | undefined;
+        if (!row || row.hlc !== ack.hlc || print(row) !== ack.clockPrint) continue;
+        await store.put({ ...row, pushedHlcByBackend: { ...row.pushedHlcByBackend, [backendKey]: ack.hlc } } as never);
+        marked += 1;
+      }
+      await tx.done;
+      return marked;
+    });
+  }
+
+  /** Forgets what a destination holds, for one store or all: every entity there is then sent again. Nothing else changes. */
+  async clearPushed(backendKeys: string[], stores: EntityStore[] = STORES): Promise<void> {
+    await this.p.locks.request(LOCK.commit, async () => {
+      const tx = this.db.transaction(stores, 'readwrite');
+      for (const name of stores) {
+        const store = tx.objectStore(name);
+        for (const row of (await store.getAll()) as AnyEntity[]) {
+          if (!row.pushedHlcByBackend || !backendKeys.some((k) => k in row.pushedHlcByBackend!)) continue;
+          const marks = Object.fromEntries(Object.entries(row.pushedHlcByBackend).filter(([k]) => !backendKeys.includes(k)));
+          const { pushedHlcByBackend: _dropped, ...rest } = row;
+          await store.put({ ...rest, ...(Object.keys(marks).length ? { pushedHlcByBackend: marks } : {}) } as never);
+        }
+      }
+      await tx.done;
+    });
   }
 
   /** Adds entities created as part of an operation to its undo record (adoption saves its tabs in a second commit). */

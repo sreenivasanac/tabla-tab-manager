@@ -91,6 +91,10 @@ export class FakeChrome {
   /** Answers network requests. Unset, every request fails as if offline. */
   fetchHandler: ((url: string, init?: RequestInit) => Response | Promise<Response>) | undefined;
   fetchLog: Array<{ url: string; init?: RequestInit }> = [];
+  /** Stands in for the browser's OAuth window: answers with the address the sign-in ended on, or nothing when it failed. */
+  authFlow: ((url: string, interactive: boolean) => string | undefined) | undefined;
+  /** The self-hosted share pages the content script is registered for right now. */
+  shareBridgeMatches: string[] = [];
   logs: unknown[][] = [];
   private failures: Array<{ method: string; error: string; times: number; match?: (args: unknown[]) => boolean }> = [];
   private ids = { tab: 100, window: 1, group: 500, download: 1, split: 900 };
@@ -278,6 +282,9 @@ export class FakeChrome {
       lastError: () => undefined,
       hasOriginPermission: async (pattern) => this.grantedOrigins.has(pattern),
       fetch: async (url, init) => { this.fetchLog.push({ url, init }); if (!this.fetchHandler) throw new TypeError('Failed to fetch'); return this.fetchHandler(url, init); },
+      launchWebAuthFlow: async (url, interactive) => { this.calls.push({ method: 'identity.launchWebAuthFlow', args: [url, interactive] }); return this.authFlow?.(url, interactive); },
+      authRedirectUrl: () => `https://${this.extId}.chromiumapp.org/`,
+      registerShareBridge: async (matches) => { this.shareBridgeMatches = matches; },
       log: (...args) => { this.logs.push(args); },
     };
   }

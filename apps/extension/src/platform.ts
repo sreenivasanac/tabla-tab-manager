@@ -29,8 +29,14 @@ export interface Platform {
   lastError(): string | undefined;
   /** True when the person has granted this origin pattern (`https://host/*`). Asking for it happens in the page, inside a click. */
   hasOriginPermission(pattern: string): Promise<boolean>;
-  /** Network access for the Kosha mirror and the optional AI keys. */
+  /** Network access for the Kosha mirror, the optional AI keys and sync. */
   fetch(url: string, init?: RequestInit): Promise<Response>;
+  /** Runs an OAuth sign-in in the browser's own window and resolves with the address it ended on. `interactive: false` only renews a sign-in, without showing anything. */
+  launchWebAuthFlow(url: string, interactive: boolean): Promise<string | undefined>;
+  /** `https://<extension id>.chromiumapp.org/`: where an OAuth sign-in returns to. */
+  authRedirectUrl(): string;
+  /** Makes the share-page content script run on these self-hosted share pages (`https://host/s/*`) and on no others. The built-in host is in the manifest. */
+  registerShareBridge(matches: string[]): Promise<void>;
   log(...args: unknown[]): void;
 }
 

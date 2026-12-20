@@ -467,7 +467,7 @@ export const SwRpcRequestSchema = z.discriminatedUnion('type', [
 export type SwRpcRequest = z.infer<typeof SwRpcRequestSchema>;
 export type SwRpcType = SwRpcRequest['type'];
 
-export type ErrorCode = 'BAD_REQUEST' | 'NOT_FOUND' | 'STALE' | 'BUSY' | 'RECOVERING' | 'SCHEMA_VERSION' | 'INVALID_FILE' | 'PARTIAL' | 'INTERNAL' | 'PERMISSION_MISSING' | 'UNAVAILABLE';
+export type ErrorCode = 'BAD_REQUEST' | 'NOT_FOUND' | 'STALE' | 'BUSY' | 'RECOVERING' | 'SCHEMA_VERSION' | 'INVALID_FILE' | 'PARTIAL' | 'INTERNAL' | 'PERMISSION_MISSING' | 'UNAVAILABLE' | 'TOO_LARGE';
 export type SwRpcResponse<T = unknown> = { ok: true; data: T } | { ok: false; code: ErrorCode; message: string };
 
 /** One move as the reorganize preview shows it. */

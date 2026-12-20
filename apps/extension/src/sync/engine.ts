@@ -1,0 +1,763 @@
+import {
+  ALARM, E2E_PASSPHRASE_MIN, E2E_PBKDF2_ITERATIONS, GDRIVE_API_BASE, GDRIVE_AUTH_URL, GDRIVE_SCOPE, SCHEMA_VERSION, SHARE_PASSCODE_MIN, SYNC_ALARM_MIN, SYNC_DEFAULT_SERVER_URL, SYNC_INVALID_STRIKES, SYNC_PULL_LIMIT,
+  SYNC_PUSH_DEBOUNCE_MS, SYNC_PUSH_MAX_BYTES, SYNC_RETRY_BASE_MS, SYNC_RETRY_MAX_MS, SYNC_SLOW_PROBE_AFTER, SYNC_SLOW_PROBE_MS, originOf, originPattern, redactShareKey, setShareLinkHosts, shareHostOf, toSyncItem,
+  type DriveSyncState, type EntityByStore, type EntityStore, type ShareCreated, type ShareSummary, type SwRpcRequest, type SyncBackendState, type SyncItem, type SyncPushResponse, type SyncView,
+} from '@tabla/shared-schema';
+import { RpcError } from '../engine/core';
+import type { Engine } from '../engine/engine';
+import type { CommitEvent, PushedAck } from '../storage/library';
+import { newId } from '../storage/fields';
+import { GoogleDriveAppDataAdapter } from './adapters/gdrive';
+import { ServerAdapter } from './adapters/server';
+import { SyncCryptoError, decryptSyncItem, deriveKeyBytes, encryptSyncItem, formatRecoveryKey, fromB64, importKey, parseRecoveryKey, randomBytes, toB64 } from './crypto';
+import { ShareTooLargeError, buildShareBundle, planShareImport, sealShare } from './shares';
+import { BACKEND_KEYS, SyncAuthError, SyncHttpError, clockPrint, type BackendKey, type SyncBackend } from './types';
+
+type AnyEntity = EntityByStore[EntityStore];
+type Phase3Request = Extract<SwRpcRequest, { type: `SYNC_${string}` | 'CREATE_SHARE' | 'LIST_SHARES' | 'REVOKE_SHARE' | 'IMPORT_SHARE' }>;
+type EncryptedItem = Extract<SyncItem, { encrypted: true }>;
+
+interface SyncConfig { serverUrl: string; serverEnabled: boolean; gdriveClientId: string; gdriveEnabled: boolean }
+/** Kept in this browser profile's own storage only: never in a backup, a sync item, a log or the UI. */
+interface SyncSecrets { serverToken?: string; /** The origin the token was saved for. It is never sent anywhere else. */ serverTokenOrigin?: string; serverAccountId?: string; gdriveAccessToken?: string; gdriveTokenExpiresAt?: number }
+interface CursorRecord { cursor: string; schemaVersion: number; e2eEnabled: boolean }
+/** kind -> where (server origin, Drive folder) -> which account. A cursor is never used for another one. */
+type Cursors = Record<string, Record<string, Record<string, CursorRecord>>>;
+interface BlockedItem { entityType: string; entityId: string; hlc: string; code: string; message: string; blockedAt: number }
+type Blocked = Record<string, Record<string, BlockedItem>>;
+interface E2eConfig { enabled: boolean; saltB64?: string; /** Encrypted data arrived that this device cannot read yet. */ locked?: boolean }
+interface E2eMigration { targetEncrypted: boolean; startedAt: number; completedStores: EntityStore[] }
+type Failure = 'offline' | 'unauthorized' | 'tooLarge' | 'signInAgain';
+interface BackendRuntime {
+  running: boolean; testing: boolean; queued: boolean; error?: Failure; message?: string; lastSyncedAt?: number;
+  /** Failures in a row, for the growing wait; server errors in a row, for the slow probe. */
+  failures: number; serverErrors: number; notBefore: number; timer?: unknown; timerAt: number; maxBytes: number; work: Promise<void>; permission: boolean;
+}
+
+/** The session this work belonged to has ended (the destination changed): its result is dropped. */
+class StaleSession extends Error {}
+
+const PUSH_ORDER: EntityStore[] = ['spaceGroups', 'spaces', 'tabGroups', 'tabs'];
+const SYNC_TYPE: Record<EntityStore, string> = { spaceGroups: 'group', spaces: 'space', tabs: 'tab', tabGroups: 'tabGroup' };
+const DEFAULT_CONFIG: SyncConfig = { serverUrl: SYNC_DEFAULT_SERVER_URL, serverEnabled: false, gdriveClientId: '', gdriveEnabled: false };
+/** A cycle pulls and pushes again after a conflict was merged, at most this many times. */
+const MAX_ROUNDS = 5;
+const MIN_BATCH_BYTES = 65_536;
+const DAY_MS = 86_400_000;
+const utf8 = new TextEncoder();
+const bytesOf = (text: string) => utf8.encode(text).length;
+const freshRuntime = (): BackendRuntime => ({ running: false, testing: false, queued: false, failures: 0, serverErrors: 0, notBefore: 0, timerAt: 0, maxBytes: SYNC_PUSH_MAX_BYTES, work: Promise.resolve(), permission: true });
+
+/**
+ * Everything Phase 3 adds to the service worker: sync with the Tabla server and Google Drive,
+ * optional end-to-end encryption, and share links. Like `Integrations`, it only reads the library,
+ * asks the engine to make changes, and talks to the outside.
+ *
+ * The outbox is the library itself. Each entity remembers, per destination, the clock it had when
+ * that destination last took it (`pushedHlcByBackend`, never synced). An entity is owed to a
+ * destination while it has no mark for it or a newer clock than the mark. Nothing here ever
+ * deletes local data because a destination is empty or behind.
+ */
+export class SyncEngine {
+  config: SyncConfig = { ...DEFAULT_CONFIG };
+  private secrets: SyncSecrets = {};
+  private cursors: Cursors = {};
+  private blocked: Blocked = {};
+  private e2e: E2eConfig = { enabled: false };
+  private key: CryptoKey | undefined;
+  private migration: E2eMigration | null = null;
+  private progress: { done: number; total: number } | undefined;
+  private unlockError: string | undefined;
+  private shares: ShareSummary[] = [];
+  private strikes = new Map<string, number>();
+  private rt: Record<BackendKey, BackendRuntime> = { server: freshRuntime(), gdrive: freshRuntime() };
+  private drive: GoogleDriveAppDataAdapter | undefined;
+  private started = false;
+  /** Bumped whenever a destination, its account or the encryption setting changes. Work begun before is dropped when it returns. */
+  sessionEpoch = 0;
+  /** Tests lower this; production derives keys with the full count. */
+  pbkdf2Iterations = E2E_PBKDF2_ITERATIONS;
+  driveApiBase = GDRIVE_API_BASE;
+  driveAuthUrl = GDRIVE_AUTH_URL;
+  random: () => number = Math.random;
+
+  constructor(private readonly e: Engine) {}
+
+  /** Called once the library is open. Nothing is contacted unless the person set a destination up. */
+  async start(): Promise<void> {
+    const m = <T>(k: string) => this.e.lib.getMeta<T>(k);
+    this.config = { ...DEFAULT_CONFIG, ...((await m<Partial<SyncConfig>>('syncConfig')) ?? {}) };
+    this.secrets = (await m<SyncSecrets>('syncSecrets')) ?? {};
+    this.cursors = (await m<Cursors>('syncCursors')) ?? {};
+    this.blocked = (await m<Blocked>('syncBlocked')) ?? {};
+    this.e2e = (await m<E2eConfig>('e2eConfig')) ?? { enabled: false };
+    this.key = await m<CryptoKey>('e2eKey');
+    this.migration = (await m<E2eMigration | null>('e2eMigration')) ?? null;
+    this.shares = (await m<ShareSummary[]>('shares')) ?? [];
+    const last = (await m<Partial<Record<BackendKey, number>>>('syncLastAt')) ?? {};
+    for (const key of BACKEND_KEYS) this.rt[key].lastSyncedAt = last[key];
+    // Keys of links to the person's own share server are stripped everywhere from the first moment.
+    setShareLinkHosts(this.customShareHosts());
+    await this.refreshPermissions();
+    this.e.lib.commitListeners.push((event) => this.onCommit(event));
+    try { if (!(await this.e.c.alarms.get(ALARM.sync))) await this.e.c.alarms.create(ALARM.sync, { periodInMinutes: SYNC_ALARM_MIN }); } catch (err) { this.e.p.log('sync alarm failed', err); }
+    this.started = true;
+    this.e.spawn(this.syncShareBridge());
+    if (this.migration) this.e.spawn(this.runMigration());
+    for (const key of BACKEND_KEYS) if (this.enabled(key)) this.schedule(key, SYNC_PUSH_DEBOUNCE_MS);
+  }
+
+  // ------------------------------------------------------------------------------------------
+  // Destinations
+  // ------------------------------------------------------------------------------------------
+
+  private serverOrigin(): string | undefined { return originOf(this.config.serverUrl); }
+
+  /** The server token, only while the saved address is still the server it was saved for. */
+  private serverToken(): string | undefined {
+    const origin = this.serverOrigin();
+    return origin !== undefined && origin === this.secrets.serverTokenOrigin ? this.secrets.serverToken : undefined;
+  }
+
+  private server(): ServerAdapter | undefined {
+    const [origin, token] = [this.serverOrigin(), this.serverToken()];
+    return origin && token && originPattern(this.config.serverUrl) ? new ServerAdapter((u, i) => this.e.p.fetch(u, i), origin, token, this.secrets.serverAccountId ?? 'default') : undefined;
+  }
+
+  private enabled(key: BackendKey): boolean {
+    return key === 'server' ? this.config.serverEnabled && !!this.serverToken() : this.config.gdriveEnabled && !!this.config.gdriveClientId;
+  }
+
+  private backend(key: BackendKey): SyncBackend | undefined {
+    if (!this.enabled(key)) return undefined;
+    if (key === 'server') return this.server();
+    this.drive ??= new GoogleDriveAppDataAdapter({
+      fetch: (u, i) => this.e.p.fetch(u, i), apiBase: this.driveApiBase, token: () => this.driveToken(), deviceId: this.e.lib.deviceId, label: () => this.e.profileLabel, now: () => this.e.now(), clientId: this.config.gdriveClientId,
+      snapshotItems: async () => ({ items: await this.encodeAll(), libraryHlc: this.e.lib.libraryHlc() }),
+    });
+    return this.drive;
+  }
+
+  /** Origins whose `/s/*` pages may hand a share to this extension: the built-in server and the person's own. */
+  shareOrigins(): string[] {
+    return [...new Set([SYNC_DEFAULT_SERVER_URL, this.serverOrigin()].filter((o): o is string => !!o && !!originPattern(o)))];
+  }
+
+  private customShareHosts(): string[] {
+    const host = shareHostOf(this.config.serverUrl);
+    return host ? [host] : [];
+  }
+
+  /** The share-page content script follows the configured server: registered for it while its site is allowed, and for nothing else. */
+  async syncShareBridge(): Promise<void> {
+    const origin = this.serverOrigin();
+    const pattern = origin && origin !== SYNC_DEFAULT_SERVER_URL ? originPattern(origin) : null;
+    const matches = pattern && (await this.e.p.hasOriginPermission(pattern)) ? [`${pattern.slice(0, -2)}/s/*`] : [];
+    try { await this.e.p.registerShareBridge(matches); } catch (err) { this.e.p.log('share bridge registration failed', err); }
+  }
+
+  async refreshPermissions(): Promise<void> {
+    const server = originPattern(this.config.serverUrl);
+    this.rt.server.permission = !this.serverToken() || (!!server && (await this.e.p.hasOriginPermission(server)));
+    this.rt.gdrive.permission = !this.config.gdriveEnabled || (await this.e.p.hasOriginPermission(`${this.driveApiBase}/*`));
+  }
+
+  async onPermissionsChanged(): Promise<void> {
+    await this.refreshPermissions();
+    await this.syncShareBridge();
+  }
+
+  // ------------------------------------------------------------------------------------------
+  // Scheduling: one cycle at a time per destination
+  // ------------------------------------------------------------------------------------------
+
+  private onCommit(event: CommitEvent): void {
+    // Only a change to something synced is owed to anyone. Marks and other local-only writes are not.
+    const synced = event.ops.some(({ pre, post }) => !pre || pre.hlc !== post.hlc || clockPrint(pre) !== clockPrint(post));
+    if (!synced) return;
+    // A change that came from a destination is not news to it; every other destination hears of it.
+    for (const key of BACKEND_KEYS) if (key !== event.syncBackendKey && this.enabled(key)) this.schedule(key, SYNC_PUSH_DEBOUNCE_MS);
+  }
+
+  /** Runs a cycle after `delay`, unless one is already due sooner. */
+  private schedule(key: BackendKey, delay: number): void {
+    const rt = this.rt[key];
+    const at = this.e.now() + delay;
+    if (rt.timer !== undefined && rt.timerAt <= at) return;
+    if (rt.timer !== undefined) this.e.p.clock.clearTimeout(rt.timer);
+    rt.timerAt = at;
+    rt.timer = this.e.p.clock.setTimeout(() => { rt.timer = undefined; this.e.spawn(this.run(key)); }, delay);
+  }
+
+  /** Queues a cycle behind the one in flight. Two waiting cycles would do the same work, so there is at most one. */
+  run(key: BackendKey, manual = false): Promise<void> {
+    const rt = this.rt[key];
+    if (rt.queued && !manual) return rt.work;
+    rt.queued = true;
+    rt.work = rt.work.then(() => { rt.queued = false; return this.cycle(key, manual); }).catch((err) => this.e.p.log('sync cycle failed', err));
+    return rt.work;
+  }
+
+  async onAlarm(): Promise<void> {
+    if (!this.started) return;
+    await Promise.all(BACKEND_KEYS.filter((key) => this.enabled(key)).map((key) => this.run(key)));
+  }
+
+  /** Resolves when no cycle is running or waiting (tests). */
+  async idle(): Promise<void> {
+    await Promise.all(BACKEND_KEYS.map((key) => this.rt[key].work));
+  }
+
+  private check(epoch: number): void {
+    if (epoch !== this.sessionEpoch) throw new StaleSession();
+  }
+
+  private isLocked(): boolean { return !!this.e2e.locked || (this.e2e.enabled && !this.key); }
+
+  /** How many cycles have started (tests wait until this stops moving). */
+  cyclesRun = 0;
+
+  /** One pull, merge, push round trip with a destination. */
+  private async cycle(key: BackendKey, manual: boolean): Promise<void> {
+    this.cyclesRun += 1;
+    const rt = this.rt[key];
+    const backend = this.backend(key);
+    if (!backend || this.e.frozen() || !rt.permission) { rt.testing = false; return; }
+    if (!manual && this.e.now() < rt.notBefore) return;
+    // Locked: encrypted data this device cannot read is waiting. Nothing is pulled, pushed or advanced.
+    if (this.isLocked()) { rt.testing = false; this.e.scheduleEmit(); return; }
+    const epoch = this.sessionEpoch;
+    rt.running = true;
+    this.e.scheduleEmit();
+    try {
+      for (let round = 0; round < MAX_ROUNDS; round++) {
+        if (!(await this.pullAll(backend, epoch))) return;
+        if (!(await this.pushAll(backend, epoch))) break;
+      }
+      Object.assign(rt, { error: undefined, message: undefined, failures: 0, serverErrors: 0, notBefore: 0, lastSyncedAt: this.e.now() });
+      await this.e.lib.setMeta('syncLastAt', Object.fromEntries(BACKEND_KEYS.map((k) => [k, this.rt[k].lastSyncedAt])));
+      await this.finishMigration();
+    } catch (err) {
+      if (!(err instanceof StaleSession)) this.failed(key, err);
+    } finally {
+      rt.running = false;
+      rt.testing = false;
+      this.e.scheduleEmit();
+    }
+  }
+
+  /**
+   * Says what went wrong and when to try again: 2 s doubling to 60 s, each wait moved up to 20 %
+   * either way so devices do not retry in step; the server's own Retry-After wins; after five
+   * server errors in a row sync only probes every five minutes. A rejected token is not retried.
+   */
+  private failed(key: BackendKey, err: unknown): void {
+    const rt = this.rt[key];
+    const http = err instanceof SyncHttpError ? err : undefined;
+    if (err instanceof SyncAuthError) { Object.assign(rt, { error: 'signInAgain', message: err.message }); return; }
+    if (http && (http.status === 401 || http.status === 403)) { Object.assign(rt, { error: 'unauthorized', message: http.message }); return; }
+    if (!http) this.e.p.log('sync failed', err);
+    rt.error = http?.status === 413 ? 'tooLarge' : 'offline';
+    rt.message = http?.message ?? 'Sync ran into a problem and will try again.';
+    rt.serverErrors = http && http.status >= 500 ? rt.serverErrors + 1 : 0;
+    const backoff = Math.min(SYNC_RETRY_MAX_MS, SYNC_RETRY_BASE_MS * 2 ** rt.failures) * (0.8 + 0.4 * this.random());
+    const delay = Math.round(http?.retryAfterMs ?? (rt.serverErrors >= SYNC_SLOW_PROBE_AFTER ? SYNC_SLOW_PROBE_MS : backoff));
+    rt.failures += 1;
+    rt.notBefore = this.e.now() + delay;
+    this.schedule(key, delay);
+  }
+
+  // ------------------------------------------------------------------------------------------
+  // Pull
+  // ------------------------------------------------------------------------------------------
+
+  private cursorOf(backend: SyncBackend): string | undefined {
+    const rec = this.cursors[backend.key]?.[backend.scopeId]?.[backend.accountId];
+    // A cursor from another schema, or from before encryption was switched, starts again from nothing.
+    return rec && rec.schemaVersion === SCHEMA_VERSION && rec.e2eEnabled === this.e2e.enabled ? rec.cursor : undefined;
+  }
+
+  private async saveCursor(backend: SyncBackend, cursor: string | undefined): Promise<void> {
+    const scope = ((this.cursors[backend.key] ??= {})[backend.scopeId] ??= {});
+    if (cursor === undefined) delete scope[backend.accountId];
+    else scope[backend.accountId] = { cursor, schemaVersion: SCHEMA_VERSION, e2eEnabled: this.e2e.enabled };
+    await this.e.lib.setMeta('syncCursors', this.cursors);
+  }
+
+  /** Readable items, or null when one cannot be read: sync is then locked and nothing of the page is used. */
+  private async decryptAll(items: SyncItem[]): Promise<SyncItem[] | null> {
+    const out: SyncItem[] = [];
+    for (const item of items) {
+      if (!item.encrypted) { out.push(item); continue; }
+      try {
+        if (!this.key) throw new SyncCryptoError('no key');
+        out.push(await decryptSyncItem(this.key, item));
+      } catch (err) {
+        if (!(err instanceof SyncCryptoError)) throw err;
+        await this.lock(item);
+        return null;
+      }
+    }
+    return out;
+  }
+
+  private async lock(sample: EncryptedItem): Promise<void> {
+    this.e2e = { ...this.e2e, locked: true, saltB64: this.e2e.saltB64 ?? sample.payload.saltB64 };
+    await this.e.lib.setMeta('e2eConfig', this.e2e);
+    await this.e.lib.setMeta('e2eSample', sample);
+    this.e.scheduleEmit();
+  }
+
+  /** Pulls and merges everything after the cursor. False when sync locked on the way. */
+  private async pullAll(backend: SyncBackend, epoch: number): Promise<boolean> {
+    let cursor = this.cursorOf(backend);
+    for (;;) {
+      const page = await backend.pull(cursor, SYNC_PULL_LIMIT);
+      this.check(epoch);
+      if (cursor !== undefined && backend.lostData(cursor, page)) {
+        // The destination holds less than it did (reset, or replaced by an empty one). Local data
+        // is never deleted for that: instead everything here is owed to it again.
+        await this.e.lib.clearPushed([backend.key]);
+        await this.saveCursor(backend, undefined);
+        cursor = undefined;
+        continue;
+      }
+      const readable = await this.decryptAll(page.items);
+      if (!readable) return false;
+      this.check(epoch);
+      if (readable.length) await this.e.applyRemoteDelta(readable, { syncBackendKey: backend.key });
+      cursor = page.serverCursor;
+      await this.saveCursor(backend, cursor);
+      if (!page.hasMore) return true;
+    }
+  }
+
+  // ------------------------------------------------------------------------------------------
+  // Push
+  // ------------------------------------------------------------------------------------------
+
+  private isDirty(key: BackendKey, entity: AnyEntity): boolean {
+    const mark = entity.pushedHlcByBackend?.[key];
+    if (mark !== undefined && entity.hlc <= mark) return false;
+    // Set aside until it changes: a new clock means a new item, which gets its own chance.
+    return this.blocked[key]?.[`${SYNC_TYPE[this.storeOf(entity)]}/${entity.id}`]?.hlc !== entity.hlc;
+  }
+
+  private stores = new WeakMap<AnyEntity, EntityStore>();
+  private storeOf(entity: AnyEntity): EntityStore { return this.stores.get(entity)!; }
+
+  /** What is owed to a destination, deletions first, then parents before the things inside them. */
+  private async dirty(key: BackendKey): Promise<Array<{ store: EntityStore; entity: AnyEntity }>> {
+    const rows: Array<{ store: EntityStore; entity: AnyEntity }> = [];
+    for (const store of PUSH_ORDER) for (const entity of await this.e.lib.all(store)) { this.stores.set(entity, store); if (this.isDirty(key, entity)) rows.push({ store, entity }); }
+    return [...rows.filter((r) => r.entity.state === 2), ...rows.filter((r) => r.entity.state !== 2)];
+  }
+
+  private async encode(store: EntityStore, entity: AnyEntity): Promise<SyncItem> {
+    const plain = toSyncItem(store, entity as never);
+    return this.e2e.enabled ? encryptSyncItem(this.key!, this.e2e.saltB64 ?? '', plain) : plain;
+  }
+
+  private async encodeAll(): Promise<SyncItem[]> {
+    const items: SyncItem[] = [];
+    for (const store of PUSH_ORDER) for (const entity of await this.e.lib.all(store)) items.push(await this.encode(store, entity));
+    return items;
+  }
+
+  private async block(key: BackendKey, item: { entityType: string; entityId: string; hlc: string }, code: string, message: string): Promise<void> {
+    (this.blocked[key] ??= {})[`${item.entityType}/${item.entityId}`] = { entityType: item.entityType, entityId: item.entityId, hlc: item.hlc, code, message, blockedAt: this.e.now() };
+    await this.e.lib.setMeta('syncBlocked', this.blocked);
+  }
+
+  /**
+   * Sends what is owed, in batches of at most 1 MiB. True when a conflict was merged, which calls
+   * for another round. A rejection stops the batches that have not gone out yet: the items in them
+   * may depend on the one refused, and they stay owed.
+   */
+  private async pushAll(backend: SyncBackend, epoch: number): Promise<boolean> {
+    const rt = this.rt[backend.key];
+    const owed = await this.dirty(backend.key);
+    if (owed.length === 0) return false;
+    const envelope = (items: SyncItem[]) => ({ schemaVersion: SCHEMA_VERSION as 1, deviceId: this.e.lib.deviceId, batchId: newId(this.e.now()), baseServerCursor: this.cursorOf(backend), items });
+    const overhead = bytesOf(JSON.stringify(envelope([]))) + 64;
+    const batches: Array<{ items: SyncItem[]; acks: PushedAck[]; bytes: number }> = [];
+    for (const { store, entity } of owed) {
+      const item = await this.encode(store, entity);
+      const size = bytesOf(JSON.stringify(item)) + 1;
+      if (overhead + size > SYNC_PUSH_MAX_BYTES) { await this.block(backend.key, item, 'too_large', 'This item is larger than one sync request can carry.'); continue; }
+      const ack: PushedAck = { store, id: entity.id, hlc: entity.hlc, clockPrint: clockPrint(entity) };
+      const last = batches[batches.length - 1];
+      if (last && last.bytes + size <= rt.maxBytes) { last.items.push(item); last.acks.push(ack); last.bytes += size; }
+      else batches.push({ items: [item], acks: [ack], bytes: overhead + size });
+    }
+    let merged = false;
+    for (const batch of batches) {
+      this.check(epoch);
+      let res: SyncPushResponse;
+      try { res = await backend.push(envelope(batch.items)); } catch (err) {
+        if (!(err instanceof SyncHttpError) || err.status !== 413) throw err;
+        // Too large for the server or a proxy on the way. One item alone is set aside; a batch is
+        // tried again in halves.
+        if (batch.items.length === 1) { await this.block(backend.key, batch.items[0]!, 'too_large', err.message); continue; }
+        rt.maxBytes = Math.max(MIN_BATCH_BYTES, Math.floor(rt.maxBytes / 2));
+        throw err;
+      }
+      this.check(epoch);
+      const keyOf = (x: { entityType: string; entityId: string }) => `${x.entityType}/${x.entityId}`;
+      const refused = new Set([...res.rejected, ...res.conflicts].map(keyOf));
+      // Compare-and-set: an entity that changed while the request was in flight keeps no mark.
+      await this.e.lib.ackPushed(backend.key, batch.acks.filter((a) => !refused.has(`${SYNC_TYPE[a.store]}/${a.id}`)), clockPrint);
+      this.reportProgress(backend.key);
+      if (res.conflicts.length) {
+        const theirs = await this.decryptAll(res.conflicts.map((c) => c.serverItem));
+        if (!theirs) return false;
+        await this.e.applyRemoteDelta(theirs, { syncBackendKey: backend.key });
+        merged = true;
+      }
+      if (res.rejected.length) {
+        for (const r of res.rejected) {
+          const strikes = (this.strikes.get(`${backend.key}:${keyOf(r)}:${r.hlc}`) ?? 0) + 1;
+          this.strikes.set(`${backend.key}:${keyOf(r)}:${r.hlc}`, strikes);
+          // A size or schema refusal will never pass; "invalid" gets three tries; a conflict is simply pulled again.
+          if (r.code === 'too_large' || r.code === 'schema' || (r.code === 'invalid' && strikes >= SYNC_INVALID_STRIKES)) await this.block(backend.key, r, r.code, r.message);
+        }
+        this.schedule(backend.key, SYNC_RETRY_BASE_MS);
+        break;
+      }
+    }
+    return merged;
+  }
+
+  // ------------------------------------------------------------------------------------------
+  // End-to-end encryption
+  // ------------------------------------------------------------------------------------------
+
+  private async prepareE2e(passphrase: string): Promise<{ recoveryKey: string; saltB64: string }> {
+    if (this.isLocked()) throw new RpcError('BAD_REQUEST', 'This library is already encrypted. Unlock it with its passphrase or recovery key.');
+    if (passphrase.length < E2E_PASSPHRASE_MIN) throw new RpcError('BAD_REQUEST', `Use a passphrase of at least ${E2E_PASSPHRASE_MIN} characters.`);
+    // One salt per library: a second device derives the same key from the same passphrase.
+    const saltB64 = this.e2e.saltB64 ?? toB64(randomBytes(16));
+    return { recoveryKey: formatRecoveryKey(await deriveKeyBytes(passphrase, fromB64(saltB64), this.pbkdf2Iterations)), saltB64 };
+  }
+
+  private async setE2e(enabled: boolean, recoveryKey?: string, saltB64?: string): Promise<void> {
+    if (this.isLocked()) throw new RpcError('BAD_REQUEST', 'Unlock sync on this device first.');
+    if (enabled === this.e2e.enabled) return;
+    if (enabled) {
+      const raw = recoveryKey ? parseRecoveryKey(recoveryKey) : null;
+      if (!raw || !saltB64) throw new RpcError('BAD_REQUEST', 'Set a passphrase first.');
+      this.key = await importKey(raw);
+      // The CryptoKey itself is stored: usable after a restart, impossible to read back out.
+      await this.e.lib.setMeta('e2eKey', this.key);
+      this.e2e = { enabled: true, saltB64 };
+    } else this.e2e = { ...this.e2e, enabled: false };
+    await this.e.lib.setMeta('e2eConfig', this.e2e);
+    this.sessionEpoch += 1;
+    this.migration = { targetEncrypted: enabled, startedAt: this.e.now(), completedStores: [] };
+    await this.e.lib.setMeta('e2eMigration', this.migration);
+    await this.runMigration();
+  }
+
+  /**
+   * Makes every entity owed again, so it is sent in the new form (encrypted, or readable). Done one
+   * store at a time and recorded after each, so a worker that dies in the middle picks up at the
+   * next store instead of starting over or stopping half way.
+   */
+  private async runMigration(): Promise<void> {
+    while (this.migration) {
+      const next = PUSH_ORDER.find((store) => !this.migration!.completedStores.includes(store));
+      if (!next) break;
+      await this.e.lib.clearPushed([...BACKEND_KEYS], [next]);
+      if (!this.migration) return;
+      this.migration = { ...this.migration, completedStores: [...this.migration.completedStores, next] };
+      await this.e.lib.setMeta('e2eMigration', this.migration);
+    }
+    this.reportProgress();
+    const active = BACKEND_KEYS.filter((key) => this.enabled(key));
+    if (active.length === 0) return this.finishMigration();
+    for (const key of active) this.schedule(key, 0);
+  }
+
+  /** The migration is over once every store was marked and nothing is owed to any destination in use. */
+  private async finishMigration(): Promise<void> {
+    if (!this.migration || this.migration.completedStores.length < PUSH_ORDER.length) return;
+    for (const key of BACKEND_KEYS) if (this.enabled(key) && (await this.dirty(key)).length > 0) return;
+    this.migration = null;
+    this.progress = undefined;
+    await this.e.lib.setMeta('e2eMigration', null);
+    this.e.scheduleEmit();
+  }
+
+  private reportProgress(key?: BackendKey): void {
+    if (!this.migration) return;
+    this.e.spawn((async () => {
+      let total = 0;
+      let owed = 0;
+      for (const store of PUSH_ORDER) for (const entity of await this.e.lib.all(store)) {
+        total += 1;
+        this.stores.set(entity, store);
+        if (BACKEND_KEYS.some((k) => (key ? k === key : this.enabled(k)) && this.isDirty(k, entity))) owed += 1;
+      }
+      this.progress = { done: total - owed, total };
+      this.e.scheduleEmit();
+    })());
+  }
+
+  private async unlock(secret: string): Promise<void> {
+    const saltB64 = this.e2e.saltB64;
+    const sample = await this.e.lib.getMeta<EncryptedItem>('e2eSample');
+    const raw = parseRecoveryKey(secret) ?? (saltB64 ? await deriveKeyBytes(secret, fromB64(saltB64), this.pbkdf2Iterations) : null);
+    const refuse = () => { this.unlockError = 'That passphrase does not unlock this library. Check it, or use the recovery key.'; this.e.scheduleEmit(); return new RpcError('BAD_REQUEST', this.unlockError); };
+    if (!raw) throw refuse();
+    const key = await importKey(raw);
+    // Proven against the item that locked sync: a wrong key changes nothing here.
+    if (sample) { try { await decryptSyncItem(key, sample); } catch { throw refuse(); } }
+    this.key = key;
+    this.unlockError = undefined;
+    await this.e.lib.setMeta('e2eKey', key);
+    // The library is encrypted: from now on this device sends encrypted too.
+    this.e2e = { enabled: true, saltB64 };
+    await this.e.lib.setMeta('e2eConfig', this.e2e);
+    await this.e.lib.setMeta('e2eSample', undefined);
+    this.sessionEpoch += 1;
+    await Promise.all(BACKEND_KEYS.filter((k) => this.enabled(k)).map((k) => this.run(k, true)));
+  }
+
+  // ------------------------------------------------------------------------------------------
+  // Google Drive sign-in
+  // ------------------------------------------------------------------------------------------
+
+  private async signIn(interactive: boolean): Promise<string> {
+    const params = new URLSearchParams({ client_id: this.config.gdriveClientId, response_type: 'token', redirect_uri: this.e.p.authRedirectUrl(), scope: GDRIVE_SCOPE, ...(interactive ? {} : { prompt: 'none' }) });
+    let landed: string | undefined;
+    try { landed = await this.e.p.launchWebAuthFlow(`${this.driveAuthUrl}?${params}`, interactive); } catch { landed = undefined; }
+    const answer = new URLSearchParams(landed?.split('#')[1] ?? '');
+    const token = answer.get('access_token');
+    if (!token) throw new SyncAuthError('Google signed Tabla out. Sign in again to keep syncing.');
+    this.secrets = { ...this.secrets, gdriveAccessToken: token, gdriveTokenExpiresAt: this.e.now() + (Number(answer.get('expires_in')) || 3600) * 1000 };
+    await this.e.lib.setMeta('syncSecrets', this.secrets);
+    return token;
+  }
+
+  /** The current access token, renewed without showing anything when it has a minute or less left. */
+  private async driveToken(): Promise<string> {
+    const { gdriveAccessToken: token, gdriveTokenExpiresAt: until } = this.secrets;
+    return token && until !== undefined && until - this.e.now() > 60_000 ? token : this.signIn(false);
+  }
+
+  // ------------------------------------------------------------------------------------------
+  // Share links
+  // ------------------------------------------------------------------------------------------
+
+  private async createShare(req: Extract<Phase3Request, { type: 'CREATE_SHARE' }>): Promise<ShareCreated> {
+    const server = this.config.serverEnabled ? this.server() : undefined;
+    if (!server) throw new RpcError('UNAVAILABLE', 'Sharing needs a Tabla server. Set one up in Settings → Sync & Sharing.');
+    if (req.passcode !== undefined && req.passcode.length < SHARE_PASSCODE_MIN) throw new RpcError('BAD_REQUEST', `Use a passcode of at least ${SHARE_PASSCODE_MIN} characters.`);
+    const space = await this.e.lib.get('spaces', req.spaceId);
+    if (!space || space.state === 2) throw new RpcError('NOT_FOUND', 'That space no longer exists.');
+    const tabs = await this.e.lib.tabsOf(space.id);
+    const now = this.e.now();
+    const shareId = `sh_${newId(now)}`;
+    const expiresAt = req.expiresInDays === null ? null : now + req.expiresInDays * DAY_MS;
+    let sealed: Awaited<ReturnType<typeof sealShare>>;
+    try { sealed = await sealShare(shareId, buildShareBundle(shareId, space, tabs, now, expiresAt), req.expiresInDays, req.passcode); } catch (err) {
+      if (err instanceof ShareTooLargeError) throw new RpcError('TOO_LARGE', err.message);
+      throw err;
+    }
+    const made = await this.shareCall(() => server.createShare(sealed.body));
+    const summary: ShareSummary = { token: made.token, shareId, title: redactShareKey(space.title), color: space.color, tabCount: tabs.length, createdAt: made.createdAt, expiresAt: made.expiresAt, hasPasscode: made.hasPasscode };
+    this.shares = [summary, ...this.shares.filter((s) => s.token !== made.token)];
+    await this.e.lib.setMeta('shares', this.shares);
+    // The key is added here and handed to the page once. It was never sent, and it is not stored.
+    return { ...summary, link: `${server.origin}/s/${made.token}#k=${sealed.keyB64Url}` };
+  }
+
+  private async shareCall<T>(work: () => Promise<T>): Promise<T> {
+    try { return await work(); } catch (err) {
+      if (!(err instanceof SyncHttpError)) throw err;
+      if (err.status === 413) throw new RpcError('TOO_LARGE', 'The server refused this space as too large to share.');
+      if (err.status === 401 || err.status === 403) throw new RpcError('PERMISSION_MISSING', 'The server rejected the access token. Check it in Settings → Sync & Sharing.');
+      throw new RpcError('UNAVAILABLE', err.status === 0 ? 'Could not reach the server. Check your connection and try again.' : err.message);
+    }
+  }
+
+  /** The links that still work. The server knows which exist; only this profile knows what they are called. */
+  private async listShares(): Promise<ShareSummary[]> {
+    const server = this.config.serverEnabled ? this.server() : undefined;
+    const now = this.e.now();
+    const live = (s: { expiresAt: number | null }) => s.expiresAt === null || s.expiresAt > now;
+    if (!server) return this.shares.filter(live);
+    let remote: Awaited<ReturnType<ServerAdapter['listShares']>>;
+    try { remote = await server.listShares(); } catch { return this.shares.filter(live); }
+    const known = new Map(this.shares.map((s) => [s.token, s]));
+    const merged = remote.filter((r) => !r.revokedAt && live(r)).map((r): ShareSummary => known.get(r.token) ?? { token: r.token, shareId: r.shareId, title: 'Shared from another device', color: 'neutral', tabCount: 0, createdAt: r.createdAt, expiresAt: r.expiresAt, hasPasscode: r.hasPasscode });
+    this.shares = merged.filter((s) => known.has(s.token));
+    await this.e.lib.setMeta('shares', this.shares);
+    return merged;
+  }
+
+  private async revokeShare(token: string): Promise<{ revoked: true }> {
+    const server = this.config.serverEnabled ? this.server() : undefined;
+    if (!server) throw new RpcError('UNAVAILABLE', 'Set up the Tabla server again to turn this link off.');
+    try { await server.revokeShare(token); } catch (err) {
+      // Already gone on the server is what was asked for.
+      if (!(err instanceof SyncHttpError) || err.status !== 404) await this.shareCall(() => Promise.reject(err));
+    }
+    this.shares = this.shares.filter((s) => s.token !== token);
+    await this.e.lib.setMeta('shares', this.shares);
+    return { revoked: true };
+  }
+
+  /** A decrypted share becomes a brand-new Space with new ids. It never touches an existing one, and it can be undone. */
+  private async importShare(bundle: unknown): Promise<{ spaceId: string; title: string; tabCount: number; skipped: number; batchId?: string }> {
+    const plan = planShareImport(bundle);
+    if (!plan) throw new RpcError('INVALID_FILE', 'This is not a Tabla share. Use the .tabla-share.json file from a share link.');
+    const now = this.e.now();
+    const { result: spaceId, batchId } = await this.e.lib.commit((w) => {
+      const space = w.create('spaces', this.e.lib.spaceFields(now, { title: plan.title, color: plan.color }));
+      plan.tabs.forEach((t, order) => w.create('tabs', this.e.lib.tabFields(now, space.id, { url: t.url, title: t.title, order })));
+      return space.id;
+    }, { undoLabel: 'Import shared space', origin: 'user' });
+    await this.e.emit({ message: `Imported “${plan.title.length > 40 ? `${plan.title.slice(0, 40)}…` : plan.title}” (${plan.tabs.length} tab${plan.tabs.length === 1 ? '' : 's'})`, ...(batchId ? { batchId } : {}) });
+    return { spaceId, title: plan.title, tabCount: plan.tabs.length, skipped: plan.skipped, batchId };
+  }
+
+  /**
+   * A share host that is new to this profile: links to it saved earlier still carry their keys.
+   * Every stored text is cleaned once, in the library, the snapshots and the undo records, so no
+   * later backup, sync item or request can carry one.
+   */
+  async redactionSweep(): Promise<number> {
+    let cleaned = 0;
+    const fields: Record<EntityStore, string[]> = { spaceGroups: ['title'], spaces: ['title', 'description'], tabGroups: ['title'], tabs: ['url', 'title', 'strictUrlKey', 'looseUrlKey', 'favIconUrl'] };
+    await this.e.lib.commit(async (w) => {
+      for (const store of PUSH_ORDER) for (const entity of await this.e.lib.all(store)) {
+        const patch: Record<string, string> = {};
+        for (const field of fields[store]) { const value = (entity as Record<string, unknown>)[field]; if (typeof value === 'string' && redactShareKey(value) !== value) patch[field] = redactShareKey(value); }
+        if (Object.keys(patch).length) { w.patch(store, entity as never, patch as never); cleaned += 1; }
+      }
+    });
+    const deep = <T>(row: T): T | null => { const before = JSON.stringify(row); const after = JSON.stringify(row, (_k, v: unknown) => (typeof v === 'string' ? redactShareKey(v) : v)); return after === before ? null : (JSON.parse(after) as T); };
+    for (const name of ['versions', 'undoJournal'] as const) {
+      const tx = this.e.lib.db.transaction(name, 'readwrite');
+      for (const row of await tx.store.getAll()) { const clean = deep(row); if (clean) { await tx.store.put(clean as never); cleaned += 1; } }
+      await tx.done;
+    }
+    return cleaned;
+  }
+
+  // ------------------------------------------------------------------------------------------
+  // What the UI is told, and what it may ask
+  // ------------------------------------------------------------------------------------------
+
+  private blockedCount(key: BackendKey): number { return Object.keys(this.blocked[key] ?? {}).length; }
+
+  view(): SyncView {
+    const [s, d] = [this.rt.server, this.rt.gdrive];
+    const locked = this.isLocked();
+    const tokenSaved = !!this.serverToken();
+    const serverState: SyncBackendState = !tokenSaved || !this.config.serverEnabled ? 'unset' : !s.permission ? 'permissionRemoved' : locked ? 'locked' : s.testing ? 'testing' : s.running ? 'syncing'
+      : s.error === 'unauthorized' ? 'unauthorized' : s.error === 'tooLarge' ? 'tooLarge' : s.error ? 'offline' : 'connected';
+    const driveState: DriveSyncState = !this.config.gdriveEnabled ? 'unset' : d.testing ? 'connecting' : d.error === 'signInAgain' ? 'signInAgain' : locked ? 'locked' : d.running ? 'syncing' : d.error ? 'offline' : 'connected';
+    return {
+      server: { url: this.config.serverUrl, tokenSaved, state: serverState, blocked: this.blockedCount('server'), ...(s.lastSyncedAt ? { lastSyncedAt: s.lastSyncedAt } : {}), ...(s.message && s.error ? { message: s.message } : {}) },
+      drive: { clientId: this.config.gdriveClientId, redirectUri: this.e.p.authRedirectUrl(), state: driveState, blocked: this.blockedCount('gdrive'), ...(d.lastSyncedAt ? { lastSyncedAt: d.lastSyncedAt } : {}), ...(d.message && d.error ? { message: d.message } : {}) },
+      e2e: { state: locked ? 'locked' : this.migration ? 'migrating' : this.e2e.enabled ? 'on' : 'off', ...(this.migration && this.progress ? { migration: this.progress } : {}), ...(locked && this.unlockError ? { error: this.unlockError } : {}) },
+    };
+  }
+
+  handles(req: SwRpcRequest): req is Phase3Request {
+    return req.type.startsWith('SYNC_') || ['CREATE_SHARE', 'LIST_SHARES', 'REVOKE_SHARE', 'IMPORT_SHARE'].includes(req.type);
+  }
+
+  async rpc(req: Phase3Request): Promise<unknown> {
+    switch (req.type) {
+      case 'SYNC_NOW': {
+        const keys = BACKEND_KEYS.filter((k) => (req.backend ? k === req.backend : true) && this.enabled(k));
+        if (keys.length === 0) throw new RpcError('UNAVAILABLE', 'Set up a sync destination in Settings → Sync & Sharing first.');
+        await Promise.all(keys.map((k) => this.run(k, true)));
+        await this.e.emit();
+        return this.view();
+      }
+      case 'SYNC_CONFIGURE_SERVER': return this.configureServer(req.url, req.token);
+      case 'SYNC_CONFIGURE_GDRIVE': return this.configureDrive(req.action, req.clientId);
+      case 'SYNC_PREPARE_E2E': return this.prepareE2e(req.passphrase);
+      case 'SYNC_SET_E2E': await this.setE2e(req.enabled, req.recoveryKey, req.saltB64); await this.e.emit(); return this.view();
+      case 'SYNC_UNLOCK_E2E': await this.unlock(req.secret.trim()); await this.e.emit(); return this.view();
+      case 'SYNC_CLEAR_BLOCKED': {
+        for (const key of BACKEND_KEYS) if (!req.backend || req.backend === key) delete this.blocked[key];
+        this.strikes.clear();
+        await this.e.lib.setMeta('syncBlocked', this.blocked);
+        await Promise.all(BACKEND_KEYS.filter((k) => this.enabled(k)).map((k) => this.run(k, true)));
+        await this.e.emit();
+        return this.view();
+      }
+      case 'CREATE_SHARE': return this.createShare(req);
+      case 'LIST_SHARES': return this.listShares();
+      case 'REVOKE_SHARE': return this.revokeShare(req.token);
+      case 'IMPORT_SHARE': return this.importShare(req.bundle);
+    }
+  }
+
+  /** Saves the server's address and token, then tries them. A refused save leaves everything as it was. */
+  private async configureServer(rawUrl: string, token: string | null | undefined): Promise<SyncView> {
+    const url = rawUrl.trim().replace(/\/+$/, '');
+    const pattern = originPattern(url);
+    if (!pattern) throw new RpcError('BAD_REQUEST', 'A server address starts with https:// (http:// only for a server on this computer).');
+    const origin = originOf(url)!;
+    const keepsToken = token === undefined && origin === this.secrets.serverTokenOrigin && !!this.secrets.serverToken;
+    if (typeof token === 'string' || keepsToken) {
+      // The page asked the browser for the site inside the click. Without it the token could never be used.
+      if (!(await this.e.p.hasOriginPermission(pattern))) throw new RpcError('PERMISSION_MISSING', `Tabla needs your permission to reach ${pattern.replace(/^https?:\/\/|\/\*$/g, '')}.`);
+    }
+    const next: SyncSecrets = { ...this.secrets };
+    if (token === null || (token === undefined && !keepsToken)) { delete next.serverToken; delete next.serverTokenOrigin; delete next.serverAccountId; }
+    else if (typeof token === 'string') {
+      const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', utf8.encode(token.trim())));
+      // Tied to this server and no other: a later change of address leaves the token unusable until a new one is saved.
+      Object.assign(next, { serverToken: token.trim(), serverTokenOrigin: origin, serverAccountId: [...digest.subarray(0, 8)].map((b) => b.toString(16).padStart(2, '0')).join('') });
+    }
+    this.secrets = next;
+    this.config = { ...this.config, serverUrl: url, serverEnabled: !!next.serverToken };
+    this.sessionEpoch += 1;
+    await this.e.lib.setMeta('syncConfig', this.config);
+    await this.e.lib.setMeta('syncSecrets', this.secrets);
+    Object.assign(this.rt.server, { error: undefined, message: undefined, failures: 0, serverErrors: 0, notBefore: 0, maxBytes: SYNC_PUSH_MAX_BYTES });
+    // A host that is new here may already sit in saved tabs with its keys: those are cleaned before anything is sent.
+    if (setShareLinkHosts(this.customShareHosts()).length > 0) await this.redactionSweep();
+    await this.onPermissionsChanged();
+    if (this.enabled('server')) { this.rt.server.testing = true; await this.run('server', true); }
+    await this.e.emit();
+    return this.view();
+  }
+
+  private async configureDrive(action: 'connect' | 'disconnect', clientId?: string): Promise<SyncView> {
+    this.drive = undefined;
+    this.sessionEpoch += 1;
+    if (action === 'disconnect') {
+      this.config = { ...this.config, gdriveEnabled: false };
+      const { gdriveAccessToken: _token, gdriveTokenExpiresAt: _until, ...rest } = this.secrets;
+      this.secrets = rest;
+    } else {
+      const id = (clientId ?? this.config.gdriveClientId).trim();
+      if (!/^[\w.-]+\.apps\.googleusercontent\.com$/.test(id)) throw new RpcError('BAD_REQUEST', 'Paste the OAuth client ID from Google Cloud. It ends in .apps.googleusercontent.com.');
+      if (!(await this.e.p.hasOriginPermission(`${this.driveApiBase}/*`))) throw new RpcError('PERMISSION_MISSING', 'Tabla needs your permission to reach Google Drive.');
+      this.config = { ...this.config, gdriveClientId: id, gdriveEnabled: true };
+      this.rt.gdrive.testing = true;
+      this.e.scheduleEmit();
+      try { await this.signIn(true); } catch (err) {
+        this.config = { ...this.config, gdriveEnabled: false };
+        this.rt.gdrive.testing = false;
+        await this.e.lib.setMeta('syncConfig', this.config);
+        throw new RpcError('UNAVAILABLE', err instanceof SyncAuthError ? 'Google sign-in did not finish. Try again.' : 'Google sign-in failed.');
+      }
+    }
+    await this.e.lib.setMeta('syncConfig', this.config);
+    await this.e.lib.setMeta('syncSecrets', this.secrets);
+    Object.assign(this.rt.gdrive, { error: undefined, message: undefined, failures: 0, serverErrors: 0, notBefore: 0 });
+    await this.refreshPermissions();
+    if (this.enabled('gdrive')) await this.run('gdrive', true);
+    await this.e.emit();
+    return this.view();
+  }
+}

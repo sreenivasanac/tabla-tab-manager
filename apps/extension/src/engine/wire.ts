@@ -9,10 +9,17 @@ const UI_COMMANDS = new Set(['universal-search', 'quick-switcher', 'new-space', 
 export function wire(engine: Engine): void {
   const c = engine.c;
   const run = (name: string, fn: () => unknown) => { Promise.resolve().then(fn).catch((err) => engine.p.log(`handler ${name} failed`, err)); };
-  c.runtime.onStartup.addListener(() => run('startup', () => engine.onStartup()));
-  c.runtime.onInstalled.addListener(() => undefined); // first run is decided by the database, not this event
+  c.runtime.onStartup.addListener(() => { run('startup', () => engine.onStartup()); run('share bridge', () => engine.onInstalledOrStartup()); });
+  // First run is decided by the database, not this event; an update only puts run-time registrations back.
+  c.runtime.onInstalled.addListener(() => run('share bridge', () => engine.onInstalledOrStartup()));
   c.runtime.onConnect.addListener((port) => engine.onConnect(port));
-  c.runtime.onMessage.addListener((message, _sender, sendResponse) => { void engine.handleMessage(message).then(sendResponse); return true; });
+  // The sender always goes with the message: the engine decides what a page outside Tabla may ask.
+  c.runtime.onMessage.addListener((message, sender, sendResponse) => {
+    // Messages for the offscreen document pass through here too and are not the engine's to answer.
+    if ((message as { target?: string } | null)?.target === 'offscreen') return false;
+    void engine.handleMessage(message, { id: sender?.id, origin: sender?.origin, url: sender?.url ?? sender?.tab?.url }).then(sendResponse);
+    return true;
+  });
   c.tabs.onCreated.addListener((tab) => engine.onTabCreated(tab));
   c.tabs.onUpdated.addListener((id, change, tab) => engine.onTabUpdated(id, change, tab));
   c.tabs.onRemoved.addListener((id, info) => engine.onTabRemoved(id, info));
@@ -37,5 +44,6 @@ export function wire(engine: Engine): void {
   c.downloads.onChanged.addListener((delta) => engine.onDownloadChanged(delta));
   // A site permission taken away in the browser's settings: the key that needed it is shown as "Permission removed".
   c.permissions?.onRemoved.addListener(() => run('permissions', () => engine.onPermissionsRemoved()));
+  c.permissions?.onAdded?.addListener(() => run('permissions', () => engine.onPermissionsAdded()));
   void engine.start();
 }
