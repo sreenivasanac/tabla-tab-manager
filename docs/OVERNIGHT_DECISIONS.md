@@ -284,8 +284,24 @@ Run `d42538b1d2807f816749cf5f3f194bdb`, branch `t3/phase-3-sync-share-server-1`.
 
 ### Not done in this build step
 
-- The Linux build in Docker, the deploy, and every check against `https://tabla.pragnyalabs.com`.
 - Google Drive against Google (waits on the owner's OAuth client ID, Decision 0.3).
+
+### PR #3 Merge & Live Deployment (`https://tabla.pragnyalabs.com`)
+
+- **PR #3 merged:** Squash-merged to `main` as `8b84e3d` (`https://github.com/sreenivasanac/tabla-tab-manager/pull/3`).
+- **CodeRabbit remediation:** Resolved all 15 review findings (`1835aae`), 4 delta findings (`a1a807c`), and 3 GitHub inline findings (`373006e`), including Drive write blocking during peer-encryption pause/lock/epoch changes, per-IP open-key cap in `RateLimiter`, `PUBLIC_BASE_URL` host validation, `clockPrint`-aware quarantine identity, isolated `driveConfigEpoch`, atomic `peerEncrypted` commit in `decryptAll`, non-clobbering `redactionSweep` and token draft clearing, `share.js` passcode/selection preservation across theme updates, Swift envelope validation, and all 5 390 px keyboard focus transitions. Local delta `cr-review --deep --agent --base-commit a1a807c` returned **0 findings**, and GitHub `CodeRabbit` passed (`3m58s`) with zero new comments.
+- **Final pre-merge verification:** `pnpm -r typecheck` clean; `62` schema tests, `454` extension tests (`1` opt-in live Kosha skip), `27` Rust tests, `114` Swift tests; `25/25` Playwright E2E (`295 ms` import, `3.4 ms` warm search p95, `61 fps` scroll) + `3/3` `phase3-sync.spec.ts` re-run after final delta; 390 px keyboard driver verified all 5 previously failing focus transitions (`Open in AI & Integrations`, `Revoke`, `Encrypt before syncing`, `Turn on encryption`, `Unlock`). The only driver `FAIL` line was the intentional Revoke-only active share row (see above).
+- **Linux cross-compile & deploy:** OrbStack Docker Hub pulls stalled behind `proxy.orb.internal:8305`; installed `cargo-zigbuild` and cross-compiled `x86_64-unknown-linux-gnu.2.36` natively on macOS (`21.2 s`, stripped `3.7 MB` ELF binary linking only `libm`, `libc`, `ld-linux`). Deployed to `/home/agent/apps/tabla/` (`tabla.service`, `127.0.0.1:8070`, SHA-256 token hash only in `chmod 600` `.env`; raw token generated locally in `~/.config/tabla/sync-token.txt` `chmod 600`, never printed or copied to server). Provisioned Let's Encrypt TLS via `sudo new-site tabla 8070` (expires 2027-03-20), set nginx `client_max_body_size 6m;` (no Umami).
+- **Live acceptance checks (`https://tabla.pragnyalabs.com`):**
+  - `GET /healthz` → `200` `{"ok":true,"schemaVersion":1}`; unauthenticated & wrong-bearer pulls → `401`.
+  - Authenticated push/pull round-trip with synthetic tab → `200`, exact item returned.
+  - Body limits through Cloudflare + nginx: `5,000,187`-byte share → `201`; `6,400,189`-byte share → `413`.
+  - Zero-plaintext SQLite check (`python3` `sqlite3` on `/home/agent/apps/tabla/data/tabla.db`): 0 occurrences of synthetic title, URL, `#k=` key, or passcode.
+  - Rate limit & proxy header isolation: Mac 5 wrong unlocks → `403`, 6th → `429` (`Retry-After: 599`), spoofed `X-Real-IP: 198.51.100.77` → still `429`, Hetzner second IP → `403` (independent bucket).
+  - Live Chromium Playwright with unmodified production extension (`apps/extension/.output/chrome-mv3`): decrypted preview at `1440×900` and `390×844` (no horizontal overflow), zero `#k=` leaks across 4 requests, zero third-party requests, clean console, real 1-click **Import into Tabla** created exact Space & 2 URLs, revoked link API → `404` and reload shows `"This link no longer works"`.
+- **Live metrics:** 20 sequential authenticated pulls across Cloudflare → **`210.3 ms` p50, `345.6 ms` p95**; server RSS RAM → **`30,188 KiB` (`29.48 MiB`)** after 5 MiB upload + Argon2id.
+- **Database reset:** Stopped `tabla.service`, removed `tabla.db*`, restarted (`active`); live `GET /api/v1/sync/pull` returned `isEmptyStore: true, items: []`, `GET /api/v1/shares` returned `shares: []`.
+- **Still not tested live:** Google Drive OAuth (awaits owner's OAuth Client ID, Decision 0.3), iCloud propagation, live Kosha backend (`tabla-capture-source` branch not deployed), real Comet/Brave profile install, paid Jev/Claude calls in Phase 3.
 
 ---
 
