@@ -22,12 +22,12 @@ export interface Tabla {
   relaunch(extraArgs?: string[]): Promise<void>;
 }
 
-export async function launch(profile: string, extraArgs: string[] = []): Promise<BrowserContext> {
+export async function launch(profile: string, extraArgs: string[] = [], extDir: string = EXT_DIR): Promise<BrowserContext> {
   return chromium.launchPersistentContext(profile, {
     channel: 'chromium',
     headless: true,
     viewport: { width: 1440, height: 900 },
-    args: [`--disable-extensions-except=${EXT_DIR}`, `--load-extension=${EXT_DIR}`, '--no-first-run', '--no-default-browser-check', ...extraArgs],
+    args: [`--disable-extensions-except=${extDir}`, `--load-extension=${extDir}`, '--no-first-run', '--no-default-browser-check', ...extraArgs],
   });
 }
 
@@ -44,7 +44,9 @@ async function workerOf(context: BrowserContext): Promise<Worker> {
   throw new Error('The extension service worker is not running');
 }
 
-export const test = base.extend<{ tabla: Tabla; site: string }, { server: { server: Server; url: string } }>({
+export const test = base.extend<{ tabla: Tabla; site: string; extDir: string }, { server: { server: Server; url: string } }>({
+  /** The unpacked extension to load. A spec may point this at a copy with a changed manifest. */
+  extDir: [EXT_DIR, { option: true }],
   server: [async ({}, use) => {
     const server = createServer((req, res) => {
       const title = decodeURIComponent((req.url ?? '/').split('?')[0]!.replace(/^\//, '').replace(/\//g, ' ').trim()) || 'home';
@@ -57,9 +59,9 @@ export const test = base.extend<{ tabla: Tabla; site: string }, { server: { serv
     server.close();
   }, { scope: 'worker' }],
   site: async ({ server }, use) => use(server.url),
-  tabla: async ({ server }, use) => {
+  tabla: async ({ server, extDir }, use) => {
     const profile = mkdtempSync(join(tmpdir(), 'tabla-e2e-'));
-    let context = await launch(profile);
+    let context = await launch(profile, [], extDir);
     const api: Tabla = {
       get context() { return context; },
       profile,
@@ -84,7 +86,7 @@ export const test = base.extend<{ tabla: Tabla; site: string }, { server: { serv
       async sw(fn, arg) { return (await api.worker()).evaluate(fn, arg); },
       async relaunch(extraArgs = []) {
         await context.close();
-        context = await launch(profile, extraArgs);
+        context = await launch(profile, extraArgs, extDir);
         await workerOf(context);
       },
     } as Tabla;

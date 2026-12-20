@@ -30,6 +30,8 @@
   function savedMode() { try { var m = localStorage.getItem(MODE_KEY); return m === 'dark' || m === 'light' ? m : null; } catch (e) { return null; } }
   function currentMode() { return root.dataset.mode || (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark'); }
   if (savedMode()) root.dataset.mode = savedMode();
+  // Following the system: when it switches between light and dark, the toggle's icon and label follow.
+  if (window.matchMedia) window.matchMedia('(prefers-color-scheme: light)').addEventListener('change', function () { if (!root.dataset.mode) render(); });
 
   // ---- Small DOM helpers ----
   function el(tag, attrs, children) {
