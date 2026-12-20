@@ -34,6 +34,7 @@ struct ConceptEmbedder: TextEmbedder {
     ]
     var available = true
     var isSemantic: Bool { true }
+    var isAvailable: Bool { available }
     func embed(_ texts: [String]) async -> [[Float]]? {
         guard available else { return nil }
         return texts.map { text in
@@ -87,6 +88,19 @@ let baking = AISpace(id: "baking", title: "Baking", tabs: [tab("b1", "Bread flou
             #expect(await engine.capabilities().localEmbeddings == false)
             #expect(await engine.indexStatus(profile: "p") == (0, 3))
         }
+    }
+
+    @Test func aLargeLibraryIsEmbeddedInBatchesAndANewerOneReplacesAnOlderPass() async {
+        let engine = AIEngine(local: nil, embedder: ConceptEmbedder())
+        let many = (0..<100).map { SearchDoc(id: "d\($0)", spaceId: "s", title: $0 % 2 == 0 ? "Lamport timestamps \($0)" : "Sourdough starter \($0)", url: "https://example.com/\($0)", spaceTitle: "S") }
+        await engine.index(profile: "p", docs: many)
+        #expect(await engine.indexStatus(profile: "p") == (100, 100))
+        #expect(await engine.search(profile: "p", query: "distributed clock ordering", limit: 200).hits.count == 50)
+        // A smaller library replaces it: nothing of the old one is found any more.
+        await engine.index(profile: "p", docs: Array(many.prefix(1)))
+        #expect(await engine.indexStatus(profile: "p") == (1, 1))
+        #expect(await engine.search(profile: "p", query: "distributed clock ordering", limit: 200).hits.map(\.id) == ["d0"])
+        #expect(AIEngine.embedBatch < 100)
     }
 
     @Test func keywordRankingPrefersTitlesMatchesWordStartsAndCapsAtTwoHundred() {

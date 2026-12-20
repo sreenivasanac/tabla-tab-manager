@@ -18,42 +18,6 @@ let arguments = Array(CommandLine.arguments.dropFirst())
 func value(after flag: String) -> String? { arguments.firstIndex(of: flag).flatMap { arguments.indices.contains($0 + 1) ? arguments[$0 + 1] : nil } }
 nonisolated func out(_ line: String) { FileHandle.standardOutput.write(Data((line + "\n").utf8)) }
 
-/// Asks the running app for its snapshot over the socket. Nil when no app is running.
-func runningSnapshot() -> CompanionSnapshot? {
-    let fd = UnixSocket.connect(path: Tabla.socketPath())
-    guard fd >= 0 else { return nil }
-    let connection = Connection(fd: fd)
-    connection.send(.hello(.init(role: .mcp, deviceId: "cli", profileLabel: "TablaCompanion CLI")))
-    connection.send(.domain(type: "status.get", id: "status", payload: [:]))
-    let box = SnapshotBox()
-    let reader = Thread {
-        connection.readLoop { message, _ in
-            if case .domain("reply", "status", let payload) = message {
-                box.set(try? JSON.decode(CompanionSnapshot.self, from: JSON.encode(payload)))
-                connection.close()
-            }
-        }
-        box.finish()
-    }
-    reader.start()
-    return box.wait(seconds: 5)
-}
-
-final class SnapshotBox: @unchecked Sendable {
-    private let condition = NSCondition()
-    private var value: CompanionSnapshot?
-    private var done = false
-    func set(_ snapshot: CompanionSnapshot?) { condition.withLock { value = snapshot; done = true; condition.broadcast() } }
-    func finish() { condition.withLock { done = true; condition.broadcast() } }
-    func wait(seconds: TimeInterval) -> CompanionSnapshot? {
-        let deadline = Date().addingTimeInterval(seconds)
-        condition.lock()
-        defer { condition.unlock() }
-        while !done { if !condition.wait(until: deadline) { break } }
-        return value
-    }
-}
-
 func makeCore() -> CompanionCore {
     let support = Tabla.supportDirectory()
     // The app's folder holds every profile's library: owner-only.
@@ -74,7 +38,7 @@ func shoot(_ view: some View, to url: URL) throws {
 }
 
 if arguments.contains("--status") || arguments.contains("--dump") {
-    let live = runningSnapshot()
+    let live = queryRunningCompanion()
     let snapshot: CompanionSnapshot
     if let live { snapshot = live } else {
         // No app running: report what is on disk. Nothing is started, nothing is written.

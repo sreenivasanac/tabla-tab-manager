@@ -132,7 +132,35 @@ Cost of paid services: $0.00.
 
 ## 5. Harness Run 3 — Phase 2: Native Swift macOS Companion + Apple Intelligence + Semantic Search + Jev + MCP
 
-*(Pending execution — will populate with Run ID, PR link, merge status, `decidedForYou` options/rationales, live `FoundationModels` + Jev + MCP test results, and API-price cost.)*
+Run `5fb1e138b9a7875a53b232de1cc440ff`, build step on branch `t3/native-companion-ai-search-1` (2026-12-19). The PR link, merge status and review rounds are added by the later harness steps.
+
+### Options the harness picked while the owner was away
+
+| Screen | Picked | Why |
+|---|---|---|
+| Reorganize / move suggestions preview | Modal, moves grouped by destination Space | One checkbox per move and one per destination; fits 390 px as a full-screen sheet. The drawer variant was not built. |
+| Settings → AI & Integrations | Three stacked sections (Mac app, Kosha, your own AI keys) | Every status is visible without opening anything. The connections-list variant was not built. |
+
+### Decisions made during the build
+
+1. **A sixth Swift target, `TablaRuntime`.** The plan named five targets. The socket server, profiles, folder sync, backups and the approval gate live in a library of their own so tests drive them without starting the menu bar app. `TablaCompanion` is the window and the CLI modes around it.
+2. **`tabla-bridge` is a relay only.** Chunking and SHA-256 verification are end to end between the extension and the Mac app; the bridge copies frames, announces `bridge.status` when its socket comes up or goes down, and never exits on a large frame (a single frame over 32 MiB is refused with an error frame). The Unix socket uses the same 4-byte length framing as Chrome.
+3. **No frame over 256 KiB.** `BRIDGE_CHUNK_BYTES` is the frame limit; each `chunk.data` carries base64 of at most 189,000 raw bytes, so the encoded frame stays under it.
+4. **`LanguageModelError` does not exist on macOS 26.** It is macOS 27+. On this Mac (26.7.4) the on-device model throws `LanguageModelSession.GenerationError`; both are mapped to the same four outcomes. `tokenCount(for:)` is 26.4+; before that the prompt is sized at three characters a token.
+5. **The MCP SDK's 1.0.0 API is `addTool` / `waitUntilFinished`,** not the `withMethodHandler` form the plan quoted. Checked against the resolved package.
+6. **No test-only approval hook is compiled at all.** Tests answer proposals through the same in-process call the approval window makes. The packaging script fails if a shipped binary contains `confirmToken` or an auto-approve string.
+7. **The Anthropic call in the extension is a plain `fetch`, not the SDK.** It goes through the service worker's injected `fetch` (so it is permission-gated and testable) and adds no dependency. No structured-output schema is sent: the reply is asked for as JSON and parsed defensively.
+8. **`pushedHlcByBackend` CAS was not built.** Edits go to the Mac app as debounced deltas from an in-memory outbox; every (re)connection sends the whole library, so a dropped delta is repaired by the next snapshot. Simpler, and nothing reads the per-backend clock yet.
+9. **Kosha archive only for a person's own action in Tabla.** A tab closed in the browser's tab strip is saved by autosave (the engine), so it does not archive in Kosha; closing or moving it in Tabla does. MCP-applied changes do not archive either. This is the rule as written in §0.11.
+10. **A shouted name is put in sentence case.** The on-device model answered `BAKING AND TRAVEL`; Tabla shows `Baking and travel` (normal writing everywhere).
+11. **The Kosha backend change was not made in this step.** The step's brief lists `kosha-knowledge-library` as read-only and says everything outside the worktree stays as it is. The extension's 422 probe ("This Kosha server does not accept Tabla yet") is what a real Kosha answers until `source: "tabla"` is added there.
+12. **Nothing was installed on this Mac.** `packaging/package_app.sh` was run into a scratch folder with an ad hoc signature and `--no-manifests`. The Developer ID signing run, the copy to `/Applications` and the browser host manifests are the owner's step (each `codesign` call can raise a Keychain prompt).
+
+### Live results (this Mac, macOS 26.7.4, Apple Intelligence available)
+
+- `TablaCompanion --smoke-ai`: name a 60-tab Space 3.3 s; classify 0.8–1.0 s; reorganize 60 tabs into 3 existing Spaces 23–26 s (20/20/20, matching the synthetic split); hybrid search for "distributed clock ordering" returned the clock papers first. Cost $0.00.
+- `--live-jev`: one classification and one three-tab move request against `jev-latest`, all three tabs placed correctly. At most $0.004 by the code's stated ceiling (the API's own charge was not read back), under the $0.10 cap.
+- Other paid services: $0.00.
 
 ---
 

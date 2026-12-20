@@ -14,6 +14,7 @@ public final class NLContextualEmbedder: TextEmbedder, @unchecked Sendable {
     }
 
     public var isSemantic: Bool { true }
+    public var isAvailable: Bool { isReady }
 
     /// True when the model's files are on this Mac. Asks macOS to fetch them, once, when they are not.
     public var isReady: Bool {

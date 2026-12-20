@@ -6,6 +6,8 @@ import TablaCore
 public protocol TextEmbedder: Sendable {
     /// False when the vectors only reflect shared words, not meaning.
     var isSemantic: Bool { get }
+    /// True when `embed` can run now. Cheap: asked whenever the app reports what it can do.
+    var isAvailable: Bool { get }
     /// One vector per text, or nil when the embedder cannot run right now (its assets are not on this Mac yet).
     func embed(_ texts: [String]) async -> [[Float]]?
 }
@@ -48,6 +50,7 @@ public struct HashedEmbedder: TextEmbedder {
     public let dimension: Int
     public init(dimension: Int = 256) { self.dimension = dimension }
     public var isSemantic: Bool { false }
+    public var isAvailable: Bool { true }
 
     /// FNV-1a, so a word lands in the same slot in every process (Swift's own hashing is seeded per run).
     static func slot(_ word: String, _ dimension: Int) -> Int {

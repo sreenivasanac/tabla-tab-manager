@@ -31,6 +31,10 @@ public actor AIEngine: AIProviding {
     let fallbackEmbedder = HashedEmbedder()
     private var indexes: [String: HybridIndex] = [:]
     private var totals: [String: Int] = [:]
+    /// Docs of each profile that have their embedding so far (progress while a library is indexed).
+    private var embedded: [String: Int] = [:]
+    /// Counts index calls per profile, so an older pass stops when a newer one starts.
+    private var generation: [String: Int] = [:]
 
     /// - Parameters:
     ///   - local: the on-device model, or nil when this Mac has none.
@@ -50,7 +54,7 @@ public actor AIEngine: AIProviding {
     }
 
     public func capabilities() async -> BridgeCapabilities {
-        let semantic = await embedder?.embed(["tabla"]) != nil
+        let semantic = embedder.map { $0.isSemantic && $0.isAvailable } ?? false
         return BridgeCapabilities(foundationModels: local != nil, localEmbeddings: semantic, jevConfigured: keys.has(KeychainStore.jevAccount), byoLlmConfigured: keys.has(KeychainStore.anthropicAccount))
     }
 
@@ -208,17 +212,33 @@ public actor AIEngine: AIProviding {
 
     private func cacheFile(_ profile: String) -> URL? { cacheDirectory?.appendingPathComponent("\(profile).bin") }
 
+    /// How many texts are embedded between looks at whether a newer library has arrived.
+    static let embedBatch = 32
+
     public func index(profile: String, docs: [SearchDoc]) async {
         totals[profile] = docs.count
-        guard let embedder, embedder.isSemantic else { indexes[profile] = HybridIndex(docs: docs); return }
+        generation[profile, default: 0] += 1
+        let mine = generation[profile]!
+        // Keyword search works from this moment; meaning is added when the embeddings are ready.
+        indexes[profile] = HybridIndex(docs: docs)
+        embedded[profile] = 0
+        guard let embedder, embedder.isSemantic, embedder.isAvailable else { return }
         // Only texts not embedded before are sent to the model; the rest come from this profile's own cache file.
         var cache = cacheFile(profile).map { EmbeddingCache(contentsOf: $0) } ?? EmbeddingCache()
         let texts = docs.map { "\($0.title)\n\($0.url)" }
         let keysOf = texts.map(EmbeddingCache.key)
         let missing = texts.indices.filter { cache.entries[keysOf[$0]] == nil }
-        if !missing.isEmpty {
-            guard let fresh = await embedder.embed(missing.map { texts[$0] }) else { indexes[profile] = HybridIndex(docs: docs); return }
-            for (i, vector) in zip(missing, fresh) { cache.set(keysOf[i], vector) }
+        embedded[profile] = docs.count - missing.count
+        var next = 0
+        while next < missing.count {
+            let batch = Array(missing[next..<min(next + Self.embedBatch, missing.count)])
+            // Embedding runs off this actor, so status and search stay answerable while a large library is indexed.
+            guard let fresh = await embedder.embed(batch.map { texts[$0] }) else { return }
+            // A newer library arrived meanwhile: its own pass replaces this one.
+            guard generation[profile] == mine else { return }
+            for (i, vector) in zip(batch, fresh) { cache.set(keysOf[i], vector) }
+            next += batch.count
+            embedded[profile] = docs.count - missing.count + next
         }
         indexes[profile] = HybridIndex(docs: docs, vectors: keysOf.map { cache.entries[$0] ?? [] })
         if let file = cacheFile(profile) { try? cache.write(to: file, keeping: Set(keysOf)) }
@@ -232,7 +252,6 @@ public actor AIEngine: AIProviding {
     }
 
     public func indexStatus(profile: String) async -> (indexed: Int, total: Int) {
-        let total = totals[profile] ?? 0
-        return ((indexes[profile]?.hasVectors ?? false) ? total : 0, total)
+        (embedded[profile] ?? 0, totals[profile] ?? 0)
     }
 }

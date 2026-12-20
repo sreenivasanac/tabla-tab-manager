@@ -2,7 +2,7 @@
 
 Tabla is a free, open-source tab and workspace manager for Chromium browsers (Chrome, Comet, Brave, Edge), modelled on Workona. Each browser window holds one Space; switching Spaces swaps the window's tabs, and every tab is saved on your computer first.
 
-> **Status:** Phase 1 (the browser extension) is built and runs as an unpacked extension. The Mac companion, AI features, sync server and iPhone app are later phases and are not in this repository yet.
+> **Status:** Phase 1 (the browser extension) and Phase 2 (the Mac companion, on-device AI, search by meaning, the Kosha mirror and an MCP server for Claude Code) are built. The extension runs as an unpacked extension and the companion is built and signed on your own Mac. The sync server and the iPhone app are later phases and are not in this repository yet.
 
 ## Screenshots
 
@@ -20,8 +20,18 @@ Taken from the running extension with made-up demo data.
 - Search and commands in one overlay: `Alt+S` searches tabs and Spaces, `Ctrl/Cmd+K` opens the same overlay as a command palette (type `>`).
 - History: up to 500 snapshots per Space, restore individual tabs, and undo any change for 7 days.
 - Workona import: reads a `userData-*.json` export (Spaces, sections, archived Spaces, tabs) and offers a duplicate cleanup preview. Your Workona name and email are not imported.
-- Work or Knowledge: mark a Space as an active project or as reference material. Mirroring Knowledge Spaces to a Kosha library arrives in Phase 2.
+- Work or Knowledge: mark a Space as an active project or as reference material. With a Kosha address and token saved in Settings, Knowledge Spaces are mirrored to your Kosha library: a tab you add shows up there, one you close in Tabla is archived there after the 8-second undo window, and nothing done in Kosha closes a tab here.
 - Six themes, each with Dark and Light, plus your own colours and font, exportable as JSON.
+
+With the Mac companion running (optional, macOS 26):
+
+- Suggest a name for a Space, find tabs that belong in another Space, and reorganize a Space into the Spaces you already have. You see every proposed move and tick the ones you want; one Undo puts them all back for 7 days. Tabla never creates a Space for you.
+- Spaces nobody has typed are sorted into Work or Knowledge in the background, one at a time, by Apple Intelligence on your Mac. This costs nothing and sends nothing off the Mac.
+- Search by meaning: `Alt+S` also finds tabs whose titles share no word with what you typed. Without the companion, search is by keyword only.
+- A second hourly backup in `~/Library/Application Support/Tabla/backups/`, and optional two-way sync through a folder you pick (or iCloud Drive). Off until you choose a folder.
+- An MCP server, so Claude Code can list, search and organize your Spaces. A change touching more than 5 tabs, or one that closes tabs or archives or deletes a Space, waits for you to approve it in the Mac app.
+
+Without a Mac, you can save your own Anthropic or TypeSafe Jev key in Settings, AI & Integrations. A key is used only when you click an AI action; Jev can classify Spaces and suggest moves but cannot write names.
 
 ## Status
 
@@ -43,6 +53,24 @@ pnpm build          # writes apps/extension/.output/chrome-mv3
 ```
 
 Open `chrome://extensions`, turn on Developer mode, choose "Load unpacked" and pick `apps/extension/.output/chrome-mv3`. Tabla opens a tab that offers to adopt the windows you already have open; nothing changes in them until you accept.
+
+### The Mac companion (optional)
+
+Needs macOS 26 and Xcode 27 (Swift 6.2 or later).
+
+```bash
+cd apps/macos-companion
+swift test                          # the Swift tests, including a 5 MB sync through the real bridge
+packaging/package_app.sh --launch   # builds, signs and installs /Applications/Tabla Companion.app
+```
+
+The script signs with your Developer ID Application certificate when the login keychain has one (macOS may ask you to allow `codesign` to use it), and ad hoc otherwise. It registers the app as a Native Messaging host for Comet, Chrome and Brave, for the extension id that follows from the key in `apps/extension/wxt.config.ts`, and prints the command that adds Tabla to Claude Code:
+
+```bash
+claude mcp add tabla -- "/Applications/Tabla Companion.app/Contents/MacOS/tabla-mcp"
+```
+
+Restart the browser after installing. Settings, AI & Integrations then shows the Mac app as connected. To check the companion without clicking through it: `TablaCompanion --status`, `--dump`, `--shot <folder>` (screenshots with demo data) and `--smoke-ai` (runs the on-device model on made-up tabs).
 
 ```bash
 pnpm test           # unit tests, both packages
@@ -82,14 +110,34 @@ apps/extension/
   src/importer/           Workona import and duplicate detection
   src/search/             MiniSearch index with local frecency
   src/ui/                 the shared React app
+  src/bridge/             chunked Native Messaging client for the Mac companion
+  src/ai/                 optional Claude and Jev clients, and which provider can do what
+  src/kosha/              the one-way Tabla to Kosha mirror
   tests/                  fake browser, unit tests, Playwright tests
-tests/fixtures/           synthetic Workona export, golden contract files, scale generator
+apps/macos-companion/     SwiftPM package (macOS 26)
+  Sources/TablaCore/      Swift mirror of shared-schema: entities, HLC merge, bridge frames, folder sync
+  Sources/TablaAI/        Apple Intelligence, hybrid search, clustering, Claude and Jev clients, Keychain
+  Sources/TablaRuntime/   socket server, per-profile libraries, folder sync, backups, MCP approval gate
+  Sources/TablaCompanion/ the menu bar app and its command-line test modes
+  Sources/tabla-bridge/   the Native Messaging host the browser starts
+  Sources/tabla-mcp/      the MCP server Claude Code starts
+  packaging/              Info.plist and the build, sign and install script
+tests/fixtures/           synthetic Workona export, golden contract files (checked in TypeScript and Swift), scale generator
 docs/                     architecture, research and design notes
 ```
 
 ## Data
 
-Everything stays in the browser profile (IndexedDB) and in the backup files above. The extension makes no network requests and has no account.
+Everything stays in the browser profile (IndexedDB) and in the backup files above. There is no account. Out of the box the extension asks for no site access and makes no network request.
+
+It reaches the network only for what you set up in Settings, AI & Integrations, and the browser asks your permission for that one site when you save it:
+
+- your Kosha server, for Knowledge Spaces: tab titles and addresses of those Spaces;
+- `api.anthropic.com` or `api.typesafe.ai`, with your own key: titles and addresses (without query strings) of the Space you clicked an AI action on, at that moment only.
+
+Keys and tokens are kept in this browser profile's own storage; they are never written to a backup, a sync item or a log. A Tabla share link loses its key before anything is stored or sent.
+
+The Mac companion keeps a copy of each browser profile's library in `~/Library/Application Support/Tabla/`, one file per profile, and sends nothing anywhere unless you save a Claude or Jev key in its API Keys window (kept in your Keychain). Apple Intelligence and the embeddings used for search run on the Mac.
 
 ## Credits and licence
 
