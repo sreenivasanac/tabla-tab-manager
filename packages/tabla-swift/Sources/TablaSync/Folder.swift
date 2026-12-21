@@ -123,6 +123,7 @@ struct FolderRead: Sendable {
 extension Store {
   // File reads, encoding and hashing run off the main actor; only the merge and commit run on it.
   public func folder(_ root: URL, key: Data?, allowPlainFolder: Bool = false) async throws {
+    guard disk.folderDetached != true else { throw Issue.folderDetached }
     guard !folderRunning else { throw CancellationError() }
     folderRunning = true
     defer { folderRunning = false }

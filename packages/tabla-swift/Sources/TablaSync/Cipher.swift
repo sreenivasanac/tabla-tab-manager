@@ -6,7 +6,7 @@ import TablaCore
 public enum Issue: Error, LocalizedError {
   case invalid, locked, missing, oversize, rejected
   case http(Int)
-  case boundLibrary, confirmDisable, folderFormat
+  case boundLibrary, confirmDisable, folderFormat, folderDetached
   case waiting(Int)
   case retryAfter(Int)
   public var errorDescription: String? {
@@ -28,6 +28,7 @@ public enum Issue: Error, LocalizedError {
     case .confirmDisable: "Another device turned encryption off. Confirm on this iPhone to keep syncing."
     case .folderFormat:
       "Mac folders require unencrypted files. Choose a new folder in Settings to confirm."
+    case .folderDetached: "Folder sync is off for this library. Choose a folder in Settings to turn it on."
     case .waiting(let n): "Waiting for iCloud to download \(n) \(n == 1 ? "file" : "files")."
     }
   }

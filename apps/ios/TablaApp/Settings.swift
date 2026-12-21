@@ -12,7 +12,8 @@ struct Settings: View {
   @State var choosing = false
   @State var shares = [ActiveShare]()
   @State var error = ""
-  @State var savedToken = false
+  // The server origin whose token this screen knows is in the Keychain.
+  @State var savedOrigin: String?
   @State var forgetting = false
   @Environment(\.canvas) var canvas
   @Environment(\.cell) var cell
@@ -23,7 +24,7 @@ struct Settings: View {
         TextField("Server URL", text: $origin).textInputAutocapitalization(.never)
           .autocorrectionDisabled().keyboardType(.URL).accessibilityIdentifier("origin")
         SecureField("Access token", text: $token).accessibilityIdentifier("token")
-        if savedToken && token.isEmpty && origin == phone.store.origin { Text("Saved in Keychain").font(.caption) }
+        if token.isEmpty, let saved = savedOrigin, saved == phone.store.origin, (try? Server(origin, token: ""))?.origin == saved { Text("Saved in Keychain").font(.caption) }
         Button("Save and test") {
           phone.change {
             let server = try Server(origin, token: token)
@@ -35,7 +36,8 @@ struct Settings: View {
               hosts.append(host)
               FolderAccess.defaults?.set(hosts, forKey: "shareHostHistory")
             }
-            savedToken = true
+            savedOrigin = server.origin
+            origin = server.origin
             token = ""
           }
         }.disabled(token.isEmpty || phone.busy)
@@ -53,6 +55,7 @@ struct Settings: View {
           Button("Disconnect server") {
             phone.change {
               try phone.store.configure(nil)
+              savedOrigin = nil
               shares = []
             }
           }
@@ -66,7 +69,7 @@ struct Settings: View {
         if !phone.folder.isEmpty {
           Text(phone.folder)
           Button("Disconnect folder") {
-            FolderAccess.defaults?.removeObject(forKey: FolderAccess.name)
+            FolderAccess.clear()
             phone.folder = ""
           }
         }
@@ -96,8 +99,13 @@ struct Settings: View {
       ) {
         Button("Remove library", role: .destructive) {
           phone.change {
+            // Disconnect the folder first: its readable files would bring the library back.
+            FolderAccess.clear()
+            phone.folder = ""
             Vault.delete(phone.keyAccount)
+            if let saved = phone.store.origin { Vault.delete(saved) }
             try phone.store.forgetLibrary()
+            savedOrigin = nil
             shares = []
           }
         }
@@ -142,13 +150,18 @@ struct Settings: View {
     }.textCase(nil).navigationTitle("Settings").scrollContentBackground(.hidden).background(canvas)
       .onAppear {
         if let saved = phone.store.origin {
-          savedToken = (try? phone.server()) != nil
+          savedOrigin = (try? phone.server()) != nil ? saved : nil
           origin = saved
           fetch()
         }
       }
       .sheet(isPresented: $choosing) {
-        FolderPicker { url in phone.change { try FolderAccess.save(url) } }
+        FolderPicker { url in
+          phone.change {
+            try FolderAccess.save(url)
+            try phone.store.connectFolder()
+          }
+        }
       }
   }
   func fetch() {

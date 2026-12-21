@@ -46,6 +46,11 @@ enum Vault {
     defaults?.set(try url.bookmarkData(options: []), forKey: name)
     defaults?.set(true, forKey: "plainFolderConfirmed")
   }
+  // Forget the picked folder and the consent to write readable files into it.
+  static func clear() {
+    defaults?.removeObject(forKey: name)
+    defaults?.removeObject(forKey: "plainFolderConfirmed")
+  }
   static func run(store: Store, key: Data?) async throws -> String? {
     guard let data = defaults?.data(forKey: name) else { return nil }
     var stale = false

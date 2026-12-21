@@ -20,6 +20,9 @@ struct Disk: Codable {
   var prefixes: [String: String]?
   var folderSent = [String: String]()
   var folderID: String?
+  // Set by forgetLibrary(): folder sync stays off until the person picks a folder again,
+  // or the next refresh would read the removed records back from the folder's files.
+  var folderDetached: Bool?
   var unsupported: [String: SyncItem]?
 }
 @Observable @MainActor public final class Store {
@@ -68,7 +71,19 @@ struct Disk: Codable {
   // The only way out of a library bound to a server that is gone. Unsynced edits are lost.
   public func forgetLibrary() throws {
     epoch += 1
-    try commit(Disk())
+    var fresh = Disk()
+    fresh.folderDetached = true
+    try commit(fresh)
+    folderSeen = [:]
+    folderPublished = nil
+    folderWarning = nil
+  }
+  // The person picked a folder: folder sync may read and write it again.
+  public func connectFolder() throws {
+    guard disk.folderDetached != nil else { return }
+    var next = disk
+    next.folderDetached = nil
+    try commit(next)
   }
   public func configure(_ server: Server?) throws {
     epoch += 1
