@@ -170,7 +170,7 @@ public struct SyncEnvelope: Codable, Sendable, Equatable {
 
     private static let rejectionCodes: Set<String> = ["invalid", "too_large", "schema", "conflict"]
 
-    private static func validateItem(_ item: SyncItem) throws {
+    public static func validateItem(_ item: SyncItem) throws {
         guard EntityStore(syncType: item.entityType) != nil, HLC.isValid(item.hlc), (0...2).contains(item.state) else { throw EntityDecodingError("Malformed sync item") }
         if item.encrypted { try JSON.decode(EncryptedPayload.self, from: JSON.encode(item.payload)).validate() } else if item.payload.objectValue == nil { throw EntityDecodingError("A plain sync item carries an object") }
     }

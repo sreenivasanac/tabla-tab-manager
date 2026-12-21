@@ -328,3 +328,42 @@ describe('Google Drive app folder', () => {
     expect(hasShareKey(JSON.stringify([...drive.files.values()].map((f) => f.content)))).toBe(false);
   });
 });
+
+it('keeps encrypted destinations private through generated unlock, reconnect and restart sequences', async () => {
+  const fc = await import('fast-check');
+  const { connect } = await import('./phase3-helpers');
+  const { startWorker } = await import('./harness');
+  await fc.assert(fc.asyncProperty(fc.array(fc.constantFrom('wrong', 'unlock', 'restart', 'reconnect', 'edit', 'toggle'), { minLength: 3, maxLength: 10 }), async actions => {
+    const server = new FakeSyncServer();
+    const first = await device(server);
+    await createSpace(first, 'Private sentinel');
+    await turnOn(first);
+    const peer = await device(server);
+    for (const action of actions) {
+      const state = (await syncView(peer)).e2e.state;
+      if (action === 'restart') {
+        peer.fx.killWorker();
+        peer.engine = await startWorker(peer.fx, peer.db);
+        peer.engine.sync.pbkdf2Iterations = 1_000;
+      } else if (action === 'reconnect') {
+        await connect(peer, undefined, null);
+        await connect(peer);
+      } else if (action === 'edit') {
+        await createSpace(peer, 'Another private sentinel');
+      } else if (state === 'locked') {
+        if (action === 'wrong') await expect(rpc(peer.engine, { type: 'SYNC_UNLOCK_E2E', secret: 'incorrect' })).rejects.toThrow();
+        if (action === 'unlock') await rpc(peer.engine, { type: 'SYNC_UNLOCK_E2E', secret: PASS });
+      } else if (action === 'toggle') {
+        if (state === 'on') await rpc(peer.engine, { type: 'SYNC_SET_E2E', enabled: false });
+        else await turnOn(peer);
+      }
+      await sync(peer);
+      await syncNow(peer);
+      const after = (await syncView(peer)).e2e.state;
+      expect(after).not.toBe('migrating');
+      if (after === 'on' || after === 'locked') {
+        expect([...server.rows.values()].every(row => row.item.encrypted)).toBe(true);
+      }
+    }
+  }), { numRuns: 12 });
+}, 30_000);

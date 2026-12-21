@@ -1,0 +1,87 @@
+name: TablaIOS
+options:
+  deploymentTarget:
+    iOS: "26.0"
+packages:
+  tabla-swift:
+    path: ../../packages/tabla-swift
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    TARGETED_DEVICE_FAMILY: "1"
+    MARKETING_VERSION: "0.4.0"
+    CURRENT_PROJECT_VERSION: 1
+    SUPPORTS_MACCATALYST: NO
+targets:
+  TablaApp:
+    type: application
+    platform: iOS
+    sources: [TablaApp, TablaUI]
+    settings:
+      TARGETED_DEVICE_FAMILY: "1"
+      ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+      PRODUCT_BUNDLE_IDENTIFIER: com.pragnyalabs.tabla.ios
+    info:
+      path: TablaApp/Info.plist
+      properties:
+        CFBundleDisplayName: Tabla
+        UILaunchScreen: {}
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+    entitlements:
+      path: TablaApp/Tabla.entitlements
+      properties:
+        com.apple.security.application-groups: [group.com.pragnyalabs.tabla]
+    dependencies:
+      - package: tabla-swift
+        products: [TablaCore, TablaIntake, TablaSync]
+      - target: TablaShareExtension
+        embed: true
+  TablaShareExtension:
+    type: app-extension
+    platform: iOS
+    sources: [TablaShareExtension, TablaUI]
+    settings:
+      TARGETED_DEVICE_FAMILY: "1"
+      PRODUCT_BUNDLE_IDENTIFIER: com.pragnyalabs.tabla.ios.share
+      APPLICATION_EXTENSION_API_ONLY: YES
+    info:
+      path: TablaShareExtension/Info.plist
+      properties:
+        CFBundleDisplayName: Tabla
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.share-services
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).ShareViewController
+          NSExtensionAttributes:
+            NSExtensionActivationRule:
+              NSExtensionActivationSupportsWebURLWithMaxCount: 1
+              NSExtensionActivationSupportsText: true
+    entitlements:
+      path: TablaShareExtension/Tabla.entitlements
+      properties:
+        com.apple.security.application-groups: [group.com.pragnyalabs.tabla]
+    dependencies:
+      - package: tabla-swift
+        products: [TablaCore, TablaIntake]
+  TablaUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [TablaUITests]
+    settings:
+      GENERATE_INFOPLIST_FILE: YES
+      TARGETED_DEVICE_FAMILY: "1"
+      PRODUCT_BUNDLE_IDENTIFIER: com.pragnyalabs.tabla.ios.tests
+    dependencies:
+      - target: TablaApp
+schemes:
+  TablaApp:
+    build:
+      targets:
+        TablaApp: all
+    test:
+      environmentVariables:
+        TABLA_LOCAL_FLOW: "$(TABLA_LOCAL_FLOW)"
+      targets: [TablaUITests]

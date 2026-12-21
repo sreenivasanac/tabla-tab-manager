@@ -31,7 +31,7 @@ public struct SyncItem: Codable, Sendable, Equatable {
         for key in ShareKey.textFields {
             if let text = payload[key]?.stringValue { payload[key] = .string(ShareKey.redact(text)) }
         }
-        self.init(entityType: store.syncType, entityId: id, hlc: hlc, state: state, payload: .object(payload))
+        self.init(entityType: store.syncType, entityId: id, hlc: hlc, state: state, payload: ShareKey.clean(.object(payload)))
     }
 
     /// The entity fields this item describes, or nil when it is encrypted or malformed.

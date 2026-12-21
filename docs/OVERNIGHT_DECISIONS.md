@@ -307,7 +307,65 @@ Run `d42538b1d2807f816749cf5f3f194bdb`, branch `t3/phase-3-sync-share-server-1`.
 
 ## 7. Harness Run 5 — Phase 4: SwiftUI iPhone Companion App
 
-*(Pending execution — will populate with Run ID, PR link, merge status, `decidedForYou` options/rationales, iOS Simulator build/test/screenshot verification, and API-price cost.)*
+Run `4d42f9f3b0462a57a4c806b28271a2ce`, 20 December 2026. Local build only. PR, merge and distribution are separate workflow steps. No paid API calls were needed for the build.
+
+### Autopilot choices
+
+- The harness picked native inset lists for Spaces. Spaces, Search and Settings use SwiftUI navigation. The six Tabla themes start in Dark Workona Slate. The phone supports browsing, saving and light edits. Desktop keeps the bulk tools.
+- Choose a Space on each save. The extension reads a local Space index, writes an atomic record in the App Group and checks the file before dismissing. The app reuses its ID for the tab, so replay preserves later edits even after the last 500 receipts expire.
+- Paste the server token in Settings. The app keeps credentials in Keychain. Unlock existing encrypted libraries on the phone with the passphrase or recovery key. Change encryption settings on desktop.
+- Share a Tabla link to the extension to preview it on the next app launch. The app consumes a protected handoff file so the key stays out of custom URL schemes and ordinary saved tabs. iCloud Drive is optional. The folder picker grants access through a security-scoped bookmark.
+- Target iOS 26 and verify in Simulator first. Before testing on hardware, register `com.pragnyalabs.tabla.ios` and `com.pragnyalabs.tabla.ios.share` with the signing team and enable `group.com.pragnyalabs.tabla` for both. Review encryption export compliance before TestFlight.
+
+### Evidence and limits
+
+Xcode built the app, Share Extension and UI tests with ad hoc Simulator signing. Both binaries contained the App Group entitlement. On an iPhone Simulator running iOS 27.2, Safari saved a page while Tabla was terminated and the local Rust server was stopped. After relaunch the selected Space contained the page offline. With the same server database back online, an independent Swift library pulled twice and found one matching tab with the expected parent and both URL keys. This used a new client identity on the Mac as the peer. The Simulator also passed delete and Undo.
+
+[Light](screenshots/ios/spaces-light.png) · [Dark](screenshots/ios/spaces-dark.png) · [Share picker](screenshots/ios/share-picker.png) · [Offline](screenshots/ios/offline.png)
+
+- 62 shared Swift tests passed with the three server checks enabled, plus 67 Mac tests. The encrypted server database dump contained none of the three test plaintext markers. The Mac packaging smoke test passed.
+- 63 schema and 455 extension tests passed. One live Kosha test skipped. Type checking, the extension build, 27 Rust tests and three Chromium sync and sharing tests passed.
+- The extra Knip scan reported 22 existing unused exports. They remain in place. The generated extension encryption sequences and Knip configuration came from project memory.
+- No physical phone, second physical device, iOS 26 runtime, production account, real iCloud Drive propagation or device provisioning was tested. Folder tests used local directories. The full Chromium suite was outside this run.
+
+### Review round 1, 21 December 2026
+
+The iPhone now sets damaged intake records aside and leaves temporarily protected files in place for the next drain. A failed intake pass no longer prevents server sync. Server encryption stays separate from Mac folder sync. The Mac reader accepts plain records, so choose a private folder using **Choose unencrypted folder** to allow readable copies. Existing encrypted folder files stop the write with an explanation. A missing cloud download no longer holds up available peers.
+
+Across the staged runs, 80 shared Swift tests passed, including the three local server checks. The Mac suites passed 67 tests, Rust passed 27, and TypeScript passed 64 schema and 455 extension tests with the live Kosha test skipped. The iOS 27.3 Simulator connected to a local Rust server and waited for Safari to display the health response. With the server stopped and Tabla terminated, the extension saved the page. The independent Swift client found exactly one copy after reconnect and two pulls.
+
+The preview test used a separately staged handoff file and a desktop-only tab. After launch the handoff was gone and neither the library nor the Space index contained a share key. The phone can display the title for links it creates locally. Links created elsewhere have only the public metadata available from the server.
+
+[Desktop-only tab](screenshots/ios/desktop-light.png) · [Undo](screenshots/ios/undo-dark.png) · [Create a link](screenshots/ios/create-light.png) · [Preview](screenshots/ios/preview-light.png)
+
+Physical devices, live iCloud Drive, the production account and iOS 26 remain unverified. The rate-limit checks used HTTP response fixtures.
+
+### Review rounds 2 and 3, 21 December 2026
+
+- When another device turns encryption off, the iPhone stops sending and asks for confirmation. The server sees record types and IDs in clear and could forge plaintext rows, so the phone never switches on the server's word alone. **Keep encryption on** re-sends the library encrypted.
+- An encrypted library stays tied to the server it was decrypted from. **Remove library from this iPhone** in Settings is the way out when that server is gone; edits not yet synced are lost. The library key is stored per library, so disconnecting the server keeps folder sync unlocked.
+- Unsaved desktop windows are no longer Spaces on the phone or in the Share Extension. Space Groups follow desktop order, and Spaces in a deleted group appear ungrouped.
+- Folder sync reads, hashes and writes off the main actor and skips unchanged peer files. At 608 Spaces and 6,729 tabs on this Mac (release build), an idle folder pass went from 0.58 s to 0.003 s. The main actor still blocks about 0.09 s for each commit that rewrites the library file. Not measured on an iPhone.
+- URL keys now match the browser for `|`, `[`, `]`, `{`, `}`, `^`, backslash and long-form IPv6.
+- Tests: 100 shared Swift (5 opt-in: four local server checks and one timing check), 67 Mac, 27 Rust, 63 schema and 455 extension. The three server-backed Swift checks passed against local Rust servers.
+
+### iPhone test round 1
+
+The app and Share Extension target iPhone only. The icon uses the browser extension’s T. Search has a dedicated tab with an always-visible search field. The extension reads Appearance and Theme from the App Group. Dismissing the damaged-save notice keeps the quarantined records and lets new failures raise a fresh notice.
+
+The iPhone 17 Simulator on iOS 27.3 passed three cold launches with Search visible on the first tap. The installed app reported device family 1 and a primary icon. A Safari save with Tabla terminated and the local Rust server stopped appeared in the selected Space on launch. After reconnect, a second Swift client found one copy across two pulls.
+
+The checks covered 101 shared Swift tests across staged runs, 67 Mac tests, 27 Rust tests, 63 schema tests and 455 extension tests. The live Kosha test was skipped. This round used a local server and Simulator. Physical hardware, iOS 26, production sync and real iCloud transfers remain unverified.
+
+### Final check, 21 December 2026
+
+- **Remove library from this iPhone** now also disconnects the iCloud folder: it clears the folder bookmark and the plaintext-folder consent and deletes the server token. The store refuses folder sync until a folder is picked again. Before this, the next refresh read the removed records back from the folder's readable files. A new Swift test reproduced that (it failed before the fix) and passes now.
+- Settings shows "Saved in Keychain" only for the server address whose token is in the Keychain. Dismissing the damaged-save notice works before any failed save exists. "Pick another Space" stays left-aligned at the largest text size, and taps anywhere in its row open the menu.
+- The app icon PNG was already committed in 017a002. CodeRabbit's PNG path filter hid it from the review.
+- Folder sync still merges readable rows before checking the plaintext-folder consent. The app saves that consent with every folder pick, so the order only matters for a direct call to the store.
+- Tests: 104 shared Swift tests passed with 5 opt-in tests skipped. The three local-server checks and the full-size timing check then passed one at a time. 67 Mac, 27 Rust, 63 schema and 455 extension tests also passed (one live Kosha test skipped), and type checking was clean. A second extension run, made while the Simulator suite loaded the Mac, failed five timing and snapshot tests; all five passed when rerun on their own. The Simulator build of the app and Share Extension had no warnings. `test-offline.sh` passed all nine stages twice on a new iPhone 17 Simulator on iOS 27.3, the second time on the final code: Connect, SafariReady, OfflineShare, Reconnect, Undo, Light, ShareDelivery, PreviewAndDesktop and LockedAndFailed. In that run Safari saved a page while Tabla was terminated and the server was stopped. After relaunch the link was in the chosen Space, and after reconnect a second Swift client found exactly one copy.
+- Rechecked by hand in the Simulator with a seeded desktop library: archived and temporary Spaces were missing from the Share Extension picker, Move to, Pick another Space and Search's default scope. They appeared only under Search's Archived scope. The Space detail header wraps at the largest text size, and the Theme label follows the accent after switching Light and Dark.
+- Still unverified: a physical iPhone, iOS 26, sync with the production server, real iCloud Drive propagation between a Mac and an iPhone, and the Remove-library button itself on a phone with an encrypted library and a connected folder (the store test covers the logic).
 
 ---
 

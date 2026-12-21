@@ -16,7 +16,7 @@
 # Each codesign call can raise a Keychain prompt until you click "Always Allow"; this script
 # signs three items (the two helpers, then the app).
 #
-# Keep APP_NAME, BUNDLE_ID and VERSION in step with Sources/TablaCore/Constants.swift and packaging/Info.plist.
+# Keep APP_NAME, BUNDLE_ID and VERSION in step with packages/tabla-swift/Sources/TablaCore/Constants.swift and packaging/Info.plist.
 set -euo pipefail
 
 APP_NAME="Tabla Companion"
@@ -39,7 +39,7 @@ done
 KEY="$(sed -n "s/^const MANIFEST_KEY = '\(.*\)';$/\1/p" "$ROOT/apps/extension/wxt.config.ts")"
 [ -n "$KEY" ] || { echo "MANIFEST_KEY not found in apps/extension/wxt.config.ts" >&2; exit 1; }
 EXT_ID="$(printf '%s' "$KEY" | base64 -D | shasum -a 256 | cut -c1-32 | tr '0-9a-f' 'a-p')"
-EXPECTED="$(sed -n 's/.*pinnedExtensionId = "\(.*\)"/\1/p' "$REPO/Sources/TablaCore/Constants.swift")"
+EXPECTED="$(sed -n 's/.*pinnedExtensionId = "\(.*\)"/\1/p' "$ROOT/packages/tabla-swift/Sources/TablaCore/Constants.swift")"
 [ "$EXT_ID" = "$EXPECTED" ] || { echo "Extension id $EXT_ID does not match TablaCore's $EXPECTED" >&2; exit 1; }
 echo "==> Extension id $EXT_ID"
 
