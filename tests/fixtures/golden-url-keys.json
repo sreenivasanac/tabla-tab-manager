@@ -68,5 +68,55 @@
     "https://example.org/?q=%FF",
     "https://example.org?q=%FF",
     "example.org?q=%EF%BF%BD"
+  ],
+  [
+    "https://example.org/a|b",
+    "https://example.org/a|b",
+    "example.org/a|b"
+  ],
+  [
+    "https://example.org/a[b]",
+    "https://example.org/a[b]",
+    "example.org/a[b]"
+  ],
+  [
+    "https://example.org/a{b}",
+    "https://example.org/a%7Bb%7D",
+    "example.org/a%7Bb%7D"
+  ],
+  [
+    "https://example.org/a\\b",
+    "https://example.org/a/b",
+    "example.org/a/b"
+  ],
+  [
+    "https://[0:0:0:0:0:0:0:1]/a",
+    "https://[::1]/a",
+    "[::1]/a"
+  ],
+  [
+    "https://[2001:DB8::0:1]/x",
+    "https://[2001:db8::1]/x",
+    "[2001:db8::1]/x"
+  ],
+  [
+    "https://example.org/a^b",
+    "https://example.org/a%5Eb",
+    "example.org/a%5Eb"
+  ],
+  [
+    "https://example.org/a`b",
+    "https://example.org/a%60b",
+    "example.org/a%60b"
+  ],
+  [
+    "https://example.org/a b",
+    "https://example.org/a%20b",
+    "example.org/a%20b"
+  ],
+  [
+    "https://example.org/a%7Cb",
+    "https://example.org/a%7Cb",
+    "example.org/a%7Cb"
   ]
 ]

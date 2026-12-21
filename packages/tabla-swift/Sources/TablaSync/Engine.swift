@@ -35,16 +35,14 @@ extension Store {
     return key
   }
   // Persist the encrypted probe even after unlocking, so loss of the Keychain entry is recoverable.
-  func merge(_ items: [SyncItem], key: Data?, cursor: String? = nil, generation: String? = nil, disableEncryption: Bool = false)
+  func merge(_ items: [SyncItem], key: Data?, cursor: String? = nil, generation: String? = nil)
     throws
   {
+    // Nothing to apply and no cursor to advance: skip rewriting the whole library file.
+    if items.isEmpty && cursor == nil { return }
     var next = disk
-    if disableEncryption {
-      next.sample = nil
-      next.verifiedOrigin = nil
-      next.encryptedRoutes = nil
-      next.locked = false
-    }
+    // Encrypted rows after a declined disable mean the library is consistent again.
+    if next.disableOffered == false && items.contains(where: \.encrypted) { next.disableOffered = nil }
     var plain = [SyncItem]()
     var known = [SyncItem]()
     for wire in items {
@@ -102,6 +100,8 @@ extension Store {
   }
   func outbound(_ items: [SyncItem], key: Data?) throws -> [SyncItem] {
     guard let probe = disk.sample else { return items }
+    // Sends stay paused until the person answers on this phone.
+    if disk.disableOffered == true { throw Issue.confirmDisable }
     guard !locked, let key, let salt = probe.payload["saltB64"]?.stringValue, !salt.isEmpty,
       (try? probe.opened(key)) != nil
     else {
@@ -133,7 +133,9 @@ extension Store {
       }
       guard !more || cursor != disk.cursor else { throw Issue.invalid }
       let changes = try JSON.decode([SyncItem].self, from: JSON.encode(rows))
-      if let sample = disk.sample, generation != nil, generation == disk.storeID,
+      // configure() clears storeID, so a first pull after "Save and test" checks too.
+      if let sample = disk.sample, disk.disableOffered == nil, generation != nil,
+        disk.storeID == nil || generation == disk.storeID,
         changes.contains(where: { !$0.encrypted }) {
         // Incremental pages cannot distinguish mixed data from completed disable.
         var scan = "0"
@@ -149,6 +151,8 @@ extension Store {
           let batch = try JSON.decode([SyncItem].self, from: JSON.encode(data))
           for row in batch {
             guard !row.encrypted else { complete = false; break }
+            // A newer client's type says nothing about encryption; skip it rather than halt.
+            if EntityStore(syncType: row.entityType) == nil { continue }
             guard row.entityFields() != nil, row.validClocks else { throw Issue.invalid }
             replacements.insert(row.route)
           }
@@ -156,8 +160,12 @@ extension Store {
           if !hasMore || !complete { break }
         } while true
         let required = (disk.encryptedRoutes ?? []).union([sample.route])
+        // The server sees routes in clear and could forge this, so only the person can confirm it.
         if complete && required.isSubset(of: replacements) && !more && scan == cursor {
-          try merge(changes, key: key, cursor: cursor, generation: generation, disableEncryption: true)
+          try merge(changes, key: key, cursor: cursor, generation: generation)
+          var next = disk
+          next.disableOffered = true
+          try commit(next)
           return
         }
       }
@@ -208,20 +216,30 @@ extension Store {
     if !rejects.isEmpty { throw Issue.rejected }
     return !conflicts.isEmpty
   }
+  // Records whose current version was neither acknowledged nor blocked, parents first.
+  nonisolated static func owed(_ library: Library, sent: [String: String], blocked: [String: String])
+    throws -> [SyncItem]
+  {
+    let order = ["group", "space", "tabGroup", "tab"]
+    return try library.syncItems().filter { item in
+      let version = try item.fingerprint
+      return sent[item.route] != version && blocked[item.route] != version
+    }.sorted {
+      (order.firstIndex(of: $0.entityType) ?? 4) < (order.firstIndex(of: $1.entityType) ?? 4)
+    }
+  }
   public func sync(_ server: Server, key: Data?) async throws {
     guard !running, server.origin == origin else { throw CancellationError() }
     running = true
     defer { running = false }
     let version = epoch
     try await pull(server, key: key, version: version)
+    if disk.disableOffered == true { throw Issue.confirmDisable }
     for _ in 0..<Tabla.syncMaxRounds {
-      let order = ["group", "space", "tabGroup", "tab"]
-      let dirty = try library.syncItems().filter { item in
-        let version = try item.fingerprint
-        return disk.sent[item.route] != version && disk.blocked?[item.route] != version
-      }.sorted {
-        (order.firstIndex(of: $0.entityType) ?? 4) < (order.firstIndex(of: $1.entityType) ?? 4)
-      }
+      // Encoding and hashing the whole library runs off the main actor so edits stay responsive.
+      let snapshot = library, sent = disk.sent, held = disk.blocked ?? [:]
+      let dirty = try await Task.detached { try Store.owed(snapshot, sent: sent, blocked: held) }.value
+      guard version == epoch else { throw CancellationError() }
       if dirty.isEmpty {
         if blocked > 0 { throw Issue.rejected }
         return

@@ -12,6 +12,7 @@ struct Settings: View {
   @State var choosing = false
   @State var shares = [ActiveShare]()
   @State var error = ""
+  @State var forgetting = false
   @Environment(\.canvas) var canvas
   @Environment(\.cell) var cell
   var body: some View {
@@ -23,8 +24,9 @@ struct Settings: View {
         Button("Save and test") {
           phone.change {
             let server = try Server(origin, token: token)
-            try Vault.save(server.origin, Data(token.utf8))
+            // configure() can refuse a bound library; keep the old token until it accepts.
             try phone.store.configure(server)
+            try Vault.save(server.origin, Data(token.utf8))
             var hosts = FolderAccess.defaults?.stringArray(forKey: "shareHostHistory") ?? []
             if let host = URL(string: server.origin)?.host, !hosts.contains(host) {
               hosts.append(host)
@@ -67,11 +69,37 @@ struct Settings: View {
       }.listRowBackground(cell)
       Section("End-to-end encryption") {
         Text(
-          phone.store.locked
-            ? "Paused · Another device has encryption on"
-            : phone.store.encrypted ? "Unlocked" : "Off")
+          phone.store.disableOffered
+            ? "Paused · Another device turned encryption off"
+            : phone.store.locked
+              ? "Locked · Enter the passphrase or recovery key"
+              : phone.store.encrypted ? "Unlocked" : "Off")
+        if phone.store.disableOffered {
+          Button("Turn encryption off on this iPhone") {
+            phone.change { try phone.store.answerDisable(confirm: true) }
+          }
+          Button("Keep encryption on") {
+            phone.change { try phone.store.answerDisable(confirm: false) }
+          }
+        }
         if phone.store.locked { Button("Unlock…") { phone.showUnlock = true } }
+        if phone.store.encrypted {
+          Button("Remove library from this iPhone…", role: .destructive) { forgetting = true }
+        }
       }.listRowBackground(cell)
+      .confirmationDialog(
+        "Remove this library from this iPhone?", isPresented: $forgetting, titleVisibility: .visible
+      ) {
+        Button("Remove library", role: .destructive) {
+          phone.change {
+            Vault.delete(phone.keyAccount)
+            try phone.store.forgetLibrary()
+            shares = []
+          }
+        }
+      } message: {
+        Text("Edits not yet synced are lost. Use this when the original server is gone.")
+      }
       Section("Share links") {
         Button("Open share link") { phone.showPreview = true }
         if phone.store.origin != nil { Button("Refresh active links") { fetch() } }

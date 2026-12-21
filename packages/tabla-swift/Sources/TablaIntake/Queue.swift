@@ -17,15 +17,18 @@ public struct ShareIntakeItem: Codable, Sendable, Equatable, Identifiable {
 public struct Destination: Codable, Sendable, Identifiable {
   public let id: String, title: String, color: String, spaceKind: String, tabCount: Int,
     groupTitle: String?, groupId: String?, archived: Bool
-  public init(_ s: Space, count: Int, group: String?) {
+  public let groupOrder: Double?
+  // A Space whose group is missing or deleted shows at the top level, as on desktop.
+  public init(_ s: Space, count: Int, group: String?, groupOrder: Double? = nil) {
     id = s.id
     title = s.title
     color = s.color
     spaceKind = s.spaceKind
     tabCount = count
     groupTitle = group
-    groupId = s.groupId
+    groupId = group == nil ? nil : s.groupId
     archived = s.state == 1
+    self.groupOrder = group == nil ? nil : groupOrder
   }
 }
 public struct SpacesIndex: Codable, Sendable {
@@ -36,10 +39,20 @@ public struct SpacesIndex: Codable, Sendable {
     let counts = Dictionary(
       grouping: library.all(.tabs).filter { $0["state"] == 0 },
       by: { $0["spaceId"]?.stringValue ?? "" })
-    spaces = library.spaces().map { s in
-      Destination(
-        s, count: counts[s.id]?.count ?? 0,
-        group: s.groupId.flatMap { library.get(.spaceGroups, $0)?["title"]?.stringValue })
+    // Unsaved windows (isTemporary) are not save or move targets; desktop clears them in bulk.
+    spaces = library.spaces().filter { !$0.isTemporary }.map { s in
+      let group = s.groupId.flatMap { library.get(.spaceGroups, $0) }.flatMap { $0["state"] == 0 ? $0 : nil }
+      return Destination(
+        s, count: counts[s.id]?.count ?? 0, group: group?["title"]?.stringValue,
+        groupOrder: group?["order"]?.doubleValue)
+    }
+  }
+  // Ungrouped Spaces first, then groups in desktop order, as the desktop sidebar lists them.
+  public func sections(_ rows: [Destination]) -> [[Destination]] {
+    Dictionary(grouping: rows, by: { $0.groupId ?? "" }).values.sorted { a, b in
+      let x = a[0], y = b[0]
+      if (x.groupId == nil) != (y.groupId == nil) { return x.groupId == nil }
+      return (x.groupOrder ?? 0, x.groupId ?? "") < (y.groupOrder ?? 0, y.groupId ?? "")
     }
   }
 }

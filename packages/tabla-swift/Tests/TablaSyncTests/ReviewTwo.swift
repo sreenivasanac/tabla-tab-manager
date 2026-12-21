@@ -10,15 +10,15 @@ import Testing
   #expect(URLKeys.loose("https://example.org/?q=a%20%") == "example.org?q=a%20%25")
   #expect(URLKeys.loose("https://example.org/?q=%FF") == "example.org?q=%EF%BF%BD")
 }
-@MainActor @Test func r2CorruptSnapshotBlocksOtherFolderPeers() throws {
+@MainActor @Test func r2CorruptSnapshotBlocksOtherFolderPeers() async throws {
   let root = try temp()
   let writer = try Store(root: temp())
   let reader = try Store(root: temp())
   let id = try writer.create("Available")
-  try writer.folder(root, key: nil)
+  try await writer.folder(root, key: nil)
   try Data("{".utf8).write(to: root.appending(path: "snapshots/BROKEN-latest.json"))
   #expect(FolderSyncStore(root: root, deviceId: reader.library.deviceId).otherSnapshots().count == 1)
-  try reader.folder(root, key: nil)
+  try await reader.folder(root, key: nil)
   #expect(reader.library.get(.spaces, id) != nil)
 }
 @MainActor @Test func r2PendingShareCorruption() throws {
@@ -29,14 +29,14 @@ import Testing
   _ = try? q.takeShare()
   #expect(!FileManager.default.fileExists(atPath: file.path))
 }
-@MainActor @Test func r2FolderDropsUnknownJournalType() throws {
+@MainActor @Test func r2FolderDropsUnknownJournalType() async throws {
   let root = try temp()
   let store = try Store(root: temp())
   let writer = FolderSyncStore(root: root, deviceId: "peer")
   let newer = SyncItem(entityType: "future", entityId: ID.next(),
       hlc: "1797830892999:0000:abcdefgh", state: 0, payload: ["label": "Future"])
   try writer.append([newer])
-  try store.folder(root, key: nil)
+  try await store.folder(root, key: nil)
   #expect(store.disk.unsupported?[newer.route] != nil)
 }
 @MainActor @Test func r2NewOriginInheritsOldLibraryLock() throws {
@@ -109,6 +109,9 @@ import Testing
   try phone.patch(.spaces, items[0].entityId, ["title": "Edit after migration"])
 
   #expect(migration["accepted"] == 1)
+  // The phone pauses and asks rather than trusting the server's plaintext rows.
+  await #expect(throws: TablaSync.Issue.self) { try await phone.sync(server, key: key) }
+  try phone.answerDisable(confirm: true)
   try await phone.sync(server, key: key)
   let page = try await server.call("/api/v1/sync/pull?cursor=0")
   let rows = try JSON.decode([SyncItem].self, from: JSON.encode(page["items"]!))

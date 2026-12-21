@@ -8,6 +8,25 @@ public enum URLKeys {
     else { return false }
     return true
   }
+  // The path as the WHATWG parser writes it: backslashes become slashes, existing escapes stay,
+  // and only the path percent-encode set is escaped. Foundation escapes `|`, `[` and `]` as well.
+  static func browserPath(_ text: String) -> String {
+    guard let start = text.range(of: "://")?.upperBound else { return "/" }
+    let rest = text[start...].prefix { $0 != "?" && $0 != "#" }
+    guard let slash = rest.firstIndex(where: { $0 == "/" || $0 == "\\" }) else { return "/" }
+    var out = ""
+    for scalar in rest[slash...].unicodeScalars {
+      let v = scalar.value
+      if scalar == "\\" {
+        out += "/"
+      } else if v <= 0x20 || v >= 0x7F || "\"<>`{}^".unicodeScalars.contains(scalar) {
+        for byte in String(scalar).utf8 { out += String(format: "%%%02X", byte) }
+      } else {
+        out.unicodeScalars.append(scalar)
+      }
+    }
+    return out
+  }
   public static func strict(_ raw: String) -> String { key(raw, loose: false) }
   public static func loose(_ raw: String) -> String { key(raw, loose: true) }
   private static func key(_ raw: String, loose: Bool) -> String {
@@ -19,8 +38,18 @@ public enum URLKeys {
       let base = String(text.prefix { $0 != "#" })
       return base.count > scheme.count + 4 ? base.replacing(/\/+$/, with: "") : base
     }
-    if host.contains(":"), !host.hasPrefix("[") {
-      host = "[" + host + "]"
+    if host.contains(":") {
+      // Browsers print IPv6 hosts compressed and lower-case, inside brackets.
+      var address = in6_addr()
+      var buffer = [CChar](repeating: 0, count: Int(INET6_ADDRSTRLEN))
+      let bare = host.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+      if inet_pton(AF_INET6, bare, &address) == 1,
+        inet_ntop(AF_INET6, &address, &buffer, socklen_t(buffer.count)) != nil
+      {
+        host = "[" + String(decoding: buffer.prefix { $0 != 0 }.map(UInt8.init), as: UTF8.self) + "]"
+      } else if !host.hasPrefix("[") {
+        host = "[" + host + "]"
+      }
     } else if host.first?.isNumber == true {
       var address = in_addr()
       if inet_aton(host, &address) == 1 {
@@ -29,7 +58,7 @@ public enum URLKeys {
     }
     // Foundation leaves encoded dot segments in place. Browser URL parsing resolves them.
     var segments = [String]()
-    for part in u.path(percentEncoded: true).split(separator: "/", omittingEmptySubsequences: false)
+    for part in browserPath(text).split(separator: "/", omittingEmptySubsequences: false)
       .dropFirst()
     {
       switch part.lowercased().replacingOccurrences(of: "%2e", with: ".") {

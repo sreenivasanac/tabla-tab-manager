@@ -9,6 +9,7 @@ struct Spaces: View {
   @State var filter = "All"
   @State var adding = false
   @State var collapsed = Set<String>()
+  @State var askDisable = false
   @Environment(\.canvas) var canvas
   @Environment(\.cell) var cell
   var body: some View {
@@ -16,17 +17,27 @@ struct Spaces: View {
     let rows = index.spaces.filter {
       !$0.archived && (filter == "All" || $0.spaceKind == filter.lowercased())
     }
-    let groups = Dictionary(grouping: rows, by: { $0.groupId ?? "" })
+    let sections = index.sections(rows)
     List {
       Picker("Filter", selection: $filter) {
         ForEach(["All", "Work", "Knowledge"], id: \.self) { Text($0) }
       }.pickerStyle(.segmented).listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
       if !phone.message.isEmpty {
         Button {
-          if phone.store.locked { phone.showUnlock = true } else { phone.refresh() }
+          if phone.store.disableOffered {
+            askDisable = true
+          } else if phone.store.locked { phone.showUnlock = true } else { phone.refresh() }
         } label: {
-          Label(phone.message, systemImage: phone.store.locked ? "lock" : "arrow.clockwise")
+          Label(phone.message, systemImage: phone.store.locked || phone.store.disableOffered ? "lock" : "arrow.clockwise")
         }.listRowBackground(cell)
+        .confirmationDialog(
+          "Turn encryption off on this iPhone?", isPresented: $askDisable, titleVisibility: .visible
+        ) {
+          Button("Turn encryption off") { phone.change { try phone.store.answerDisable(confirm: true) } }
+          Button("Keep encryption on") { phone.change { try phone.store.answerDisable(confirm: false) } }
+        } message: {
+          Text("Only confirm if you turned encryption off on your computer. Until then this iPhone does not send edits.")
+        }
       }
       if phone.damaged > 0 {
         Text("Tabla set aside \(phone.damaged) damaged saves. Share those pages again.")
@@ -52,8 +63,7 @@ struct Spaces: View {
           description: Text("Tap + to create a Space.")
         ).listRowBackground(Color.clear)
       }
-      ForEach(groups.keys.sorted(), id: \.self) { name in
-        let list = groups[name] ?? []
+      ForEach(sections.map { ($0.first?.groupId ?? "", $0) }, id: \.0) { name, list in
         Section {
           if !collapsed.contains(name) { ForEach(list) { s in SpaceRow(phone: phone, s: s) } }
         } header: {
@@ -260,7 +270,10 @@ struct Detail: View {
 }
 struct LinkRow: View {
   let phone: Phone, tab: TabRecord
+  // Search results name the Space each tab is in; the Space detail already does.
+  var space: Destination? = nil
   @State var open = false
+  @Environment(\.colorScheme) var scheme
   var body: some View {
     let web = URLKeys.canOpenOnPhone(tab.url)
     let domain = URLKeys.domainOf(tab.url)
@@ -277,6 +290,11 @@ struct LinkRow: View {
             Text(web ? domain : "Opens on desktop only").font(.subheadline).foregroundStyle(
               .secondary
             ).lineLimit(1)
+            if let space {
+              let tint = Palette.space(space.color, dark: scheme == .dark)
+              Text(space.title).font(.caption).lineLimit(1).padding(.horizontal, 8)
+                .padding(.vertical, 2).foregroundStyle(tint).background(tint.opacity(0.16), in: Capsule())
+            }
           }
           Spacer()
         }
@@ -285,7 +303,7 @@ struct LinkRow: View {
         if web, let url = URL(string: tab.url) { Link("Open in Safari", destination: url) }
         Button("Copy link") { UIPasteboard.general.string = tab.url }
         Menu("Move to") {
-          ForEach(phone.library.spaces(includeArchived: false), id: \.id) { s in
+          ForEach(phone.library.spaces(includeArchived: false).filter { !$0.isTemporary }, id: \.id) { s in
             Button(s.title) {
               phone.change {
                 try phone.store.patch(
@@ -338,7 +356,10 @@ struct Search: View {
       if results.isEmpty && links.isEmpty { ContentUnavailableView.search(text: query) }
       Section("Spaces") { ForEach(results) { s in SpaceRow(phone: phone, s: s) } }
         .listRowBackground(cell)
-      Section("Tabs") { ForEach(links, id: \.id) { tab in LinkRow(phone: phone, tab: tab) } }
+      let byId = Dictionary(spaces.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+      Section("Tabs") {
+        ForEach(links, id: \.id) { tab in LinkRow(phone: phone, tab: tab, space: byId[tab.spaceId]) }
+      }
         .listRowBackground(cell)
     }.textCase(nil).scrollContentBackground(.hidden).background(canvas).navigationTitle("Search")
       .searchable(text: $query, prompt: "Spaces and tabs")

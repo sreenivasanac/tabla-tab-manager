@@ -61,7 +61,8 @@ import XCTest
     let share = safari.buttons["Share"].firstMatch
     if !share.waitForExistence(timeout: 4) { safari.buttons["Page Menu"].firstMatch.tap() }
     share.tap()
-    let tabla = safari.descendants(matching: .any)["Tabla"].firstMatch
+    // The share page has its own "Tabla" heading, so target the share sheet's activity cell.
+    let tabla = safari.cells["Tabla"].firstMatch
     if !tabla.waitForExistence(timeout: 4) {
       shot("Activities")
       let more = safari.descendants(matching: .any)["More"].firstMatch

@@ -21,17 +21,17 @@ import Testing
   #expect(reopened.disk.cursor == "4")
   #expect(reopened.library.get(.spaces, item.entityId)?["title"] == "Reading list")
 }
-@MainActor @Test func folderPeers() throws {
+@MainActor @Test func folderPeers() async throws {
   let a = try Store(root: temp())
   let b = try Store(root: temp())
   let dir = try temp()
   let id = try a.create("From Mac")
-  try a.folder(dir, key: nil)
-  try b.folder(dir, key: nil)
+  try await a.folder(dir, key: nil)
+  try await b.folder(dir, key: nil)
   #expect(b.library.spaces().first?.id == id)
   try Data().write(to: dir.appending(path: "ops/.DEVICE.jsonl.icloud"))
   try Data().write(to: dir.appending(path: "snapshots/.DEVICE-latest.json.icloud"))
-  #expect(throws: Issue.self) { try b.folder(dir, key: nil) }
+  await #expect(throws: Issue.self) { try await b.folder(dir, key: nil) }
 }
 @MainActor @Test(.enabled(if: ProcessInfo.processInfo.environment["TABLA_TEST_PORT"] != nil))
 func roundTrip() async throws {

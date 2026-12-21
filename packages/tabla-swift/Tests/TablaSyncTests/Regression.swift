@@ -18,12 +18,12 @@ import Testing
   #expect(try queue.items(failed: true).isEmpty)
   #expect(store.library.tabs(of: id).count == 1)
 }
-@MainActor @Test func reviewDamagedFolderJournalDoesNotBlockPeers() throws {
+@MainActor @Test func reviewDamagedFolderJournalDoesNotBlockPeers() async throws {
   let root = try temp()
   let a = try Store(root: temp())
   let b = try Store(root: temp())
   let id = try a.create("Mac writing")
-  try a.folder(root, key: nil)
+  try await a.folder(root, key: nil)
   let file = FolderSyncStore(root: root, deviceId: a.library.deviceId).ownOpsFile
   let handle = try FileHandle(forWritingTo: file)
   try handle.seekToEnd()
@@ -32,7 +32,7 @@ import Testing
   var offsets = [String: UInt64]()
   let mac = FolderSyncStore(root: root, deviceId: b.library.deviceId)
   #expect(mac.readNew(offsets: &offsets).contains { $0.entityId == id })
-  try b.folder(root, key: nil)
+  try await b.folder(root, key: nil)
   #expect(b.library.spaces().contains { $0.id == id })
 }
 @MainActor @Test func reviewMalformedConflictIsRejectedWithoutAcknowledgingOtherRows() throws {
@@ -70,15 +70,15 @@ import Testing
   #expect(title == String(repeating: "👨‍👩‍👧‍👦", count: 186))
   #expect(title.utf16.count <= Tabla.maxTitleLength)
 }
-@MainActor @Test func reviewDownloadedFolderPeerMergesWhileAnotherDownloads() throws {
+@MainActor @Test func reviewDownloadedFolderPeerMergesWhileAnotherDownloads() async throws {
   let root = try temp()
   let mac = try Store(root: temp())
   let phone = try Store(root: temp())
   let id = try mac.create("Locally available")
-  try mac.folder(root, key: nil)
+  try await mac.folder(root, key: nil)
   try Data().write(to: root.appending(path: "ops/.OTHER.jsonl.icloud"))
   do {
-    try phone.folder(root, key: nil)
+    try await phone.folder(root, key: nil)
     Testing.Issue.record("Expected one pending file")
   } catch {
     guard let issue = error as? TablaSync.Issue, case .waiting(let count) = issue else {
@@ -93,7 +93,7 @@ import Testing
   let item = ShareIntakeItem(url: raw, title: "Book", target: "space")
   #expect(item.url == raw)
 }
-@MainActor @Test func reviewMacReaderCanConsumePhoneFolderEditsAfterServerUnlock() throws {
+@MainActor @Test func reviewMacReaderCanConsumePhoneFolderEditsAfterServerUnlock() async throws {
   let phone = try Store(root: temp())
   let original = try Store(root: temp())
   let folder = try temp()
@@ -103,8 +103,8 @@ import Testing
   try phone.merge(original.library.syncItems().map { try $0.sealed(key, salt: salt) }, key: key)
   let item = ShareIntakeItem(url: "https://example.org/phone", title: "From phone", target: space)
   try phone.accept(item)
-  #expect(throws: Issue.self) { try phone.folder(folder, key: key) }
-  try phone.folder(folder, key: key, allowPlainFolder: true)
+  await #expect(throws: Issue.self) { try await phone.folder(folder, key: key) }
+  try await phone.folder(folder, key: key, allowPlainFolder: true)
   let reader = FolderSyncStore(root: folder, deviceId: original.library.deviceId)
   var offset = [String: UInt64]()
   var mac = original.library

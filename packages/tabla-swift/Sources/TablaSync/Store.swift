@@ -13,6 +13,8 @@ struct Disk: Codable {
   var sample: SyncItem?
   var locked = false
   var verifiedOrigin: String?
+  // nil: nothing to ask. true: another device's disable awaits confirmation. false: declined.
+  var disableOffered: Bool?
   var encryptedRoutes: Set<String>?
   var offsets: [String: Int]?
   var prefixes: [String: String]?
@@ -26,9 +28,15 @@ struct Disk: Codable {
   var epoch = 0
   var running = false
   public internal(set) var folderWarning: String?
+  var folderRunning = false
+  var folderSeen = [String: String]()
+  var folderPublished: Library?
   public var library: Library { disk.library }
   public var locked: Bool { disk.locked }
   public var encrypted: Bool { disk.sample != nil }
+  public var disableOffered: Bool { disk.disableOffered == true }
+  // The library key belongs to the library, not to whichever server is configured now.
+  public var keyScope: String { disk.verifiedOrigin ?? disk.origin ?? "" }
   public var origin: String? { disk.origin }
   public init(root: URL) throws {
     file = root.appending(path: "phone.json")
@@ -40,6 +48,27 @@ struct Disk: Codable {
   func commit(_ next: Disk) throws {
     try JSON.encode(next).write(to: file, options: .atomic)
     disk = next
+  }
+  public func answerDisable(confirm: Bool) throws {
+    guard disk.disableOffered == true else { return }
+    var next = disk
+    if confirm {
+      next.sample = nil
+      next.verifiedOrigin = nil
+      next.encryptedRoutes = nil
+      next.locked = false
+      next.disableOffered = nil
+    } else {
+      // Readable copies on the server match what was sent before, so resend everything encrypted.
+      next.disableOffered = false
+      next.sent = [:]
+    }
+    try commit(next)
+  }
+  // The only way out of a library bound to a server that is gone. Unsynced edits are lost.
+  public func forgetLibrary() throws {
+    epoch += 1
+    try commit(Disk())
   }
   public func configure(_ server: Server?) throws {
     epoch += 1

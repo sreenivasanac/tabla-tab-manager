@@ -340,6 +340,15 @@ The preview test used a separately staged handoff file and a desktop-only tab. A
 
 Physical devices, live iCloud Drive, the production account and iOS 26 remain unverified. The rate-limit checks used HTTP response fixtures.
 
+### Review rounds 2 and 3, 21 December 2026
+
+- When another device turns encryption off, the iPhone stops sending and asks for confirmation. The server sees record types and IDs in clear and could forge plaintext rows, so the phone never switches on the server's word alone. **Keep encryption on** re-sends the library encrypted.
+- An encrypted library stays tied to the server it was decrypted from. **Remove library from this iPhone** in Settings is the way out when that server is gone; edits not yet synced are lost. The library key is stored per library, so disconnecting the server keeps folder sync unlocked.
+- Unsaved desktop windows are no longer Spaces on the phone or in the Share Extension. Space Groups follow desktop order, and Spaces in a deleted group appear ungrouped.
+- Folder sync reads, hashes and writes off the main actor and skips unchanged peer files. At 608 Spaces and 6,729 tabs on this Mac (release build), an idle folder pass went from 0.58 s to 0.003 s. The main actor still blocks about 0.09 s for each commit that rewrites the library file. Not measured on an iPhone.
+- URL keys now match the browser for `|`, `[`, `]`, `{`, `}`, `^`, backslash and long-form IPv6.
+- Tests: 100 shared Swift (5 opt-in: four local server checks and one timing check), 67 Mac, 27 Rust, 63 schema and 455 extension. The three server-backed Swift checks passed against local Rust servers.
+
 ---
 
 ## 8. Morning Checklist & What Was Not Tested

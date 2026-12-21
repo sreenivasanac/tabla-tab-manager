@@ -677,10 +677,3 @@ it('matches the iPhone URL identity vectors', () => {
     expect(looseUrlKey(url)).toBe(loose);
   }
 });
-
-it('agrees with the iPhone URL key vectors', () => {
-  for (const [url, strict, loose] of fixture('golden-url-keys.json')) {
-    expect(strictUrlKey(url)).toBe(strict);
-    expect(looseUrlKey(url)).toBe(loose);
-  }
-});

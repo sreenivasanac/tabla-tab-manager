@@ -55,7 +55,7 @@ import TablaSync
   private var primary = SyncRetry()
   private var drive = SyncRetry()
   private var retryOrigin: String?
-  var keyAccount: String { "library-key:" + (store.origin ?? "") }
+  var keyAccount: String { "library-key:" + store.keyScope }
   private var again = false
   private let monitor = NWPathMonitor()
   init(store: Store, queue: IntakeQueue) {
@@ -124,7 +124,7 @@ import TablaSync
       }
       if drive.ready(at: Date(), scheduled: scheduled) {
         do {
-          folder = try FolderAccess.run(store: store, key: key) ?? ""
+          folder = try await FolderAccess.run(store: store, key: key) ?? ""
           drive.record(nil)
         } catch {
           drive.record(error)
@@ -139,7 +139,7 @@ import TablaSync
         }
       }
       if let problem = primary.problem ?? drive.problem ?? intakeFailure {
-        status = store.locked ? "Locked" : (problem is URLError ? "Offline" : "Retry")
+        status = store.locked ? "Locked" : store.disableOffered ? "Paused" : (problem is URLError ? "Offline" : "Retry")
         message = store.locked ? "Sync locked. Enter your passphrase or recovery key." : problem.localizedDescription
       } else {
         status = store.origin == nil && folder.isEmpty ? "On device" : "Synced"

@@ -19,6 +19,9 @@ enum Vault {
     guard code == errSecSuccess else { throw CocoaError(.fileReadNoPermission) }
     return result as? Data
   }
+  static func delete(_ account: String) {
+    SecItemDelete(query(account) as CFDictionary)
+  }
   static func save(_ account: String, _ bytes: Data) throws {
     let q = query(account)
     let values = [
@@ -43,7 +46,7 @@ enum Vault {
     defaults?.set(try url.bookmarkData(options: []), forKey: name)
     defaults?.set(true, forKey: "plainFolderConfirmed")
   }
-  static func run(store: Store, key: Data?) throws -> String? {
+  static func run(store: Store, key: Data?) async throws -> String? {
     guard let data = defaults?.data(forKey: name) else { return nil }
     var stale = false
     let url = try URL(
@@ -53,7 +56,7 @@ enum Vault {
     }
     defer { url.stopAccessingSecurityScopedResource() }
     if stale { defaults?.set(try url.bookmarkData(options: []), forKey: name) }
-    try store.folder(
+    try await store.folder(
       url, key: key, allowPlainFolder: defaults?.bool(forKey: "plainFolderConfirmed") == true)
     return store.folderWarning ?? url.lastPathComponent
   }

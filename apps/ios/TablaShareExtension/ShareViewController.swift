@@ -90,10 +90,13 @@ private struct PickerView: View {
   func load() {
     error = ""
     guard let item = context?.inputItems.first as? NSExtensionItem,
+      // Prefer a URL attachment: some apps share descriptive text before the link.
       let provider = item.attachments?.first(where: {
         $0.hasItemConformingToTypeIdentifier(UTType.url.identifier)
-          || $0.hasItemConformingToTypeIdentifier(UTType.plainText.identifier)
       })
+        ?? item.attachments?.first(where: {
+          $0.hasItemConformingToTypeIdentifier(UTType.plainText.identifier)
+        })
     else {
       error = "Choose a web link to save."
       return
