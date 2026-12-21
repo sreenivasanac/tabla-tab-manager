@@ -14,6 +14,7 @@ struct Disk: Codable {
   var locked = false
   var folderSent = [String: String]()
   var folderID: String?
+  var unsupported: [String: SyncItem]?
 }
 @Observable @MainActor public final class Store {
   let file: URL
@@ -57,7 +58,16 @@ struct Disk: Codable {
       if v == .null && ["tabGroupId", "splitViewPairId"].contains(k) {
         row.removeValue(forKey: k)
       } else {
-        row[k] = ShareKey.clean(v)
+        if k == "title", let title = v.stringValue {
+          var remaining = Tabla.maxTitleLength
+          let bounded = title.prefix { character in
+            remaining -= String(character).utf16.count
+            return remaining >= 0
+          }
+          row[k] = ShareKey.clean(.string(String(bounded)))
+        } else {
+          row[k] = ShareKey.clean(v)
+        }
       }
       clocks[k] = .string(stamp)
     }
@@ -72,6 +82,16 @@ struct Disk: Codable {
     try Self.edit(&next.library, store, id, fields)
     next.blocked?.removeValue(forKey: store.syncType + "/" + id)
     try commit(next)
+  }
+  public func updateSpace(_ original: Space, name: String, color: String, kind: String) throws {
+    var changes = [String: JSONValue]()
+    if name != original.title { changes["title"] = .string(name) }
+    if color != original.color { changes["color"] = .string(color) }
+    if kind != original.spaceKind {
+      changes["spaceKind"] = .string(kind)
+      changes["spaceKindSource"] = "user"
+    }
+    if !changes.isEmpty { try patch(.spaces, original.id, changes) }
   }
   public func reorder(_ ids: [String]) throws {
     var next = disk
@@ -108,7 +128,7 @@ struct Disk: Codable {
       &library, .tabs, item.id,
       [
         "state": 0, "spaceId": .string(item.targetSpaceId),
-        "title": .string(String(item.title.prefix(Tabla.maxTitleLength))), "url": .string(url),
+        "title": .string(item.title), "url": .string(url),
         "strictUrlKey": .string(URLKeys.strict(url)), "looseUrlKey": .string(URLKeys.loose(url)),
         "order": .int(Int64(order)), "pinned": false, "pinnedScope": "window", "keepRunning": false,
       ])

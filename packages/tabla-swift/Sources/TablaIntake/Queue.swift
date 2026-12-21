@@ -16,7 +16,7 @@ public struct ShareIntakeItem: Codable, Sendable, Equatable, Identifiable {
 }
 public struct Destination: Codable, Sendable, Identifiable {
   public let id: String, title: String, color: String, spaceKind: String, tabCount: Int,
-    groupTitle: String?, archived: Bool
+    groupTitle: String?, groupId: String?, archived: Bool
   public init(_ s: Space, count: Int, group: String?) {
     id = s.id
     title = s.title
@@ -24,6 +24,7 @@ public struct Destination: Codable, Sendable, Identifiable {
     spaceKind = s.spaceKind
     tabCount = count
     groupTitle = group
+    groupId = s.groupId
     archived = s.state == 1
   }
 }
@@ -85,16 +86,33 @@ public struct IntakeQueue: Sendable {
   public func remove(_ item: ShareIntakeItem, failed: Bool = false) throws {
     try coordinated(file(item, failed)) { try FileManager.default.removeItem(at: $0) }
   }
+  public func quarantinedCount() throws -> Int {
+    let dir = folder(true)
+    guard FileManager.default.fileExists(atPath: dir.path) else { return 0 }
+    return try FileManager.default.contentsOfDirectory(atPath: dir.path).filter {
+      $0.hasSuffix(".damaged")
+    }.count
+  }
   public func items(failed: Bool = false) throws -> [ShareIntakeItem] {
     let dir = folder(failed)
     guard FileManager.default.fileExists(atPath: dir.path) else { return [] }
     return try FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)
-      .filter { $0.pathExtension == "json" }.map { url in
-        let item = try JSON.decode(ShareIntakeItem.self, from: Data(contentsOf: url))
-        guard try file(item, failed).lastPathComponent == url.lastPathComponent else {
-          throw CocoaError(.fileReadCorruptFile)
+      .filter { $0.pathExtension == "json" }.compactMap { url -> ShareIntakeItem? in
+        // Protected files can be temporarily unavailable. Retry those on the next drain.
+        guard let bytes = try? Data(contentsOf: url) else { return nil }
+        if let item = try? JSON.decode(ShareIntakeItem.self, from: bytes),
+          (try? file(item, failed).lastPathComponent) == url.lastPathComponent
+        {
+          return item
         }
-        return item
+        if !failed {
+          let quarantine = folder(true)
+          try? FileManager.default.createDirectory(
+            at: quarantine, withIntermediateDirectories: true)
+          try? FileManager.default.moveItem(
+            at: url, to: quarantine.appending(path: url.lastPathComponent + ".damaged"))
+        }
+        return nil
       }.sorted { $0.createdAt < $1.createdAt }
   }
   public func handoff(_ link: String) throws { try put(JSON.encode(link), pending) }

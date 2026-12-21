@@ -103,6 +103,37 @@ func verifyPhoneFromSecondDevice() async throws {
   #expect(tab.strictUrlKey == "http://127.0.0.1:18746/healthz")
   #expect(tab.looseUrlKey == "127.0.0.1:18746/healthz")
   #expect(peer.library.get(.spaces, tab.spaceId)?["title"] == "Reading together")
+  if let path = ProcessInfo.processInfo.environment["TABLA_UI_GROUP"] {
+    let queue = IntakeQueue(root: URL(filePath: path))
+    if ProcessInfo.processInfo.environment["TABLA_UI_LOCK"] == "1" {
+      try queue.save(
+        ShareIntakeItem(url: "https://example.org/missing", title: "Reading", target: ID.next()))
+      let source = try Store(root: temp())
+      try source.create("Encrypted")
+      let salt = Data(repeating: 9, count: 16).base64EncodedString()
+      let wire = try source.library.syncItems().map {
+        try $0.sealed(Data(repeating: 8, count: 32), salt: salt)
+      }
+      let request: JSONValue = [
+        "schemaVersion": 1, "deviceId": "desktop", "batchId": .string(ID.next()),
+        "items": try JSON.value(from: JSON.encode(wire)),
+      ]
+      _ = try await server.call("/api/v1/sync/push", JSON.encode(request))
+      return
+    }
+    let space = try #require(peer.library.spaces().first { $0.id == tab.spaceId })
+    let desktop = "chrome://settings"
+    let item = ShareIntakeItem(
+      url: "https://example.org/settings", title: "Browser settings", target: space.id)
+    try peer.accept(item)
+    try peer.patch(
+      .tabs, item.id,
+      ["url": .string(desktop), "strictUrlKey": .string(desktop), "looseUrlKey": .string(desktop)])
+    try await peer.sync(server, key: nil)
+    let link = try await server.share(
+      space, tabs: peer.library.tabs(of: space.id), days: 1, passcode: "")
+    try queue.handoff(link)
+  }
 }
 
 @Test func importLimit() throws {

@@ -32,6 +32,7 @@ extension Store {
   {
     var next = disk
     var plain = [SyncItem]()
+    var known = [SyncItem]()
     for wire in items {
       var item = wire
       if wire.encrypted {
@@ -59,6 +60,15 @@ extension Store {
         next.locked = false
         item = opened
       }
+      if EntityStore(syncType: wire.entityType) == nil {
+        guard HLC.isValid(wire.hlc), (0...2).contains(wire.state), item.payload.objectValue != nil,
+          !wire.entityId.isEmpty
+        else { throw Issue.invalid }
+        if next.unsupported == nil { next.unsupported = [:] }
+        next.unsupported?[wire.route] = wire
+        continue
+      }
+      known.append(wire)
       guard item.entityFields() != nil else { throw Issue.invalid }
       item.payload = ShareKey.clean(item.payload)
       plain.append(item)
@@ -67,7 +77,7 @@ extension Store {
     if let cursor {
       next.cursor = cursor
       next.storeID = generation
-      for (wire, item) in zip(items, plain) where wire.encrypted == (next.sample != nil) {
+      for (wire, item) in zip(known, plain) where wire.encrypted == (next.sample != nil) {
         next.sent[item.route] = try item.fingerprint
       }
     }
@@ -127,7 +137,8 @@ extension Store {
       else { throw Issue.invalid }
       if index >= rejects.count {
         guard let other = row["serverItem"],
-          (try JSON.decode(SyncItem.self, from: JSON.encode(other))).entityType == type
+          let conflict = try? JSON.decode(SyncItem.self, from: JSON.encode(other)),
+          (try? SyncEnvelope.validateItem(conflict)) != nil
         else { throw Issue.invalid }
         guard other["entityId"]?.stringValue == id, other["entityType"]?.stringValue == type else {
           throw Issue.invalid

@@ -18,14 +18,33 @@ public enum URLKeys {
       let base = String(text.prefix { $0 != "#" })
       return base.count > scheme.count + 4 ? base.replacing(/\/+$/, with: "") : base
     }
-    let path = u.path(percentEncoded: true).replacing(/\/+$/, with: "")
+    // Foundation leaves encoded dot segments in place. Browser URL parsing resolves them.
+    var segments = [String]()
+    for part in u.path(percentEncoded: true).split(separator: "/", omittingEmptySubsequences: false)
+      .dropFirst()
+    {
+      switch part.lowercased().replacingOccurrences(of: "%2e", with: ".") {
+      case ".": continue
+      case "..": _ = segments.popLast()
+      default: segments.append(String(part))
+      }
+    }
+    let path = ("/" + segments.joined(separator: "/")).replacing(/\/+$/, with: "")
     let port = u.port.flatMap { $0 == (scheme == "http" ? 80 : 443) ? nil : ":\($0)" } ?? ""
     let hash = u.fragment(percentEncoded: true) ?? ""
     let keep =
       ["mail.google.com", "web.whatsapp.com", "app.slack.com", "mega.nz"].contains(host)
       || hash.hasPrefix("/") || hash.hasPrefix("!")
     let end = keep && !hash.isEmpty ? "#" + hash : ""
-    let query = u.query(percentEncoded: true) ?? ""
+    let beforeHash = text.prefix { $0 != "#" }
+    let rawQuery =
+      beforeHash.firstIndex(of: "?").map { String(beforeHash[beforeHash.index(after: $0)...]) }
+      ?? ""
+    let allowedQuery = CharacterSet(
+      charactersIn: String((33...126).compactMap { UnicodeScalar($0).map(Character.init) })
+    )
+    .subtracting(CharacterSet(charactersIn: "\"#'<>"))
+    let query = rawQuery.addingPercentEncoding(withAllowedCharacters: allowedQuery) ?? ""
     if !loose {
       let auth =
         u.user(percentEncoded: true).map {
@@ -38,9 +57,15 @@ public enum URLKeys {
     func escape(_ s: String) -> String {
       s.addingPercentEncoding(withAllowedCharacters: allowed) ?? s
     }
-    var c = URLComponents()
-    c.percentEncodedQuery = query.replacingOccurrences(of: "+", with: "%20")
-    let params = (c.queryItems ?? []).filter {
+    func decode(_ part: Substring) -> String {
+      let value = part.replacingOccurrences(of: "+", with: " ")
+      return value.removingPercentEncoding ?? value
+    }
+    let items: [URLQueryItem] = query.split(separator: "&").map { part in
+      let pair = part.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+      return URLQueryItem(name: decode(pair[0]), value: pair.count > 1 ? decode(pair[1]) : "")
+    }
+    let params = items.filter {
       $0.name.lowercased().wholeMatch(
         of:
           /utm_[a-z0-9_]+|fbclid|gclid|dclid|msclkid|mc_cid|mc_eid|igshid|_hsenc|_hsmi|yclid|twclid/
@@ -54,12 +79,19 @@ public enum URLKeys {
 }
 
 extension ShareKey {
+  private static var configuredHosts: [String] {
+    #if os(iOS)
+      UserDefaults(suiteName: Tabla.appGroupId)?.stringArray(forKey: "shareHostHistory") ?? []
+    #else
+      UserDefaults.standard.stringArray(forKey: "shareHostHistory") ?? []
+    #endif
+  }
   public static func clean(_ value: JSONValue, hosts: [String] = []) -> JSONValue {
     switch value {
     case .object(let o): return .object(o.mapValues { clean($0, hosts: hosts) })
     case .array(let a): return .array(a.map { clean($0, hosts: hosts) })
     case .string(let s):
-      return .string(redact(s, hosts: Tabla.shareLinkHosts + hosts).replacing(/#k=\S+/, with: ""))
+      return .string(redact(s, hosts: Tabla.shareLinkHosts + hosts + configuredHosts))
     default: return value
     }
   }

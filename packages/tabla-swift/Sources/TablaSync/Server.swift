@@ -30,9 +30,11 @@ public struct ActiveShare: Codable, Identifiable, Sendable {
 public struct Server: Sendable {
   public let origin: String
   private let token: String
+  var transport: (@Sendable (String, Data?) async throws -> JSONValue)?
   private static let session = URLSession(
     configuration: .ephemeral, delegate: NoRedirect(), delegateQueue: nil)
-  public init(_ value: String, token: String) throws {
+  public init(_ input: String, token: String) throws {
+    let value = input.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     guard let c = URLComponents(string: value), let host = c.host, !host.isEmpty, c.user == nil,
       c.password == nil, c.fragment == nil, c.query == nil, ["", "/"].contains(c.path),
       c.scheme == "https"
@@ -42,6 +44,7 @@ public struct Server: Sendable {
     self.token = token
   }
   func call(_ path: String, _ body: Data? = nil, delete: Bool = false) async throws -> JSONValue {
+    if let transport { return try await transport(path, body) }
     guard let url = URL(string: origin + path), url.fragment == nil else { throw Issue.invalid }
     var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
     req.httpShouldHandleCookies = false
@@ -51,13 +54,17 @@ public struct Server: Sendable {
     if !token.isEmpty { req.setValue("Bearer " + token, forHTTPHeaderField: "Authorization") }
     let (data, response) = try await Self.session.data(for: req)
     guard let http = response as? HTTPURLResponse else { throw Issue.invalid }
+    try Self.validate(http)
+    return try JSON.value(from: data)
+  }
+  static func validate(_ http: HTTPURLResponse) throws {
     if [429, 503].contains(http.statusCode),
       let raw = http.value(forHTTPHeaderField: "Retry-After"), let seconds = Int(raw), seconds > 0
     {
       throw Issue.retryAfter(min(seconds, 86400))
     }
+    if http.statusCode == 429 { throw Issue.retryAfter(60) }
     guard (200...299).contains(http.statusCode) else { throw Issue.http(http.statusCode) }
-    return try JSON.value(from: data)
   }
   public func shares() async throws -> [ActiveShare] {
     let answer = try await call("/api/v1/shares")

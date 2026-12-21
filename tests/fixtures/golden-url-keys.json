@@ -18,5 +18,35 @@
     "chrome://settings/",
     "chrome://settings",
     "chrome://settings"
+  ],
+  [
+    "https://example.org/a/../b",
+    "https://example.org/b",
+    "example.org/b"
+  ],
+  [
+    "https://example.org/%2E%2e/b",
+    "https://example.org/b",
+    "example.org/b"
+  ],
+  [
+    "https://example.org/?b=2&&a=1",
+    "https://example.org?b=2&&a=1",
+    "example.org?a=1&b=2"
+  ],
+  [
+    "https://example.org/a?q=[1]",
+    "https://example.org/a?q=[1]",
+    "example.org/a?q=%5B1%5D"
+  ],
+  [
+    "https://example.org/a?q=100%",
+    "https://example.org/a?q=100%",
+    "example.org/a?q=100%25"
+  ],
+  [
+    "https://example.org/a?b=%zz",
+    "https://example.org/a?b=%zz",
+    "example.org/a?b=%25zz"
   ]
 ]
