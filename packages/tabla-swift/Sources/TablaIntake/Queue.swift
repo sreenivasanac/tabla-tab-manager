@@ -140,13 +140,44 @@ public struct IntakeQueue: Sendable {
         return nil
       }.sorted { $0.createdAt < $1.createdAt }
   }
-  public func handoff(_ link: String) throws { try put(JSON.encode(link), pending) }
+  // Share links wait in one file as a list, oldest first, so a second share made before Tabla
+  // opens does not replace the first. A single string is the older one-link format.
+  private func links(_ u: URL) throws -> [String] {
+    guard FileManager.default.fileExists(atPath: u.path) else { return [] }
+    let bytes = try Data(contentsOf: u)
+    return try (try? JSON.decode([String].self, from: bytes)) ?? [JSON.decode(String.self, from: bytes)]
+  }
+  private func write(_ links: [String], _ u: URL) throws {
+    guard !links.isEmpty else { return try FileManager.default.removeItem(at: u) }
+    let data = try JSON.encode(links)
+    #if os(iOS)
+      try data.write(to: u, options: [.atomic, .completeFileProtection])
+    #else
+      try data.write(to: u, options: .atomic)
+    #endif
+  }
+  public func handoff(_ link: String) throws {
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    try coordinated(pending) { u in
+      // A damaged file cannot be read back, so the new link starts a fresh list.
+      let waiting = (try? links(u)) ?? []
+      try write(waiting.contains(link) ? waiting : waiting + [link], u)
+      guard try links(u).contains(link) else { throw CocoaError(.fileWriteUnknown) }
+    }
+  }
   public func takeShare() throws -> String? {
     guard FileManager.default.fileExists(atPath: pending.path) else { return nil }
     return try coordinated(pending) { u in
-      let bytes = try Data(contentsOf: u)
-      try FileManager.default.removeItem(at: u)
-      return try JSON.decode(String.self, from: bytes)
+      guard let waiting = try? links(u) else {
+        try FileManager.default.removeItem(at: u)
+        throw CocoaError(.fileReadCorruptFile)
+      }
+      guard let first = waiting.first else {
+        try write([], u)
+        return nil
+      }
+      try write(Array(waiting.dropFirst()), u)
+      return first
     }
   }
 }

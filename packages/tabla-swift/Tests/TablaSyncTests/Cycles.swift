@@ -188,3 +188,27 @@ func encryptedServer() async throws {
   let saved = try #require(rows.first { $0.entityType == "tab" })
   #expect(try saved.opened(key).payload["title"] == "Private headline")
 }
+
+// A block names one version. Once a newer version is accepted, sync must not report it.
+@MainActor @Test func acceptedNewerVersionClearsOldBlock() throws {
+  let store = try Store(root: temp())
+  let id = try store.create("Original")
+  let first = store.library.syncItems()
+  let reject: JSONValue = [
+    "accepted": 0, "serverCursor": "1",
+    "rejected": [
+      [
+        "entityId": .string(id), "entityType": "space", "hlc": .string(first[0].hlc),
+        "code": "schema", "message": "invalid",
+      ]
+    ], "conflicts": [],
+  ]
+  // The person edits again while the rejected push is still in flight.
+  try store.patch(.spaces, id, ["title": "Fixed"])
+  #expect(throws: Issue.self) { try store.acknowledge(reject, batch: first) }
+  #expect(store.blocked == 1)
+  let newer = store.library.syncItems()
+  _ = try store.acknowledge(
+    ["accepted": 1, "serverCursor": "2", "rejected": [], "conflicts": []], batch: newer)
+  #expect(store.blocked == 0)
+}

@@ -35,9 +35,12 @@ extension Store {
     return key
   }
   // Persist the encrypted probe even after unlocking, so loss of the Keychain entry is recoverable.
-  func merge(_ items: [SyncItem], key: Data?, cursor: String? = nil, generation: String? = nil)
-    throws
-  {
+  // offerDisable is written in the same commit as the cursor: a separate later write could fail
+  // and leave the cursor past the readable rows, so the offer would never be made again.
+  func merge(
+    _ items: [SyncItem], key: Data?, cursor: String? = nil, generation: String? = nil,
+    offerDisable: Bool = false
+  ) throws {
     // Nothing to apply and no cursor to advance: skip rewriting the whole library file.
     if items.isEmpty && cursor == nil { return }
     var next = disk
@@ -96,6 +99,7 @@ extension Store {
         next.sent[item.route] = try item.fingerprint
       }
     }
+    if offerDisable { next.disableOffered = true }
     try commit(next)
   }
   func outbound(_ items: [SyncItem], key: Data?) throws -> [SyncItem] {
@@ -151,9 +155,12 @@ extension Store {
           let batch = try JSON.decode([SyncItem].self, from: JSON.encode(data))
           for row in batch {
             guard !row.encrypted else { complete = false; break }
-            // A newer client's type says nothing about encryption; skip it rather than halt.
-            if EntityStore(syncType: row.entityType) == nil { continue }
-            guard row.entityFields() != nil, row.validClocks else { throw Issue.invalid }
+            guard row.validClocks else { throw Issue.invalid }
+            // A newer client's type cannot be field-checked here, but its readable row still
+            // replaces an encrypted one; merge() validates it before applying.
+            if EntityStore(syncType: row.entityType) != nil {
+              guard row.entityFields() != nil else { throw Issue.invalid }
+            }
             replacements.insert(row.route)
           }
           scan = end
@@ -162,10 +169,7 @@ extension Store {
         let required = (disk.encryptedRoutes ?? []).union([sample.route])
         // The server sees routes in clear and could forge this, so only the person can confirm it.
         if complete && required.isSubset(of: replacements) && !more && scan == cursor {
-          try merge(changes, key: key, cursor: cursor, generation: generation)
-          var next = disk
-          next.disableOffered = true
-          try commit(next)
+          try merge(changes, key: key, cursor: cursor, generation: generation, offerDisable: true)
           return
         }
       }
@@ -209,9 +213,14 @@ extension Store {
         }
       }
     }
-    next.blocked = blockedItems
     next.strikes = strikes
-    for item in pending.values { next.sent[item.route] = try item.fingerprint }
+    for item in pending.values {
+      next.sent[item.route] = try item.fingerprint
+      // An accepted version supersedes a block on an older one, which would otherwise be
+      // reported as rejected on every later sync.
+      blockedItems.removeValue(forKey: item.route)
+    }
+    next.blocked = blockedItems
     try commit(next)
     if !rejects.isEmpty { throw Issue.rejected }
     return !conflicts.isEmpty

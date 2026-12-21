@@ -198,7 +198,14 @@ struct Root: View {
           .tint(Palette.color(colors[7]))
       }
     }
-    .sheet(isPresented: $phone.showPreview, onDismiss: { phone.shareLink = "" }) {
+    .sheet(
+      isPresented: $phone.showPreview,
+      onDismiss: {
+        phone.shareLink = ""
+        // A second link shared while this preview was open waits in the queue: show it now.
+        phone.refresh()
+      }
+    ) {
       ShareView(phone: phone)
     }
     .sheet(isPresented: $phone.showUnlock) { Unlock(phone: phone) }

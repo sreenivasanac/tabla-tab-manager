@@ -118,5 +118,45 @@
     "https://example.org/a%7Cb",
     "https://example.org/a%7Cb",
     "example.org/a%7Cb"
+  ],
+  [
+    "https://example.org/a\tb?x=1\n2#/r\rs",
+    "https://example.org/ab?x=12#/rs",
+    "example.org/ab?x=12#/rs"
+  ],
+  [
+    "https://exa\tmple.org/p",
+    "https://example.org/p",
+    "example.org/p"
+  ],
+  [
+    "https://example.org/a%09b",
+    "https://example.org/a%09b",
+    "example.org/a%09b"
+  ],
+  [
+    "https://[::ffff:192.0.2.128]/a",
+    "https://[::ffff:c000:280]/a",
+    "[::ffff:c000:280]/a"
+  ],
+  [
+    "https://[::192.0.2.128]/a",
+    "https://[::c000:280]/a",
+    "[::c000:280]/a"
+  ],
+  [
+    "https://[2001:db8:0:0:1:0:0:1]/",
+    "https://[2001:db8::1:0:0:1]",
+    "[2001:db8::1:0:0:1]"
+  ],
+  [
+    "https://[0:0:1:0:0:1:0:0]/",
+    "https://[::1:0:0:1:0:0]",
+    "[::1:0:0:1:0:0]"
+  ],
+  [
+    "https://[64:ff9b::192.0.2.33]/",
+    "https://[64:ff9b::c000:221]",
+    "[64:ff9b::c000:221]"
   ]
 ]

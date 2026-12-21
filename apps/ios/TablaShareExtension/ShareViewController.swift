@@ -104,13 +104,16 @@ private struct PickerView: View {
   func finish() { context?.completeRequest(returningItems: nil) }
   func load() {
     error = ""
-    guard let item = context?.inputItems.first as? NSExtensionItem,
+    // Look through every input item: some apps put the link in a later item than the text.
+    let attachments = (context?.inputItems ?? []).compactMap { $0 as? NSExtensionItem }
+      .flatMap { item in (item.attachments ?? []).map { (item, $0) } }
+    guard
       // Prefer a URL attachment: some apps share descriptive text before the link.
-      let provider = item.attachments?.first(where: {
-        $0.hasItemConformingToTypeIdentifier(UTType.url.identifier)
+      let (item, provider) = attachments.first(where: {
+        $0.1.hasItemConformingToTypeIdentifier(UTType.url.identifier)
       })
-        ?? item.attachments?.first(where: {
-          $0.hasItemConformingToTypeIdentifier(UTType.plainText.identifier)
+        ?? attachments.first(where: {
+          $0.1.hasItemConformingToTypeIdentifier(UTType.plainText.identifier)
         })
     else {
       error = "Choose a web link to save."
@@ -130,11 +133,11 @@ private struct PickerView: View {
         url = raw
         let queue = IntakeQueue(root: root)
         do {
-          if let u = URL(string: raw), u.path.hasPrefix("/s/"), u.fragment?.hasPrefix("k=") == true,
-            (Tabla.shareLinkHosts
+          if ShareKey.isShareLink(
+            raw,
+            hosts: Tabla.shareLinkHosts
               + (UserDefaults(suiteName: TablaIntake.Group.id)?.stringArray(
                 forKey: "shareHostHistory") ?? []))
-              .contains(u.host ?? "")
           {
             try queue.handoff(raw)
             handed = true

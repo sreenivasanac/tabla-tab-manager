@@ -166,3 +166,28 @@ import Testing
   #expect(index.spaces.count == 2)
   #expect(index.targets.map(\.title) == ["Live space"])
 }
+
+// A route only a newer client knows still counts once the desktop rewrote it readable.
+@MainActor @Test func unknownTypeReplacementStillOffersDisable() async throws {
+  let (fake, server, phone, plain, key) = try await encryptedPhone()
+  let salt = Data(repeating: 4, count: 16).base64EncodedString()
+  let future = SyncItem(
+    entityType: "future", entityId: ID.next(), hlc: "1797830892999:0000:abcdefgh", state: 0,
+    payload: ["a": "b"])
+  fake.put(try future.sealed(key, salt: salt))
+  try await phone.sync(server, key: key)
+  #expect(phone.disk.encryptedRoutes?.contains(future.route) == true)
+  for item in plain + [future] { fake.put(item) }
+  await #expect(throws: TablaSync.Issue.self) { try await phone.sync(server, key: key) }
+  #expect(phone.disableOffered)
+}
+
+// The offer is written with the cursor: a relaunch cannot lose it and send readable data.
+@MainActor @Test func disableOfferSurvivesWithTheCursor() async throws {
+  let (fake, server, phone, plain, key) = try await encryptedPhone()
+  for item in plain { fake.put(item) }
+  await #expect(throws: TablaSync.Issue.self) { try await phone.sync(server, key: key) }
+  let again = try Store(root: phone.file.deletingLastPathComponent())
+  #expect(again.disk.cursor == phone.disk.cursor)
+  #expect(again.disableOffered)
+}

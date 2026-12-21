@@ -27,10 +27,32 @@ public enum URLKeys {
     }
     return out
   }
+  // The WHATWG IPv6 serializer: eight hex pieces without leading zeros, the first longest run of
+  // two or more zero pieces as "::", and never a dotted IPv4 tail (inet_ntop writes one).
+  static func ipv6(_ address: in6_addr) -> String {
+    let bytes = withUnsafeBytes(of: address) { Array($0) }
+    let pieces = (0..<8).map { UInt16(bytes[$0 * 2]) << 8 | UInt16(bytes[$0 * 2 + 1]) }
+    var best = (start: -1, length: 1)
+    var i = 0
+    while i < 8 {
+      guard pieces[i] == 0 else { i += 1; continue }
+      var end = i
+      while end < 8, pieces[end] == 0 { end += 1 }
+      if end - i > best.length { best = (i, end - i) }
+      i = end
+    }
+    func hex(_ range: Range<Int>) -> String {
+      range.map { String(pieces[$0], radix: 16) }.joined(separator: ":")
+    }
+    guard best.start >= 0 else { return hex(0..<8) }
+    return hex(0..<best.start) + "::" + hex((best.start + best.length)..<8)
+  }
   public static func strict(_ raw: String) -> String { key(raw, loose: false) }
   public static func loose(_ raw: String) -> String { key(raw, loose: true) }
   private static func key(_ raw: String, loose: Bool) -> String {
+    // The URL Standard drops every literal TAB, LF and CR before parsing; encoded %09 stays.
     let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+      .filter { $0 != "\t" && $0 != "\n" && $0 != "\r" && $0 != "\r\n" }
     guard let u = URL(string: text), let scheme = u.scheme?.lowercased() else {
       return loose ? text.lowercased() : text
     }
@@ -41,12 +63,9 @@ public enum URLKeys {
     if host.contains(":") {
       // Browsers print IPv6 hosts compressed and lower-case, inside brackets.
       var address = in6_addr()
-      var buffer = [CChar](repeating: 0, count: Int(INET6_ADDRSTRLEN))
       let bare = host.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
-      if inet_pton(AF_INET6, bare, &address) == 1,
-        inet_ntop(AF_INET6, &address, &buffer, socklen_t(buffer.count)) != nil
-      {
-        host = "[" + String(decoding: buffer.prefix { $0 != 0 }.map(UInt8.init), as: UTF8.self) + "]"
+      if inet_pton(AF_INET6, bare, &address) == 1 {
+        host = "[" + ipv6(address) + "]"
       } else if !host.hasPrefix("[") {
         host = "[" + host + "]"
       }
@@ -137,6 +156,15 @@ extension ShareKey {
     #else
       UserDefaults.standard.stringArray(forKey: "shareHostHistory") ?? []
     #endif
+  }
+  // A link the phone opens as a share preview: `/s/<id>#k=...` on a known share host. Hosts
+  // compare case-insensitively, as redaction does, so an upper-case host is not saved without its key.
+  public static func isShareLink(_ raw: String, hosts: [String]) -> Bool {
+    guard let u = URL(string: raw), ["http", "https"].contains(u.scheme?.lowercased()),
+      let host = u.host?.lowercased(), u.path.hasPrefix("/s/"),
+      u.fragment?.hasPrefix("k=") == true
+    else { return false }
+    return hosts.contains { $0.lowercased() == host }
   }
   public static func clean(_ value: JSONValue, hosts: [String] = []) -> JSONValue {
     switch value {

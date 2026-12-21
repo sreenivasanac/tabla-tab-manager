@@ -99,12 +99,15 @@ struct Settings: View {
       ) {
         Button("Remove library", role: .destructive) {
           phone.change {
-            // Disconnect the folder first: its readable files would bring the library back.
+            // Remove the library first, so a failed write keeps its key, token and folder.
+            // forgetLibrary() also turns folder sync off, so the folder cannot bring it back.
+            let keyAccount = phone.keyAccount
+            let serverOrigin = phone.store.origin
+            try phone.store.forgetLibrary()
             FolderAccess.clear()
             phone.folder = ""
-            Vault.delete(phone.keyAccount)
-            if let saved = phone.store.origin { Vault.delete(saved) }
-            try phone.store.forgetLibrary()
+            Vault.delete(keyAccount)
+            if let serverOrigin { Vault.delete(serverOrigin) }
             savedOrigin = nil
             shares = []
           }
@@ -225,6 +228,8 @@ struct ShareView: View {
   @State var error = ""
   @State var retryAt = Date.distantPast
   @State var needsCode = false
+  // Whether the created link has a passcode, as sent: the field can change after the request.
+  @State var linkHasCode = false
   @State var preview: TablaSync.Preview?
   @Environment(\.dismiss) var dismiss
   var body: some View {
@@ -236,13 +241,18 @@ struct ShareView: View {
             Picker("Expires in", selection: $days) {
               ForEach([1, 7, 30, 90, 365], id: \.self) { day in Text("^[\(day) day](inflect: true)").tag(day) }
             }
-            SecureField("Optional passcode (6+ characters)", text: $code)
-            Button {
-              run()
-            } label: {
-              Text("Create link").frame(maxWidth: .infinity)
-            }.tablaPrimary().listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
-            .disabled(busy || (!code.isEmpty && code.count < Tabla.sharePasscodeMin))
+            SecureField("Optional passcode (6+ characters)", text: $code).disabled(busy)
+            TimelineView(.periodic(from: .now, by: 1)) { context in
+              let seconds = Int(ceil(retryAt.timeIntervalSince(context.date)))
+              if seconds > 0 { Text("Try again in \(seconds) seconds.") }
+              Button {
+                run()
+              } label: {
+                Text("Create link").frame(maxWidth: .infinity)
+              }.tablaPrimary().listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
+              .disabled(
+                seconds > 0 || busy || (!code.isEmpty && code.count < Tabla.sharePasscodeMin))
+            }
           } else {
             Section {
               Text(link).font(.footnote.monospaced()).lineLimit(2).truncationMode(.middle)
@@ -252,7 +262,7 @@ struct ShareView: View {
               ShareLink(item: link)
             } footer: {
               Text(
-                "The key is in the part of the link after #, so the server never sees this Space. Anyone with the full link can open it\(code.isEmpty ? "" : " with the passcode; send the passcode separately")."
+                "The key is in the part of the link after #, so the server never sees this Space. Anyone with the full link can open it\(linkHasCode ? " with the passcode; send the passcode separately" : "")."
               )
             }
           }
@@ -309,8 +319,10 @@ struct ShareView: View {
       defer { busy = false }
       do {
         if let space {
+          let passcode = code
           link = try await phone.server().share(
-            space, tabs: phone.library.tabs(of: space.id), days: days, passcode: code)
+            space, tabs: phone.library.tabs(of: space.id), days: days, passcode: passcode)
+          linkHasCode = !passcode.isEmpty
           if let token = URL(string: link)?.lastPathComponent {
             UserDefaults.standard.set(space.title, forKey: "shareTitle." + token)
           }

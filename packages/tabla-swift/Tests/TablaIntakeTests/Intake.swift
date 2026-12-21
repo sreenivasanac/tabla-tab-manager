@@ -67,3 +67,19 @@ let fixtures = URL(filePath: #filePath).deletingLastPathComponent().appending(
   try q.acknowledgeDamage()
   #expect(try q.quarantinedCount() == 0)
 }
+@Test func shareLinkHostIgnoresCase() {
+  let hosts = Tabla.shareLinkHosts + ["Share.Example.org"]
+  #expect(ShareKey.isShareLink("https://TABLA.pragnyalabs.com/s/abc#k=secret", hosts: hosts))
+  #expect(ShareKey.isShareLink("https://share.example.org/s/abc#k=secret", hosts: hosts))
+  #expect(!ShareKey.isShareLink("https://tabla.pragnyalabs.com/s/abc", hosts: hosts))
+  #expect(!ShareKey.isShareLink("https://tabla.pragnyalabs.com/x/abc#k=secret", hosts: hosts))
+  #expect(!ShareKey.isShareLink("https://evil-tabla.pragnyalabs.com/s/abc#k=secret", hosts: hosts))
+}
+@Test func secondHandoffKeepsTheFirstLink() throws {
+  let q = IntakeQueue(root: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString))
+  try q.handoff("https://tabla.pragnyalabs.com/s/first#k=a")
+  try q.handoff("https://tabla.pragnyalabs.com/s/second#k=b")
+  #expect(try q.takeShare() == "https://tabla.pragnyalabs.com/s/first#k=a")
+  #expect(try q.takeShare() == "https://tabla.pragnyalabs.com/s/second#k=b")
+  #expect(try q.takeShare() == nil)
+}
