@@ -42,6 +42,9 @@ cargo build --locked --manifest-path apps/sync-server/Cargo.toml
 start_server
 TABLA_TEST_PORT=$PORT swift test --package-path packages/tabla-swift --filter roundTrip
 stage Connect test
+bundle=$(xcrun simctl get_app_container "$device" com.pragnyalabs.tabla.ios app)
+test "$(plutil -extract UIDeviceFamily json -o - "$bundle/Info.plist")" = '[1]'
+plutil -extract CFBundleIcons.CFBundlePrimaryIcon.CFBundleIconName raw -o - "$bundle/Info.plist" | grep -qx AppIcon
 xcrun simctl openurl "$device" "$PUBLIC_BASE_URL/healthz"
 stage SafariReady
 stop_server

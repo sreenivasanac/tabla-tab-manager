@@ -110,6 +110,7 @@ import TablaSync
         }
       }
       if retryOrigin != store.origin {
+        last = nil
         primary = SyncRetry()
         retryOrigin = store.origin
       }
@@ -140,6 +141,7 @@ import TablaSync
       }
       if let problem = primary.problem ?? drive.problem ?? intakeFailure {
         status = store.locked ? "Locked" : store.disableOffered ? "Paused" : (problem is URLError ? "Offline" : "Retry")
+        if case Issue.waiting = problem, !store.locked, !store.disableOffered { status = "Waiting for iCloud" }
         message = store.locked ? "Sync locked. Enter your passphrase or recovery key." : problem.localizedDescription
       } else {
         status = store.origin == nil && folder.isEmpty ? "On device" : "Synced"
@@ -176,7 +178,7 @@ struct Root: View {
     TabView {
       Tab("Spaces", systemImage: "square.grid.2x2") { NavigationStack { Spaces(phone: phone) } }
       Tab("Settings", systemImage: "gearshape") { NavigationStack { Settings(phone: phone) } }
-      Tab(role: .search) { NavigationStack { Search(phone: phone) } }
+      Tab("Search", systemImage: "magnifyingglass") { NavigationStack { Search(phone: phone) } }
     }.tint(Palette.color(colors[7])).preferredColorScheme(
       mode == "System" ? nil : (dark ? .dark : .light)
     )
@@ -200,10 +202,53 @@ struct Root: View {
       ShareView(phone: phone)
     }
     .sheet(isPresented: $phone.showUnlock) { Unlock(phone: phone) }
+    .onChange(of: mode, initial: true) { FolderAccess.defaults?.set(mode, forKey: "mode") }
     .onChange(of: theme, initial: true) { FolderAccess.defaults?.set(theme, forKey: "theme") }
   }
 }
 extension EnvironmentValues {
   @Entry var canvas = Color(uiColor: .systemGroupedBackground)
   @Entry var cell = Color(uiColor: .secondarySystemGroupedBackground)
+}
+
+// A sheet starts a separate presentation and needs its own tint and form backgrounds.
+private struct ThemeRoles: DynamicProperty {
+  @AppStorage("theme") var theme = 0
+  @Environment(\.colorScheme) var scheme
+  var dark: Bool { scheme == .dark }
+  subscript(index: Int) -> Color {
+    let preset = Palette.presets[theme]
+    return Palette.color((dark ? preset.dark : preset.light)[index])
+  }
+}
+
+struct SheetStack<Content: View>: View {
+  private var roles = ThemeRoles()
+  @ViewBuilder let content: () -> Content
+  var body: some View {
+    NavigationStack { content() }.tint(roles[7])
+  }
+}
+
+struct SheetForm<Content: View>: View {
+  private var roles = ThemeRoles()
+  @ViewBuilder let content: () -> Content
+  var body: some View {
+    Form {
+      Group { content() }.listRowBackground(roles[roles.dark ? 3 : 2])
+    }
+    .scrollContentBackground(.hidden).background(roles[roles.dark ? 2 : 1])
+  }
+}
+
+private struct PrimaryAction: ViewModifier {
+  @Environment(\.isEnabled) var enabled
+  private var roles = ThemeRoles()
+  func body(content: Content) -> some View {
+    content.buttonStyle(.borderedProminent).tint(roles[7]).foregroundStyle(enabled ? roles[8] : Color.secondary)
+  }
+}
+
+extension View {
+  func tablaPrimary() -> some View { modifier(PrimaryAction()) }
 }

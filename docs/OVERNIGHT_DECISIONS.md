@@ -349,6 +349,14 @@ Physical devices, live iCloud Drive, the production account and iOS 26 remain un
 - URL keys now match the browser for `|`, `[`, `]`, `{`, `}`, `^`, backslash and long-form IPv6.
 - Tests: 100 shared Swift (5 opt-in: four local server checks and one timing check), 67 Mac, 27 Rust, 63 schema and 455 extension. The three server-backed Swift checks passed against local Rust servers.
 
+### iPhone test round 1
+
+The app and Share Extension target iPhone only. The icon uses the browser extension’s T. Search has a dedicated tab with an always-visible search field. The extension reads Appearance and Theme from the App Group. Dismissing the damaged-save notice keeps the quarantined records and lets new failures raise a fresh notice.
+
+The iPhone 17 Simulator on iOS 27.3 passed three cold launches with Search visible on the first tap. The installed app reported device family 1 and a primary icon. A Safari save with Tabla terminated and the local Rust server stopped appeared in the selected Space on launch. After reconnect, a second Swift client found one copy across two pulls.
+
+The checks covered 101 shared Swift tests across staged runs, 67 Mac tests, 27 Rust tests, 63 schema tests and 455 extension tests. The live Kosha test was skipped. This round used a local server and Simulator. Physical hardware, iOS 26, production sync and real iCloud transfers remain unverified.
+
 ---
 
 ## 8. Morning Checklist & What Was Not Tested

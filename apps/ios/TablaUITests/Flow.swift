@@ -17,7 +17,12 @@ import XCTest
   func testLaunch() {
     app.launch()
     XCTAssertTrue(app.navigationBars["Spaces"].waitForExistence(timeout: 8))
+    let search = app.tabBars.buttons["Search"].firstMatch
+    XCTAssertTrue(search.wait(for: \.isHittable, toEqual: true, timeout: 10))
     shot("Spaces")
+    search.tap()
+    XCTAssertTrue(app.navigationBars["Search"].waitForExistence(timeout: 5))
+    XCTAssertTrue(app.searchFields.firstMatch.waitForExistence(timeout: 5))
   }
   // Run these stages individually with the local test server up, stopped, then restarted.
   func testConnect() throws {
@@ -37,6 +42,7 @@ import XCTest
     token.typeText("local-integration-only")
     app.buttons["Save and test"].tap()
     XCTAssertTrue(app.staticTexts["Synced"].waitForExistence(timeout: 12))
+    XCTAssertTrue(app.staticTexts["Saved in Keychain"].exists)
     shot("Connected")
     app.terminate()
   }
@@ -79,6 +85,7 @@ import XCTest
     XCTAssertTrue(safari.webViews.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'Reading together'")).firstMatch.waitForExistence(timeout: 20))
     openExtension(safari)
     XCTAssertTrue(safari.staticTexts["Open Tabla to view this shared Space"].waitForExistence(timeout: 10))
+    XCTAssertFalse(safari.searchFields["Find a Space"].exists)
     safari.buttons["Done"].firstMatch.tap()
     XCTAssertEqual(app.state, .notRunning)
   }
@@ -87,9 +94,11 @@ import XCTest
       NSPredicate(format: "label BEGINSWITH 'Reading together'")
     ).firstMatch
     XCTAssertTrue(target.waitForExistence(timeout: 8))
-    shot("Picker")
     target.tap()
-    safari.buttons["Save"].firstMatch.tap()
+    let save = safari.buttons["Save"].firstMatch
+    XCTAssertTrue(save.wait(for: \.isEnabled, toEqual: true, timeout: 5))
+    shot("Picker")
+    save.tap()
     XCTAssertTrue(target.waitForNonExistence(timeout: 8))
     XCTAssertEqual(app.state, .notRunning)
     app.launch()
@@ -143,6 +152,7 @@ import XCTest
       app.buttons["Search"].firstMatch.tap()
       XCTAssertTrue(app.navigationBars["Search"].waitForExistence(timeout: 5))
       XCTAssertTrue(app.buttons["Archived"].exists)
+      XCTAssertTrue(app.searchFields.firstMatch.waitForExistence(timeout: 5))
       shot("Search " + mode)
       app.terminate()
     }
@@ -159,9 +169,19 @@ import XCTest
       NSPredicate(format: "label CONTAINS 'Opens on desktop only'")
     ).firstMatch
     XCTAssertTrue(desktop.waitForExistence(timeout: 6))
+    let clipboardVersion = UIPasteboard.general.changeCount
     desktop.tap()
     XCTAssertTrue(desktop.isHittable)
+    XCTAssertEqual(UIPasteboard.general.changeCount, clipboardVersion)
     shot("Desktop")
+    app.buttons["Add link"].firstMatch.tap()
+    let address = app.textFields["URL"]
+    XCTAssertTrue(address.waitForExistence(timeout: 5))
+    address.tap()
+    address.typeText("example.org/no-scheme")
+    XCTAssertTrue(app.staticTexts["Enter a complete http:// or https:// URL."].waitForExistence(timeout: 5))
+    XCTAssertFalse(app.buttons["Save"].firstMatch.isEnabled)
+    app.buttons["Cancel"].tap()
     app.buttons["Space options"].firstMatch.tap()
     app.buttons["Share space…"].firstMatch.tap()
     XCTAssertTrue(app.buttons["Create link"].waitForExistence(timeout: 5))

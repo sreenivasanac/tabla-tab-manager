@@ -40,7 +40,11 @@ struct Spaces: View {
         }
       }
       if phone.damaged > 0 {
-        Text("Tabla set aside \(phone.damaged) damaged saves. Share those pages again.")
+        VStack(alignment: .leading) {
+          Text(phone.damaged == 1 ? "Tabla set aside 1 damaged save. Share that page again."
+            : "Tabla set aside \(phone.damaged) damaged saves. Share those pages again.")
+          Button("Dismiss") { phone.change { try phone.queue.acknowledgeDamage() } }
+        }
           .listRowBackground(cell)
       }
       ForEach(phone.failed) { item in
@@ -68,7 +72,7 @@ struct Spaces: View {
         } description: {
           Text("Create a Space here, or connect a server to bring in your desktop library.")
         } actions: {
-          Button("New space") { adding = true }.buttonStyle(.borderedProminent)
+          Button("New space") { adding = true }.tablaPrimary()
           if phone.store.origin == nil {
             NavigationLink("Connect a server") { Settings(phone: phone) }
           }
@@ -125,18 +129,20 @@ struct Spaces: View {
 struct SpaceRow: View {
   let phone: Phone, s: Destination
   @State var rename = false
+  @Environment(\.dynamicTypeSize) var textSize
   @Environment(\.colorScheme) var scheme
   var body: some View {
     NavigationLink {
       Detail(phone: phone, id: s.id)
     } label: {
-      HStack(spacing: 12) {
-        Capsule().fill(Palette.space(s.color, dark: scheme == .dark)).frame(width: 5, height: 24)
+      let layout = textSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout(spacing: 12))
+      layout {
+        Capsule().fill(Palette.space(s.color, dark: scheme == .dark)).frame(width: textSize.isAccessibilitySize ? 24 : 5, height: textSize.isAccessibilitySize ? 5 : 24)
           .accessibilityLabel(s.color)
         Text(s.title).lineLimit(1)
         Spacer()
         if s.spaceKind == "knowledge" {
-          Text("Knowledge").font(.caption).padding(5).background(.tint.opacity(0.18), in: Capsule())
+          Text("Knowledge").font(.caption).fixedSize().padding(5).background(.tint.opacity(0.18), in: Capsule())
         }
         Text("\(s.tabCount)").foregroundStyle(.secondary)
       }
@@ -158,8 +164,8 @@ struct EditSpace: View {
   @State var color = "blue"
   @Environment(\.dismiss) var dismiss
   var body: some View {
-    NavigationStack {
-      Form {
+    SheetStack {
+      SheetForm {
         TextField("Space name", text: $name)
         Picker("Space type", selection: Binding(get: { kind }, set: { kind = $0; choseKind = true })) {
           Text("Work").tag("work")
@@ -220,7 +226,7 @@ struct Detail: View {
             }
         } header: {
           HStack {
-            Text(space.spaceKind.capitalized).padding(6).background(
+            Text(space.spaceKind.capitalized).fixedSize().padding(6).background(
               .tint.opacity(0.18), in: Capsule())
             Spacer()
             Text("^[\(tabs.count) tab](inflect: true)")
@@ -233,7 +239,7 @@ struct Detail: View {
           } description: {
             Text("Add a link, or share a page from Safari.")
           } actions: {
-            Button("Add link") { adding = true }.buttonStyle(.borderedProminent)
+            Button("Add link") { adding = true }.tablaPrimary()
           }.listRowBackground(Color.clear)
         }
       }.textCase(nil).scrollContentBackground(.hidden).background(canvas)
@@ -260,11 +266,14 @@ struct Detail: View {
         }.sheet(isPresented: $editing) { EditSpace(phone: phone, space: space) }
         .sheet(isPresented: $sharing) { ShareView(phone: phone, space: space) }
         .sheet(isPresented: $adding) {
-          NavigationStack {
-            Form {
+          SheetStack {
+            SheetForm {
               TextField("URL", text: $address).keyboardType(.URL).textInputAutocapitalization(
                 .never
               ).autocorrectionDisabled()
+              if !address.isEmpty && !URLKeys.canOpenOnPhone(address) {
+                Text("Enter a complete http:// or https:// URL.").foregroundStyle(.red)
+              }
               TextField("Title", text: $title)
             }
             .navigationTitle("Add link").toolbar {
@@ -299,7 +308,7 @@ struct LinkRow: View {
     let title = URLKeys.displayTitle(tab.title, tab.url)
     HStack {
       Button {
-        if web { open = true } else { UIPasteboard.general.string = tab.url }
+        if web { open = true }
       } label: {
         HStack {
           Text(String(domain.prefix(1)).uppercased()).frame(width: 32, height: 32).background(
@@ -381,6 +390,6 @@ struct Search: View {
       }
         .listRowBackground(cell)
     }.textCase(nil).scrollContentBackground(.hidden).background(canvas).navigationTitle("Search")
-      .searchable(text: $query, prompt: "Spaces and tabs")
+      .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Spaces and tabs")
   }
 }

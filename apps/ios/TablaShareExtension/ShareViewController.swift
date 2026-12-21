@@ -6,6 +6,8 @@ import UniformTypeIdentifiers
 final class ShareViewController: UIViewController {
   override func viewDidLoad() {
     super.viewDidLoad()
+    let mode = UserDefaults(suiteName: TablaIntake.Group.id)?.string(forKey: "mode") ?? "Dark"
+    overrideUserInterfaceStyle = mode == "System" ? .unspecified : mode == "Light" ? .light : .dark
     let host = UIHostingController(rootView: PickerView(context: extensionContext))
     addChild(host)
     host.view.frame = view.bounds
@@ -28,47 +30,13 @@ private struct PickerView: View {
   @State private var id = TablaCore.ID.next()
   var body: some View {
     NavigationStack {
-      List {
-        if !error.isEmpty {
-          Section {
-            Text(error).foregroundStyle(.red)
-            Button("Retry") { if ready { save() } else { load() } }
-          }
+      Group {
+        if ready && !handed {
+          picker.searchable(text: $query, prompt: "Find a Space")
+        } else {
+          picker
         }
-        if handed {
-          Text("Open Tabla to view this shared Space")
-        } else if ready {
-          Section {
-            TextField("Page title", text: $title)
-            Text(URL(string: url)?.host ?? "").foregroundStyle(.secondary)
-          }
-          if destinations.isEmpty {
-            Text("Open Tabla and create a Space first.")
-          } else {
-            Section("Save to") {
-              ForEach(
-                destinations.filter {
-                  query.isEmpty || $0.title.localizedCaseInsensitiveContains(query)
-                }
-              ) { s in
-                Button {
-                  selection = s.id
-                } label: {
-                  HStack {
-                    Capsule().fill(Palette.space(s.color, dark: dark)).frame(width: 5, height: 24)
-                    Text(s.title).lineLimit(1)
-                    Spacer()
-                    Text("\(s.tabCount)").foregroundStyle(.secondary)
-                    if selection == s.id { Image(systemName: "checkmark") }
-                  }.frame(minHeight: 44)
-                }.foregroundStyle(.primary)
-              }
-            }
-          }
-        } else if error.isEmpty {
-          ProgressView()
-        }
-      }.textCase(nil).searchable(text: $query, prompt: "Find a Space").navigationTitle(
+      }.textCase(nil).navigationTitle(
         handed ? "Shared Space" : "Save to Tabla"
       ).navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -85,9 +53,53 @@ private struct PickerView: View {
     }.tint(accent).onAppear { load() }
   }
   @Environment(\.colorScheme) var scheme
+  private var picker: some View {
+    List {
+      if !error.isEmpty {
+        Section {
+          Text(error).foregroundStyle(.red)
+          Button("Retry") { if ready { save() } else { load() } }
+        }
+      }
+      if handed {
+        Text("Open Tabla to view this shared Space")
+      } else if ready {
+        Section {
+          TextField("Page title", text: $title)
+          Text(URL(string: url)?.host ?? "").foregroundStyle(.secondary)
+        }
+        if destinations.isEmpty {
+          Text("Open Tabla and create a Space first.")
+        } else {
+          Section("Save to") {
+            ForEach(
+              destinations.filter {
+                query.isEmpty || $0.title.localizedCaseInsensitiveContains(query)
+              }
+            ) { s in
+              Button {
+                selection = s.id
+              } label: {
+                HStack {
+                  Capsule().fill(Palette.space(s.color, dark: dark)).frame(width: 5, height: 24)
+                  Text(s.title).lineLimit(1)
+                  Spacer()
+                  Text("\(s.tabCount)").foregroundStyle(.secondary)
+                  if selection == s.id { Image(systemName: "checkmark") }
+                }.frame(minHeight: 44)
+              }.foregroundStyle(.primary)
+            }
+          }
+        }
+      } else if error.isEmpty {
+        ProgressView()
+      }
+    }
+  }
   var dark: Bool { scheme == .dark }
   var accent: Color {
-    Palette.accent(UserDefaults(suiteName: TablaIntake.Group.id)?.integer(forKey: "theme") ?? 0, dark: dark)
+    Palette.accent(
+      UserDefaults(suiteName: TablaIntake.Group.id)?.integer(forKey: "theme") ?? 0, dark: dark)
   }
   func finish() { context?.completeRequest(returningItems: nil) }
   func load() {

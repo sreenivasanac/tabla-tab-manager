@@ -12,6 +12,7 @@ struct Settings: View {
   @State var choosing = false
   @State var shares = [ActiveShare]()
   @State var error = ""
+  @State var savedToken = false
   @State var forgetting = false
   @Environment(\.canvas) var canvas
   @Environment(\.cell) var cell
@@ -21,6 +22,7 @@ struct Settings: View {
         TextField("Server URL", text: $origin).textInputAutocapitalization(.never)
           .autocorrectionDisabled().keyboardType(.URL).accessibilityIdentifier("origin")
         SecureField("Access token", text: $token).accessibilityIdentifier("token")
+        if savedToken && token.isEmpty && origin == phone.store.origin { Text("Saved in Keychain").font(.caption) }
         Button("Save and test") {
           phone.change {
             let server = try Server(origin, token: token)
@@ -32,6 +34,7 @@ struct Settings: View {
               hosts.append(host)
               FolderAccess.defaults?.set(hosts, forKey: "shareHostHistory")
             }
+            savedToken = true
             token = ""
           }
         }.disabled(token.isEmpty || phone.busy)
@@ -43,7 +46,7 @@ struct Settings: View {
         if phone.store.blocked > 0 {
           Button("Retry blocked items") { phone.change { try phone.store.retryBlocked() } }
         }
-        if let last = phone.last { Text(last, style: .relative).font(.caption) }
+        if let last = phone.last { Text("Synced \(last, style: .time)").font(.caption) }
         if !phone.message.isEmpty { Text(phone.message).foregroundStyle(.orange) }
         if phone.store.origin != nil {
           Button("Disconnect server") {
@@ -133,11 +136,12 @@ struct Settings: View {
         }.pickerStyle(.segmented)
         Picker("Theme", selection: $theme) {
           ForEach(Palette.presets.indices, id: \.self) { i in Text(Palette.presets[i].name).tag(i) }
-        }
+        }.id(theme)
       }.listRowBackground(cell)
     }.textCase(nil).navigationTitle("Settings").scrollContentBackground(.hidden).background(canvas)
       .onAppear {
         if let saved = phone.store.origin {
+          savedToken = (try? phone.server()) != nil
           origin = saved
           fetch()
         }
@@ -163,8 +167,8 @@ struct Unlock: View {
   @State var busy = false
   @FocusState var focused: Bool
   var body: some View {
-    NavigationStack {
-      Form {
+    SheetStack {
+      SheetForm {
         Section {
           SecureField("Passphrase or recovery key", text: $secret).focused($focused)
         } footer: {
@@ -190,7 +194,7 @@ struct Unlock: View {
           }
         } label: {
           Text("Unlock").frame(maxWidth: .infinity)
-        }.buttonStyle(.borderedProminent).listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
+        }.tablaPrimary().listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
         .disabled(secret.isEmpty || busy)
       }.navigationTitle("Unlock sync").toolbar { Button("Cancel") { dismiss() } }
     }.onAppear { focused = true }
@@ -198,7 +202,6 @@ struct Unlock: View {
 }
 struct ShareView: View {
   @Environment(\.colorScheme) var scheme
-  @AppStorage("theme") var theme = 0
   let phone: Phone
   var space: Space?
   @State var days = Tabla.shareDefaultTtlDays
@@ -211,20 +214,20 @@ struct ShareView: View {
   @State var preview: TablaSync.Preview?
   @Environment(\.dismiss) var dismiss
   var body: some View {
-    NavigationStack {
-      Form {
+    SheetStack {
+      SheetForm {
         if let space {
           if link.isEmpty {
             Text(space.title)
             Picker("Expires in", selection: $days) {
-              ForEach([1, 7, 30, 90, 365], id: \.self) { day in Text("\(day) days").tag(day) }
+              ForEach([1, 7, 30, 90, 365], id: \.self) { day in Text("^[\(day) day](inflect: true)").tag(day) }
             }
             SecureField("Optional passcode (6+ characters)", text: $code)
             Button {
               run()
             } label: {
               Text("Create link").frame(maxWidth: .infinity)
-            }.buttonStyle(.borderedProminent).listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
+            }.tablaPrimary().listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
             .disabled(busy || (!code.isEmpty && code.count < Tabla.sharePasscodeMin))
           } else {
             Section {
@@ -244,7 +247,7 @@ struct ShareView: View {
             Circle().fill(Palette.space(preview.color, dark: scheme == .dark)).frame(width: 12, height: 12)
             Text(preview.title).font(.headline)
           }
-          Text("\(preview.links.count) tabs")
+          Text("^[\(preview.links.count) tab](inflect: true)")
           if let expiry = preview.expiry { Text("Expires \(expiry, style: .date)") }
           Button("Import into Tabla") {
             phone.change {
@@ -277,7 +280,7 @@ struct ShareView: View {
       }.navigationTitle(space == nil ? "Shared Space" : "Share space").toolbar {
         Button("Done") { dismiss() }
       }
-    }.tint(Palette.color((scheme == .dark ? Palette.presets[theme].dark : Palette.presets[theme].light)[7])).onAppear {
+    }.onAppear {
       if space == nil && !phone.shareLink.isEmpty {
         link = phone.shareLink
         run()
