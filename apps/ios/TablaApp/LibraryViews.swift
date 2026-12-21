@@ -56,8 +56,11 @@ struct Spaces: View {
           Menu {
             ForEach(index.targets) { s in Button(s.title) { retry(item, s.id) } }
           } label: {
-            Text("Pick another Space").frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-          }
+            // Fill the row, insets included, so every tap Retry and Dismiss accept also opens this menu.
+            Text("Pick another Space").multilineTextAlignment(.leading)
+              .padding(.horizontal, 20).padding(.vertical, 11)
+              .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading).contentShape(Rectangle())
+          }.listRowInsets(EdgeInsets())
           Button("Dismiss", role: .destructive) {
             phone.change { try phone.queue.remove(item, failed: true) }
           }
