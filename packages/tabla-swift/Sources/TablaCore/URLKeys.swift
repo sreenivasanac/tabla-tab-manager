@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 
 public enum URLKeys {
   public static func canOpenOnPhone(_ raw: String) -> Bool {
@@ -14,9 +15,17 @@ public enum URLKeys {
     guard let u = URL(string: text), let scheme = u.scheme?.lowercased() else {
       return loose ? text.lowercased() : text
     }
-    guard ["http", "https"].contains(scheme), let host = u.host?.lowercased() else {
+    guard ["http", "https"].contains(scheme), var host = u.host?.lowercased() else {
       let base = String(text.prefix { $0 != "#" })
       return base.count > scheme.count + 4 ? base.replacing(/\/+$/, with: "") : base
+    }
+    if host.contains(":"), !host.hasPrefix("[") {
+      host = "[" + host + "]"
+    } else if host.first?.isNumber == true {
+      var address = in_addr()
+      if inet_aton(host, &address) == 1 {
+        host = withUnsafeBytes(of: address.s_addr) { $0.map(String.init).joined(separator: ".") }
+      }
     }
     // Foundation leaves encoded dot segments in place. Browser URL parsing resolves them.
     var segments = [String]()
@@ -59,7 +68,21 @@ public enum URLKeys {
     }
     func decode(_ part: Substring) -> String {
       let value = part.replacingOccurrences(of: "+", with: " ")
-      return value.removingPercentEncoding ?? value
+      let bytes = Array(value.utf8)
+      var decoded = [UInt8]()
+      var i = 0
+      while i < bytes.count {
+        if bytes[i] == 37, i + 2 < bytes.count,
+          let high = Character(UnicodeScalar(bytes[i+1])).hexDigitValue,
+          let low = Character(UnicodeScalar(bytes[i+2])).hexDigitValue {
+          decoded.append(UInt8(high * 16 + low))
+          i += 3
+        } else {
+          decoded.append(bytes[i])
+          i += 1
+        }
+      }
+      return String(decoding: decoded, as: UTF8.self)
     }
     let items: [URLQueryItem] = query.split(separator: "&").map { part in
       let pair = part.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)

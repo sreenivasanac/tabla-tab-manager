@@ -54,6 +54,10 @@ import XCTest
     let safari = XCUIApplication(bundleIdentifier: "com.apple.mobilesafari")
     safari.activate()
     shot("Safari")
+    openExtension(safari)
+    try finishOfflineSave(safari)
+  }
+  func openExtension(_ safari: XCUIApplication) {
     let share = safari.buttons["Share"].firstMatch
     if !share.waitForExistence(timeout: 4) { safari.buttons["Page Menu"].firstMatch.tap() }
     share.tap()
@@ -65,6 +69,19 @@ import XCTest
     }
     XCTAssertTrue(tabla.waitForExistence(timeout: 5))
     tabla.tap()
+  }
+  func testShareDelivery() {
+    continueAfterFailure = false
+    app.terminate()
+    let safari = XCUIApplication(bundleIdentifier: "com.apple.mobilesafari")
+    safari.activate()
+    XCTAssertTrue(safari.webViews.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'Reading together'")).firstMatch.waitForExistence(timeout: 20))
+    openExtension(safari)
+    XCTAssertTrue(safari.staticTexts["Open Tabla to view this shared Space"].waitForExistence(timeout: 10))
+    safari.buttons["Done"].firstMatch.tap()
+    XCTAssertEqual(app.state, .notRunning)
+  }
+  func finishOfflineSave(_ safari: XCUIApplication) throws {
     let target = safari.descendants(matching: .any).matching(
       NSPredicate(format: "label BEGINSWITH 'Reading together'")
     ).firstMatch

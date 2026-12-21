@@ -119,9 +119,9 @@ public struct IntakeQueue: Sendable {
   public func takeShare() throws -> String? {
     guard FileManager.default.fileExists(atPath: pending.path) else { return nil }
     return try coordinated(pending) { u in
-      let link = try JSON.decode(String.self, from: Data(contentsOf: u))
+      let bytes = try Data(contentsOf: u)
       try FileManager.default.removeItem(at: u)
-      return link
+      return try JSON.decode(String.self, from: bytes)
     }
   }
 }

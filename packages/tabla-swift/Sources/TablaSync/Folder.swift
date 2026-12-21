@@ -7,6 +7,9 @@ extension Store {
     let folder = FolderSyncStore(root: root, deviceId: library.deviceId)
     try folder.prepare()
     var incoming = [SyncItem]()
+    var offsets = disk.offsets ?? [:]
+    var prefixes = disk.prefixes ?? [:]
+    var damaged = 0
     var waiting = 0
     for sub in ["ops", "snapshots"] {
       let dir = root.appending(path: sub)
@@ -41,17 +44,23 @@ extension Store {
         if sub == "ops" {
           // Only a newline commits a row. Replay a torn tail once its writer finishes.
           if let end = bytes.lastIndex(of: 10) {
-            for line in bytes[..<end].split(separator: 10) {
+            let path = url.path
+            var start = offsets[path] ?? 0
+            if start > end + 1 || prefixes[path] != JSON.sha256Hex(Data(bytes.prefix(start))) { start = 0 }
+            offsets[path] = end + 1
+            prefixes[path] = JSON.sha256Hex(Data(bytes.prefix(end + 1)))
+            for line in bytes[start..<(end+1)].split(separator: 10) {
               if let op = try? JSON.decode(FolderSyncStore.Op.self, from: Data(line)),
-                (try? SyncEnvelope.validateItem(op.item)) != nil
+                op.item.validClocks, HLC.isValid(op.item.hlc), op.item.payload.objectValue != nil, (0...2).contains(op.item.state), !op.item.entityId.isEmpty
               {
                 incoming.append(op.item)
               }
             }
           }
         } else {
-          let snapshot = try JSON.decode(FolderSyncStore.Snapshot.self, from: bytes)
-          guard snapshot.schemaVersion == 1 else { throw Issue.invalid }
+          guard let snapshot = try? JSON.decode(FolderSyncStore.Snapshot.self, from: bytes),
+            snapshot.schemaVersion == 1, snapshot.items.allSatisfy({ $0.validClocks && ($0.encrypted || $0.entityFields() != nil) })
+          else { damaged += 1; continue }
           incoming += snapshot.items
         }
       }
@@ -64,6 +73,8 @@ extension Store {
       _ = try outbound([], key: key)
     }
     var next = disk
+    next.offsets = offsets
+    next.prefixes = prefixes
     if next.folderID != root.path {
       next.folderID = root.path
       next.folderSent = [:]
@@ -76,8 +87,9 @@ extension Store {
         items: all, libraryHlc: library.libraryHlc, nowMs: ID.now)
       try folder.touchManifest(label: "iPhone", nowMs: ID.now)
       for item in dirty { next.folderSent[item.route] = try item.fingerprint }
-      try commit(next)
     }
+    try commit(next)
+    folderWarning = damaged == 0 ? nil : "Skipped \(damaged) damaged snapshots. Check the folder on the source device."
     if waiting > 0 { throw Issue.waiting(waiting) }
   }
 }

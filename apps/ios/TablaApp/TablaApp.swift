@@ -52,7 +52,10 @@ import TablaSync
   var last: Date?
   private var timer: Task<Void, Never>?
   private var retry: Task<Void, Never>?
-  private var failures = 0
+  private var primary = SyncRetry()
+  private var drive = SyncRetry()
+  private var retryOrigin: String?
+  var keyAccount: String { "library-key:" + (store.origin ?? "") }
   private var again = false
   private let monitor = NWPathMonitor()
   init(store: Store, queue: IntakeQueue) {
@@ -77,7 +80,7 @@ import TablaSync
       refresh()
     } catch { message = error.localizedDescription }
   }
-  func refresh() {
+  func refresh(scheduled: Bool = false) {
     retry?.cancel()
     var intakeFailure: Error?
     do {
@@ -106,53 +109,39 @@ import TablaSync
           refresh()
         }
       }
-      var problem: Error? = intakeFailure
-      let key = try? Vault.read("library-key")
-      if store.origin != nil {
+      if retryOrigin != store.origin {
+        primary = SyncRetry()
+        retryOrigin = store.origin
+      }
+      let key = try? Vault.read(keyAccount)
+      if store.origin != nil && primary.ready(at: Date(), scheduled: scheduled) {
         status = "Syncing"
         do {
           try await store.sync(server(), key: key)
+          primary.record(nil)
           last = Date()
-        } catch { problem = error }
+        } catch { primary.record(error) }
       }
-      do { folder = try FolderAccess.run(store: store, key: key) ?? "" } catch {
-        problem = error
-        folder = error.localizedDescription
+      if drive.ready(at: Date(), scheduled: scheduled) {
+        do {
+          folder = try FolderAccess.run(store: store, key: key) ?? ""
+          drive.record(nil)
+        } catch {
+          drive.record(error)
+          folder = error.localizedDescription
+        }
       }
-      do { try store.index(queue) } catch { problem = error }
-      if let problem {
+      do { try store.index(queue) } catch { intakeFailure = error }
+      if let deadline = [primary.deadline, drive.deadline].compactMap({ $0 }).min() {
+        retry = Task {
+          try? await Task.sleep(for: .seconds(max(0, deadline.timeIntervalSinceNow)))
+          if !Task.isCancelled { refresh(scheduled: true) }
+        }
+      }
+      if let problem = primary.problem ?? drive.problem ?? intakeFailure {
         status = store.locked ? "Locked" : (problem is URLError ? "Offline" : "Retry")
-        message =
-          store.locked
-          ? "Sync locked. Enter your passphrase or recovery key." : problem.localizedDescription
-        let retryable: Bool
-        var requestedDelay: Int?
-        if case Issue.waiting = problem {
-          retryable = true
-        } else if case Issue.http(let code) = problem {
-          retryable = code == 429 || code >= 500
-        } else if case Issue.retryAfter(let seconds) = problem {
-          requestedDelay = seconds
-          retryable = true
-        } else {
-          retryable = problem is URLError
-        }
-        if retryable {
-          failures += 1
-          let exponential =
-            Double(Tabla.syncRetryBaseMs) * pow(2, Double(failures - 1))
-            * Double.random(in: 0.8...1.2)
-          let backoff =
-            failures >= Tabla.syncSlowProbeAfter
-            ? Double(Tabla.syncSlowProbeMs) : min(Double(Tabla.syncRetryMaxMs), exponential)
-          let delay = requestedDelay.map(Double.init) ?? backoff / 1000
-          retry = Task {
-            try? await Task.sleep(for: .seconds(delay))
-            if !Task.isCancelled { refresh() }
-          }
-        }
+        message = store.locked ? "Sync locked. Enter your passphrase or recovery key." : problem.localizedDescription
       } else {
-        failures = 0
         status = store.origin == nil && folder.isEmpty ? "On device" : "Synced"
         message = ""
       }

@@ -6,7 +6,7 @@ import TablaCore
 public enum Issue: Error, LocalizedError {
   case invalid, locked, missing, oversize, rejected
   case http(Int)
-  case folderFormat
+  case boundLibrary, folderFormat
   case waiting(Int)
   case retryAfter(Int)
   public var errorDescription: String? {
@@ -23,6 +23,7 @@ public enum Issue: Error, LocalizedError {
     case .retryAfter(let seconds): "Try again in \(seconds) seconds."
     case .http(429): "Too many attempts. Try again later."
     case .http(let n): "The server returned \(n). Try again."
+    case .boundLibrary: "Reconnect the original server and disable encryption there before moving this library."
     case .folderFormat:
       "Mac folders require unencrypted files. Choose a new folder in Settings to confirm."
     case .waiting(let n): "Waiting for iCloud to download \(n) files."

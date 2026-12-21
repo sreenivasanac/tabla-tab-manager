@@ -146,7 +146,7 @@ struct Unlock: View {
             defer { busy = false }
             do {
               let key = try await phone.store.unlock(secret)
-              try Vault.save("library-key", key)
+              try Vault.save(phone.keyAccount, key)
               secret = ""
               dismiss()
               phone.refresh()
@@ -160,6 +160,8 @@ struct Unlock: View {
   }
 }
 struct ShareView: View {
+  @Environment(\.colorScheme) var scheme
+  @AppStorage("theme") var theme = 0
   let phone: Phone
   var space: Space?
   @State var days = Tabla.shareDefaultTtlDays
@@ -188,7 +190,12 @@ struct ShareView: View {
             ShareLink(item: link)
           }
         } else if let preview {
-          Text(preview.title).font(.headline)
+          HStack {
+            Circle().fill(Palette.space(preview.color, dark: scheme == .dark)).frame(width: 12, height: 12)
+            Text(preview.title).font(.headline)
+          }
+          Text("\(preview.links.count) tabs")
+          if let expiry = preview.expiry { Text("Expires \(expiry, style: .date)") }
           Button("Import into Tabla") {
             phone.change {
               try phone.store.create(preview.title, color: preview.color, links: preview.links)
@@ -196,7 +203,11 @@ struct ShareView: View {
             }
           }
           ForEach(preview.links.indices, id: \.self) { index in
-            Text(preview.links[index].1).lineLimit(1)
+            let (url, title) = preview.links[index]
+            VStack(alignment: .leading) {
+              Text(URLKeys.displayTitle(title, url)).lineLimit(1)
+              if !title.isEmpty { Text(URLKeys.domainOf(url)).foregroundStyle(.secondary) }
+            }
           }
         } else {
           if needsCode {
@@ -216,7 +227,7 @@ struct ShareView: View {
       }.navigationTitle(space == nil ? "Shared Space" : "Share space").toolbar {
         Button("Done") { dismiss() }
       }
-    }.onAppear {
+    }.tint(Palette.color((scheme == .dark ? Palette.presets[theme].dark : Palette.presets[theme].light)[7])).onAppear {
       if space == nil && !phone.shareLink.isEmpty {
         link = phone.shareLink
         run()

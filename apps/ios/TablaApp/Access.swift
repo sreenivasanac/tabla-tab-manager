@@ -55,7 +55,7 @@ enum Vault {
     if stale { defaults?.set(try url.bookmarkData(options: []), forKey: name) }
     try store.folder(
       url, key: key, allowPlainFolder: defaults?.bool(forKey: "plainFolderConfirmed") == true)
-    return url.lastPathComponent
+    return store.folderWarning ?? url.lastPathComponent
   }
 }
 struct FolderPicker: UIViewControllerRepresentable {

@@ -2,6 +2,14 @@ import Foundation
 import TablaCore
 
 extension SyncItem {
+  var validClocks: Bool {
+    guard let clocks = payload["fieldHlcs"] else { return true }
+    guard let fields = clocks.objectValue else { return false }
+    return fields.values.allSatisfy { value in
+      guard let stamp = value.stringValue else { return false }
+      return HLC.isValid(stamp) && stamp <= hlc
+    }
+  }
   var fingerprint: String { get throws { JSON.sha256Hex(try JSON.canonical(self)) } }
 }
 extension Store {
@@ -27,10 +35,16 @@ extension Store {
     return key
   }
   // Persist the encrypted probe even after unlocking, so loss of the Keychain entry is recoverable.
-  func merge(_ items: [SyncItem], key: Data?, cursor: String? = nil, generation: String? = nil)
+  func merge(_ items: [SyncItem], key: Data?, cursor: String? = nil, generation: String? = nil, disableEncryption: Bool = false)
     throws
   {
     var next = disk
+    if disableEncryption {
+      next.sample = nil
+      next.verifiedOrigin = nil
+      next.encryptedRoutes = nil
+      next.locked = false
+    }
     var plain = [SyncItem]()
     var known = [SyncItem]()
     for wire in items {
@@ -56,21 +70,24 @@ extension Store {
           next.strikes = nil
           next.folderSent = [:]
         }
+        next.verifiedOrigin = disk.origin
+        next.encryptedRoutes = (next.encryptedRoutes ?? []).union([wire.route])
         next.sample = wire
         next.locked = false
         item = opened
       }
+      item.payload = ShareKey.clean(item.payload)
+      guard item.validClocks else { throw Issue.invalid }
       if EntityStore(syncType: wire.entityType) == nil {
         guard HLC.isValid(wire.hlc), (0...2).contains(wire.state), item.payload.objectValue != nil,
           !wire.entityId.isEmpty
         else { throw Issue.invalid }
         if next.unsupported == nil { next.unsupported = [:] }
-        next.unsupported?[wire.route] = wire
+        next.unsupported?[wire.route] = wire.encrypted ? wire : item
         continue
       }
       known.append(wire)
       guard item.entityFields() != nil else { throw Issue.invalid }
-      item.payload = ShareKey.clean(item.payload)
       plain.append(item)
     }
     next.library.apply(plain)
@@ -115,9 +132,36 @@ extension Store {
         continue
       }
       guard !more || cursor != disk.cursor else { throw Issue.invalid }
-      try merge(
-        JSON.decode([SyncItem].self, from: JSON.encode(rows)), key: key, cursor: cursor,
-        generation: generation)
+      let changes = try JSON.decode([SyncItem].self, from: JSON.encode(rows))
+      if let sample = disk.sample, generation != nil, generation == disk.storeID,
+        changes.contains(where: { !$0.encrypted }) {
+        // Incremental pages cannot distinguish mixed data from completed disable.
+        var scan = "0"
+        var replacements = Set<String>()
+        var complete = true
+        repeat {
+          let full = try await server.call("/api/v1/sync/pull?cursor=" + scan + "&limit=" + String(Tabla.syncPullLimit))
+          guard version == epoch else { throw CancellationError() }
+          guard full["schemaVersion"] == 1, full["storeId"]?.stringValue == generation,
+            let end = full["serverCursor"]?.stringValue, let number = UInt64(end),
+            let hasMore = full["hasMore"]?.boolValue, let data = full["items"],
+            !hasMore || number > (UInt64(scan) ?? 0) else { throw Issue.invalid }
+          let batch = try JSON.decode([SyncItem].self, from: JSON.encode(data))
+          for row in batch {
+            guard !row.encrypted else { complete = false; break }
+            guard row.entityFields() != nil, row.validClocks else { throw Issue.invalid }
+            replacements.insert(row.route)
+          }
+          scan = end
+          if !hasMore || !complete { break }
+        } while true
+        let required = (disk.encryptedRoutes ?? []).union([sample.route])
+        if complete && required.isSubset(of: replacements) && !more && scan == cursor {
+          try merge(changes, key: key, cursor: cursor, generation: generation, disableEncryption: true)
+          return
+        }
+      }
+      try merge(changes, key: key, cursor: cursor, generation: generation)
       if !more { return }
     }
   }

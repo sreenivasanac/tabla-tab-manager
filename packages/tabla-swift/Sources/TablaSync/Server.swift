@@ -12,7 +12,9 @@ private final class NoRedirect: NSObject, URLSessionTaskDelegate {
 
 public struct Preview: Sendable {
   public let title: String, color: String, links: [(String, String)]
+  public let expiry: Date?
   init(_ bundle: ShareBundle) throws {
+    expiry = bundle.raw["expiresAt"]?.doubleValue.map { Date(timeIntervalSince1970: $0 / 1000) }
     let spaces = bundle.raw["spaces"]?.arrayValue ?? []
     title = bundle.title.isEmpty ? "Shared space" : String(bundle.title.prefix(200))
     color = spaces.first?["color"]?.stringValue ?? "neutral"

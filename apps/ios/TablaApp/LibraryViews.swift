@@ -34,6 +34,8 @@ struct Spaces: View {
       }
       ForEach(phone.failed) { item in
         Section {
+          Text(URLKeys.displayTitle(item.title, item.url)).font(.headline)
+          Text(URLKeys.domainOf(item.url)).foregroundStyle(.secondary)
           Text(item.lastError ?? "Couldn’t save this link.")
           Button("Retry") { retry(item, item.targetSpaceId) }
           Menu("Pick another Space") {
@@ -129,13 +131,14 @@ struct EditSpace: View {
   @State var original: Space?
   @State var name = ""
   @State var kind = "work"
+  @State var choseKind = false
   @State var color = "blue"
   @Environment(\.dismiss) var dismiss
   var body: some View {
     NavigationStack {
       Form {
         TextField("Space name", text: $name)
-        Picker("Space type", selection: $kind) {
+        Picker("Space type", selection: Binding(get: { kind }, set: { kind = $0; choseKind = true })) {
           Text("Work").tag("work")
           Text("Knowledge").tag("knowledge")
         }
@@ -153,7 +156,7 @@ struct EditSpace: View {
               if let original {
                 try phone.store.updateSpace(original, name: name, color: color, kind: kind)
               } else {
-                try phone.store.create(name, color: color, kind: kind)
+                try phone.store.create(name, color: color, kind: choseKind ? kind : nil)
               }
               dismiss()
             }

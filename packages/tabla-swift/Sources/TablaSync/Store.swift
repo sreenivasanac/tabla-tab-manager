@@ -12,6 +12,10 @@ struct Disk: Codable {
   var sent = [String: String]()
   var sample: SyncItem?
   var locked = false
+  var verifiedOrigin: String?
+  var encryptedRoutes: Set<String>?
+  var offsets: [String: Int]?
+  var prefixes: [String: String]?
   var folderSent = [String: String]()
   var folderID: String?
   var unsupported: [String: SyncItem]?
@@ -21,6 +25,7 @@ struct Disk: Codable {
   var disk: Disk
   var epoch = 0
   var running = false
+  public internal(set) var folderWarning: String?
   public var library: Library { disk.library }
   public var locked: Bool { disk.locked }
   public var encrypted: Bool { disk.sample != nil }
@@ -39,6 +44,16 @@ struct Disk: Codable {
   public func configure(_ server: Server?) throws {
     epoch += 1
     var next = disk
+    // An unverified probe alone has not exposed any remote plaintext. Once decrypted,
+    // keep that library isolated until the original server completes migration.
+    if server?.origin != origin {
+      if let bound = disk.verifiedOrigin, let server, server.origin != bound { throw Issue.boundLibrary }
+      if disk.verifiedOrigin == nil && disk.locked {
+        next.sample = nil
+        next.locked = false
+        next.encryptedRoutes = nil
+      }
+    }
     next.origin = server?.origin
     next.cursor = "0"
     next.storeID = nil
@@ -101,7 +116,7 @@ struct Disk: Codable {
     try commit(next)
   }
   @discardableResult public func create(
-    _ title: String, color: String = "blue", kind: String = "work", links: [(String, String)] = []
+    _ title: String, color: String = "blue", kind: String? = nil, links: [(String, String)] = []
   ) throws -> String {
     let id = ID.next()
     let now = ID.now
@@ -110,8 +125,8 @@ struct Disk: Codable {
       &next.library, .spaces, id,
       [
         "title": .string(title), "state": 0, "groupId": .null, "color": .string(color),
-        "order": .int(now), "isTemporary": false, "spaceKind": .string(kind),
-        "spaceKindSource": "user", "koshaSyncEnabled": false, "createdAt": .int(now),
+        "order": .int(now), "isTemporary": false, "spaceKind": .string(kind ?? "work"),
+        "spaceKindSource": kind == nil ? "default" : "user", "koshaSyncEnabled": false, "createdAt": .int(now),
       ])
     for (i, link) in links.enumerated() {
       try Self.add(&next.library, ShareIntakeItem(url: link.0, title: link.1, target: id), order: i)

@@ -132,7 +132,11 @@ func verifyPhoneFromSecondDevice() async throws {
     try await peer.sync(server, key: nil)
     let link = try await server.share(
       space, tabs: peer.library.tabs(of: space.id), days: 1, passcode: "")
-    try queue.handoff(link)
+    if let destination = ProcessInfo.processInfo.environment["TABLA_SAFARI_LINK"] {
+      try Data(link.utf8).write(to: URL(filePath: destination), options: .atomic)
+    } else {
+      try queue.handoff(link)
+    }
   }
 }
 

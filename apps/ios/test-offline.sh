@@ -53,7 +53,12 @@ TABLA_VERIFY_PHONE=1 swift test --package-path packages/tabla-swift --filter ver
 stage Undo
 stage Light
 group=$(xcrun simctl get_app_container "$device" com.pragnyalabs.tabla.ios group.com.pragnyalabs.tabla)
-TABLA_UI_GROUP="$group" TABLA_VERIFY_PHONE=1 swift test --package-path packages/tabla-swift --filter verifyPhoneFromSecondDevice
+umask 077
+TABLA_SAFARI_LINK="$scratch/link" TABLA_UI_GROUP="$group" TABLA_VERIFY_PHONE=1 swift test --package-path packages/tabla-swift --filter verifyPhoneFromSecondDevice
+test ! -e "$group/pending-share.json"
+xcrun simctl openurl "$device" "$(cat "$scratch/link")" >/dev/null 2>&1
+: > "$scratch/link"
+stage ShareDelivery
 test -f "$group/pending-share.json"
 stage PreviewAndDesktop
 # Xcode may reinstall the app between stages and change its container path.
