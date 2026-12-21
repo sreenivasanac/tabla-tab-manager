@@ -144,6 +144,7 @@ import XCTest
       shot("Locked and intake " + mode)
       // The whole row opens the Space menu, not only its words.
       let pick = app.buttons["Pick another Space"].firstMatch
+      XCTAssertTrue(pick.waitForExistence(timeout: 5), "The failed-save notice has no Pick another Space row")
       app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: app.frame.width - 50, dy: pick.frame.midY)).tap()
       shot("Pick another Space " + mode)
       XCTAssertFalse(app.buttons["Locked"].isHittable)

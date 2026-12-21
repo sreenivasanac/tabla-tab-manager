@@ -61,3 +61,9 @@ let fixtures = URL(filePath: #filePath).deletingLastPathComponent().appending(
   #expect(
     URLKeys.displayTitle("https://example.org", "https://www.example.org/path") == "example.org")
 }
+// A fresh install has no failed-saves folder yet; dismissing the damage notice must not throw.
+@Test func acknowledgeDamageWithoutFailedFolder() throws {
+  let q = IntakeQueue(root: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString))
+  try q.acknowledgeDamage()
+  #expect(try q.quarantinedCount() == 0)
+}

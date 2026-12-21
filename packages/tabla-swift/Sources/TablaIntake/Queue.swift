@@ -104,6 +104,8 @@ public struct IntakeQueue: Sendable {
   // Keep damaged data for recovery, but acknowledge each notice only once.
   public func acknowledgeDamage() throws {
     let dir = folder(true)
+    // No failed save has ever been written, so there is nothing to acknowledge.
+    guard FileManager.default.fileExists(atPath: dir.path) else { return }
     for url in try FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)
       where url.pathExtension == "damaged" {
       try FileManager.default.moveItem(at: url, to: url.appendingPathExtension("seen"))
