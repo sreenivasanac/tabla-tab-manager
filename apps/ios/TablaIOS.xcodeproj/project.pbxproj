@@ -11,6 +11,7 @@
 		2AB3457C9FD5104F2588A9F7 /* TablaCore in Frameworks */ = {isa = PBXBuildFile; productRef = 364D3D0D37DC529B3D0C5A1B /* TablaCore */; };
 		622D953FE6C4D7349BFF8DE2 /* Palette.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7438BB5DC214F5248EAB77AC /* Palette.swift */; };
 		6BBC9DC073351D30DF3DA2E3 /* Palette.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7438BB5DC214F5248EAB77AC /* Palette.swift */; };
+		7E8EAE517ADFB289C818FDEF /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 4444224502AD4195828FA807 /* Assets.xcassets */; };
 		8358704B72CE28DD8A9FDC7F /* TablaCore in Frameworks */ = {isa = PBXBuildFile; productRef = 449CDAED70FA0DB81F645A23 /* TablaCore */; };
 		92DA1E20057D47CF92D5AC1B /* TablaSync in Frameworks */ = {isa = PBXBuildFile; productRef = 6531C9F1E99DA8D0676C2963 /* TablaSync */; };
 		93572D61B30E0A68F98326C3 /* TablaApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = CF22EC726703D3948A634A91 /* TablaApp.swift */; };
@@ -57,6 +58,7 @@
 /* Begin PBXFileReference section */
 		2349CC30B88972360928EB47 /* Tabla.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Tabla.entitlements; sourceTree = "<group>"; };
 		395E279DAE1E8C5710FD6EF5 /* Flow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Flow.swift; sourceTree = "<group>"; };
+		4444224502AD4195828FA807 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		46718929CB71A648C40DD46A /* Settings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Settings.swift; sourceTree = "<group>"; };
 		5FB043D819B9F3C8847E1A4B /* Access.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Access.swift; sourceTree = "<group>"; };
 		6BD5F00A747F297512D794E3 /* LibraryViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryViews.swift; sourceTree = "<group>"; };
@@ -119,6 +121,7 @@
 			isa = PBXGroup;
 			children = (
 				5FB043D819B9F3C8847E1A4B /* Access.swift */,
+				4444224502AD4195828FA807 /* Assets.xcassets */,
 				D92FD72E86A24A86C2D52621 /* Info.plist */,
 				6BD5F00A747F297512D794E3 /* LibraryViews.swift */,
 				46718929CB71A648C40DD46A /* Settings.swift */,
@@ -192,6 +195,7 @@
 			buildConfigurationList = 9508438A9DA45D8572D75FAC /* Build configuration list for PBXNativeTarget "TablaApp" */;
 			buildPhases = (
 				AB890FE2CAD3CA3C184F1E70 /* Sources */,
+				EA1440DA45AF6D2CB0BF4F01 /* Resources */,
 				8D9BA982DC5542DDD80CDDDD /* Frameworks */,
 				B8B41A567E57D4D2C1D012DF /* Embed Foundation Extensions */,
 			);
@@ -266,6 +270,17 @@
 		};
 /* End PBXProject section */
 
+/* Begin PBXResourcesBuildPhase section */
+		EA1440DA45AF6D2CB0BF4F01 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				7E8EAE517ADFB289C818FDEF /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
 /* Begin PBXSourcesBuildPhase section */
 		43FFE56DBD58A4EFF6C790C3 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
@@ -325,7 +340,7 @@
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = com.pragnyalabs.tabla.ios.share;
 				SDKROOT = iphoneos;
-				TARGETED_DEVICE_FAMILY = "1,2";
+				TARGETED_DEVICE_FAMILY = 1;
 			};
 			name = Debug;
 		};
@@ -401,7 +416,7 @@
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = com.pragnyalabs.tabla.ios.tests;
 				SDKROOT = iphoneos;
-				TARGETED_DEVICE_FAMILY = "1,2";
+				TARGETED_DEVICE_FAMILY = 1;
 				TEST_TARGET_NAME = TablaApp;
 			};
 			name = Debug;
@@ -486,7 +501,7 @@
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = com.pragnyalabs.tabla.ios;
 				SDKROOT = iphoneos;
-				TARGETED_DEVICE_FAMILY = "1,2";
+				TARGETED_DEVICE_FAMILY = 1;
 			};
 			name = Debug;
 		};
@@ -503,7 +518,7 @@
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = com.pragnyalabs.tabla.ios.share;
 				SDKROOT = iphoneos;
-				TARGETED_DEVICE_FAMILY = "1,2";
+				TARGETED_DEVICE_FAMILY = 1;
 			};
 			name = Release;
 		};
@@ -520,7 +535,7 @@
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = com.pragnyalabs.tabla.ios;
 				SDKROOT = iphoneos;
-				TARGETED_DEVICE_FAMILY = "1,2";
+				TARGETED_DEVICE_FAMILY = 1;
 			};
 			name = Release;
 		};
@@ -536,7 +551,7 @@
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = com.pragnyalabs.tabla.ios.tests;
 				SDKROOT = iphoneos;
-				TARGETED_DEVICE_FAMILY = "1,2";
+				TARGETED_DEVICE_FAMILY = 1;
 				TEST_TARGET_NAME = TablaApp;
 			};
 			name = Release;

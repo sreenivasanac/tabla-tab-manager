@@ -18,6 +18,8 @@ targets:
     platform: iOS
     sources: [TablaApp, TablaUI]
     settings:
+      TARGETED_DEVICE_FAMILY: "1"
+      ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
       PRODUCT_BUNDLE_IDENTIFIER: com.pragnyalabs.tabla.ios
     info:
       path: TablaApp/Info.plist
@@ -43,6 +45,7 @@ targets:
     platform: iOS
     sources: [TablaShareExtension, TablaUI]
     settings:
+      TARGETED_DEVICE_FAMILY: "1"
       PRODUCT_BUNDLE_IDENTIFIER: com.pragnyalabs.tabla.ios.share
       APPLICATION_EXTENSION_API_ONLY: YES
     info:
@@ -69,6 +72,7 @@ targets:
     sources: [TablaUITests]
     settings:
       GENERATE_INFOPLIST_FILE: YES
+      TARGETED_DEVICE_FAMILY: "1"
       PRODUCT_BUNDLE_IDENTIFIER: com.pragnyalabs.tabla.ios.tests
     dependencies:
       - target: TablaApp
