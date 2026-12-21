@@ -142,6 +142,12 @@ import XCTest
       XCTAssertTrue(app.buttons["Locked"].waitForExistence(timeout: 15))
       XCTAssertTrue(app.buttons["Retry"].waitForExistence(timeout: 5))
       shot("Locked and intake " + mode)
+      // The whole row opens the Space menu, not only its words.
+      let pick = app.buttons["Pick another Space"].firstMatch
+      app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: app.frame.width - 50, dy: pick.frame.midY)).tap()
+      shot("Pick another Space " + mode)
+      XCTAssertFalse(app.buttons["Locked"].isHittable)
+      app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.08)).tap()
       app.buttons["Locked"].tap()
       XCTAssertTrue(app.navigationBars["Unlock sync"].waitForExistence(timeout: 5))
       shot("Unlock " + mode)
@@ -187,6 +193,14 @@ import XCTest
     XCTAssertTrue(app.buttons["Create link"].waitForExistence(timeout: 5))
     shot("Create")
     app.terminate()
+    // The Space header and link badges must stay readable at the largest text size.
+    app.launchArguments = ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+    app.launch()
+    app.buttons.matching(NSPredicate(format: "label CONTAINS 'Reading together'")).firstMatch.tap()
+    XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label ENDSWITH ' tabs' OR label ENDSWITH ' tab'")).firstMatch.waitForExistence(timeout: 6))
+    shot("Detail largest text")
+    app.terminate()
+    app.launchArguments = []
   }
   func testLight() {
     app.launch()

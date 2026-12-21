@@ -155,3 +155,14 @@ import Testing
   #expect(reader.library.get(.spaces, id) != nil)
   #expect(reader.folderWarning == nil)
 }
+
+// Every save or move picker lists `targets`: an archived Space would swallow the link out of sight.
+@MainActor @Test func archivedSpacesAreNotSaveTargets() throws {
+  let store = try Store(root: temp())
+  _ = try store.create("Live space")
+  let shelf = try store.create("Trimmed shelf")
+  try store.patch(.spaces, shelf, ["state": 1])
+  let index = SpacesIndex(store.library)
+  #expect(index.spaces.count == 2)
+  #expect(index.targets.map(\.title) == ["Live space"])
+}

@@ -53,8 +53,10 @@ struct Spaces: View {
           Text(URLKeys.domainOf(item.url)).foregroundStyle(.secondary)
           Text(item.lastError ?? "Couldn’t save this link.")
           Button("Retry") { retry(item, item.targetSpaceId) }
-          Menu("Pick another Space") {
-            ForEach(index.spaces) { s in Button(s.title) { retry(item, s.id) } }
+          Menu {
+            ForEach(index.targets) { s in Button(s.title) { retry(item, s.id) } }
+          } label: {
+            Text("Pick another Space").frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
           }
           Button("Dismiss", role: .destructive) {
             phone.change { try phone.queue.remove(item, failed: true) }
@@ -205,6 +207,7 @@ struct EditSpace: View {
 struct Detail: View {
   let phone: Phone, id: String
   @Environment(\.colorScheme) var scheme
+  @Environment(\.dynamicTypeSize) var textSize
   @Environment(\.canvas) var canvas
   @Environment(\.cell) var cell
   @Environment(\.dismiss) var dismiss
@@ -225,11 +228,13 @@ struct Detail: View {
               phone.change { try phone.store.reorder(ids) }
             }
         } header: {
-          HStack {
+          // At accessibility sizes the pill and the count stack rather than squeeze the count.
+          let layout = textSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout())
+          layout {
             Text(space.spaceKind.capitalized).fixedSize().padding(6).background(
               .tint.opacity(0.18), in: Capsule())
-            Spacer()
-            Text("^[\(tabs.count) tab](inflect: true)")
+            Spacer(minLength: 0)
+            Text("^[\(tabs.count) tab](inflect: true)").fixedSize(horizontal: false, vertical: true)
           }
         }
         .listRowBackground(cell)
@@ -301,6 +306,8 @@ struct LinkRow: View {
   // Search results name the Space each tab is in; the Space detail already does.
   var space: Destination? = nil
   @State var open = false
+  // The letter badge grows with Dynamic Type so the letter stays inside it.
+  @ScaledMetric(relativeTo: .body) var badge = 32.0
   @Environment(\.colorScheme) var scheme
   var body: some View {
     let web = URLKeys.canOpenOnPhone(tab.url)
@@ -311,7 +318,7 @@ struct LinkRow: View {
         if web { open = true }
       } label: {
         HStack {
-          Text(String(domain.prefix(1)).uppercased()).frame(width: 32, height: 32).background(
+          Text(String(domain.prefix(1)).uppercased()).frame(width: badge, height: badge).background(
             .tint.opacity(0.14), in: RoundedRectangle(cornerRadius: 8))
           VStack(alignment: .leading) {
             Text(title).lineLimit(1)

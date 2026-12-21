@@ -143,7 +143,7 @@ private struct PickerView: View {
           if title.isEmpty || title == raw { title = URL(string: raw)?.host ?? "" }
           if FileManager.default.fileExists(atPath: queue.index.path) {
             destinations = try JSON.decode(SpacesIndex.self, from: Data(contentsOf: queue.index))
-              .spaces.filter { !$0.archived }
+              .targets
           }
           ready = true
         } catch { self.error = "Couldn’t access Tabla. Open the app and retry." }

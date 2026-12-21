@@ -47,6 +47,8 @@ public struct SpacesIndex: Codable, Sendable {
         groupOrder: group?["order"]?.doubleValue)
     }
   }
+  // Where a save or move may go: archived Spaces only show under Search > Archived.
+  public var targets: [Destination] { spaces.filter { !$0.archived } }
   // Ungrouped Spaces first, then groups in desktop order, as the desktop sidebar lists them.
   public func sections(_ rows: [Destination]) -> [[Destination]] {
     Dictionary(grouping: rows, by: { $0.groupId ?? "" }).values.sorted { a, b in

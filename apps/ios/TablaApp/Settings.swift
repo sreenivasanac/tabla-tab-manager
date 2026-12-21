@@ -16,6 +16,7 @@ struct Settings: View {
   @State var forgetting = false
   @Environment(\.canvas) var canvas
   @Environment(\.cell) var cell
+  @Environment(\.colorScheme) var scheme
   var body: some View {
     Form {
       Section("Tabla server") {
@@ -136,7 +137,7 @@ struct Settings: View {
         }.pickerStyle(.segmented)
         Picker("Theme", selection: $theme) {
           ForEach(Palette.presets.indices, id: \.self) { i in Text(Palette.presets[i].name).tag(i) }
-        }.id(theme)
+        }.id("\(theme)-\(scheme)")
       }.listRowBackground(cell)
     }.textCase(nil).navigationTitle("Settings").scrollContentBackground(.hidden).background(canvas)
       .onAppear {
