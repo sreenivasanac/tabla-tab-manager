@@ -165,10 +165,16 @@ struct Unlock: View {
   var body: some View {
     NavigationStack {
       Form {
-        SecureField("Passphrase or recovery key", text: $secret).focused($focused)
+        Section {
+          SecureField("Passphrase or recovery key", text: $secret).focused($focused)
+        } footer: {
+          Text(
+            "Your library is end-to-end encrypted on another device. Enter its passphrase or recovery key to read and sync it here. Tabla keeps the key in this iPhone’s Keychain."
+          )
+        }
         if !error.isEmpty { Text(error).foregroundStyle(.red) }
         if busy { ProgressView() }
-        Button("Unlock") {
+        Button {
           busy = true
           Task {
             defer { busy = false }
@@ -182,7 +188,10 @@ struct Unlock: View {
               self.error = "Couldn’t unlock this library. Check your passphrase or recovery key."
             }
           }
-        }.disabled(secret.isEmpty || busy)
+        } label: {
+          Text("Unlock").frame(maxWidth: .infinity)
+        }.buttonStyle(.borderedProminent).listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
+        .disabled(secret.isEmpty || busy)
       }.navigationTitle("Unlock sync").toolbar { Button("Cancel") { dismiss() } }
     }.onAppear { focused = true }
   }
@@ -211,11 +220,24 @@ struct ShareView: View {
               ForEach([1, 7, 30, 90, 365], id: \.self) { day in Text("\(day) days").tag(day) }
             }
             SecureField("Optional passcode (6+ characters)", text: $code)
-            Button("Create link") { run() }.disabled(
-              busy || (!code.isEmpty && code.count < Tabla.sharePasscodeMin))
+            Button {
+              run()
+            } label: {
+              Text("Create link").frame(maxWidth: .infinity)
+            }.buttonStyle(.borderedProminent).listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
+            .disabled(busy || (!code.isEmpty && code.count < Tabla.sharePasscodeMin))
           } else {
-            Button("Copy link") { UIPasteboard.general.string = link }
-            ShareLink(item: link)
+            Section {
+              Text(link).font(.footnote.monospaced()).lineLimit(2).truncationMode(.middle)
+                .textSelection(.enabled)
+              Text("Expires \(Date().addingTimeInterval(Double(days) * 86_400), style: .date)")
+              Button("Copy link") { UIPasteboard.general.string = link }
+              ShareLink(item: link)
+            } footer: {
+              Text(
+                "The key is in the part of the link after #, so the server never sees this Space. Anyone with the full link can open it\(code.isEmpty ? "" : " with the passcode; send the passcode separately")."
+              )
+            }
           }
         } else if let preview {
           HStack {

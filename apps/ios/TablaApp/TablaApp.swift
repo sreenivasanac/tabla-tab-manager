@@ -152,7 +152,9 @@ import TablaSync
       try store.patch(type, id, ["state": type == .spaces ? 1 : 2])
       timer?.cancel()
       undo = (
-        type == .spaces ? "Space archived" : "Tab deleted",
+        type == .spaces
+          ? "Space archived"
+          : "Deleted “\(URLKeys.displayTitle(store.library.get(.tabs, id)?["title"]?.stringValue ?? "", store.library.get(.tabs, id)?["url"]?.stringValue ?? ""))”",
         { [weak self] in self?.change { try self?.store.patch(type, id, ["state": 0]) } }
       )
       timer = Task {
@@ -185,7 +187,7 @@ struct Root: View {
     .overlay(alignment: .bottom) {
       if let undo = phone.undo {
         HStack {
-          Text(undo.0)
+          Text(undo.0).lineLimit(1).truncationMode(.middle)
           Button("Undo") {
             phone.undo = nil
             undo.1()
@@ -197,6 +199,7 @@ struct Root: View {
       ShareView(phone: phone)
     }
     .sheet(isPresented: $phone.showUnlock) { Unlock(phone: phone) }
+    .onChange(of: theme, initial: true) { FolderAccess.defaults?.set(theme, forKey: "theme") }
   }
 }
 extension EnvironmentValues {

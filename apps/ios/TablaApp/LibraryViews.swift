@@ -57,11 +57,22 @@ struct Spaces: View {
           }
         }.listRowBackground(cell)
       }
-      if rows.isEmpty {
+      if rows.isEmpty && index.spaces.contains(where: { !$0.archived }) {
         ContentUnavailableView(
-          "No spaces yet", systemImage: "square.grid.2x2",
-          description: Text("Tap + to create a Space.")
+          "No \(filter) spaces", systemImage: "line.3.horizontal.decrease",
+          description: Text("Set a Space’s type from Edit Space, or choose All.")
         ).listRowBackground(Color.clear)
+      } else if rows.isEmpty {
+        ContentUnavailableView {
+          Label("No spaces yet", systemImage: "square.grid.2x2")
+        } description: {
+          Text("Create a Space here, or connect a server to bring in your desktop library.")
+        } actions: {
+          Button("New space") { adding = true }.buttonStyle(.borderedProminent)
+          if phone.store.origin == nil {
+            NavigationLink("Connect a server") { Settings(phone: phone) }
+          }
+        }.listRowBackground(Color.clear)
       }
       ForEach(sections.map { ($0.first?.groupId ?? "", $0) }, id: \.0) { name, list in
         Section {
@@ -87,7 +98,9 @@ struct Spaces: View {
             if phone.store.locked { phone.showUnlock = true } else { phone.refresh() }
           } label: {
             HStack {
-              Circle().fill(phone.status == "Synced" ? .green : .orange).frame(width: 9)
+              Circle().fill(
+                phone.status == "Synced" ? .green : phone.status == "On device" ? .gray : .orange
+              ).frame(width: 9)
               Text(phone.status).font(.subheadline)
             }
           }
@@ -210,12 +223,18 @@ struct Detail: View {
             Text(space.spaceKind.capitalized).padding(6).background(
               .tint.opacity(0.18), in: Capsule())
             Spacer()
-            Text("\(tabs.count) tabs")
+            Text("^[\(tabs.count) tab](inflect: true)")
           }
         }
         .listRowBackground(cell)
         if tabs.isEmpty {
-          ContentUnavailableView("No links yet", systemImage: "link").listRowBackground(Color.clear)
+          ContentUnavailableView {
+            Label("No tabs yet", systemImage: "link")
+          } description: {
+            Text("Add a link, or share a page from Safari.")
+          } actions: {
+            Button("Add link") { adding = true }.buttonStyle(.borderedProminent)
+          }.listRowBackground(Color.clear)
         }
       }.textCase(nil).scrollContentBackground(.hidden).background(canvas)
         .safeAreaInset(edge: .top) {

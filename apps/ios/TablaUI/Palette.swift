@@ -53,6 +53,11 @@ struct Palette {
         0xE7DEB4, 0xF2ECBC, 0xF7F2CF, 0xFBF7DD, 0x43436C, 0x4F4C66, 0xD8CF9F, 0x4D699B, 0xFFFFFF,
       ]),
   ]
+  // The theme's accent role. The app mirrors its theme into the App Group for the Share Extension.
+  static func accent(_ theme: Int, dark: Bool) -> Color {
+    let style = presets[presets.indices.contains(theme) ? theme : 0]
+    return color((dark ? style.dark : style.light)[7])
+  }
   static func color(_ v: Int) -> Color {
     Color(
       red: Double(v >> 16) / 255, green: Double((v >> 8) & 255) / 255, blue: Double(v & 255) / 255)

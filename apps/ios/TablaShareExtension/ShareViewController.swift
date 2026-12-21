@@ -82,10 +82,13 @@ private struct PickerView: View {
               !handed && (busy || selection.isEmpty))
           }
         }
-    }.onAppear { load() }
+    }.tint(accent).onAppear { load() }
   }
   @Environment(\.colorScheme) var scheme
   var dark: Bool { scheme == .dark }
+  var accent: Color {
+    Palette.accent(UserDefaults(suiteName: TablaIntake.Group.id)?.integer(forKey: "theme") ?? 0, dark: dark)
+  }
   func finish() { context?.completeRequest(returningItems: nil) }
   func load() {
     error = ""
