@@ -28,7 +28,7 @@ public enum Issue: Error, LocalizedError {
     case .confirmDisable: "Another device turned encryption off. Confirm on this iPhone to keep syncing."
     case .folderFormat:
       "Mac folders require unencrypted files. Choose a new folder in Settings to confirm."
-    case .waiting(let n): "Waiting for iCloud to download \(n) files."
+    case .waiting(let n): "Waiting for iCloud to download \(n) \(n == 1 ? "file" : "files")."
     }
   }
 }

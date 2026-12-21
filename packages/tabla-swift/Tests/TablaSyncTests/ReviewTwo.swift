@@ -140,3 +140,13 @@ import Testing
   server.record(TablaSync.Issue.oversize, now: now)
   #expect(server.deadline != nil)
 }
+
+@MainActor @Test func spaceNamesAndWaitingMessage() throws {
+  let store = try Store(root: temp())
+  let id = try store.create("   Reading  ")
+  #expect(store.library.get(.spaces, id)?["title"] == "Reading")
+  let original = try #require(store.library.spaces().first)
+  try store.updateSpace(original, name: "  Edited ", color: original.color, kind: original.spaceKind)
+  #expect(store.library.get(.spaces, id)?["title"] == "Edited")
+  #expect(TablaSync.Issue.waiting(1).localizedDescription == "Waiting for iCloud to download 1 file.")
+}

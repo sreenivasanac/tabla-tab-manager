@@ -129,6 +129,7 @@ struct Disk: Codable {
   }
   public func updateSpace(_ original: Space, name: String, color: String, kind: String) throws {
     var changes = [String: JSONValue]()
+    let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
     if name != original.title { changes["title"] = .string(name) }
     if color != original.color { changes["color"] = .string(color) }
     if kind != original.spaceKind {
@@ -153,7 +154,7 @@ struct Disk: Codable {
     try Self.edit(
       &next.library, .spaces, id,
       [
-        "title": .string(title), "state": 0, "groupId": .null, "color": .string(color),
+        "title": .string(title.trimmingCharacters(in: .whitespacesAndNewlines)), "state": 0, "groupId": .null, "color": .string(color),
         "order": .int(now), "isTemporary": false, "spaceKind": .string(kind ?? "work"),
         "spaceKindSource": kind == nil ? "default" : "user", "koshaSyncEnabled": false, "createdAt": .int(now),
       ])

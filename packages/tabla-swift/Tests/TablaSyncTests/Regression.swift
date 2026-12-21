@@ -15,6 +15,11 @@ import Testing
   try Data("{".utf8).write(to: root.appending(path: "intake/01J00000000000000000000000.json"))
   try store.drain(queue)
   #expect(try queue.quarantinedCount() == 1)
+  try queue.acknowledgeDamage()
+  #expect(try IntakeQueue(root: root).quarantinedCount() == 0)
+  try Data("{".utf8).write(to: root.appending(path: "intake/01J00000000000000000000001.json"))
+  try store.drain(queue)
+  #expect(try queue.quarantinedCount() == 1)
   #expect(try queue.items(failed: true).isEmpty)
   #expect(store.library.tabs(of: id).count == 1)
 }

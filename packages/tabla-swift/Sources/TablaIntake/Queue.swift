@@ -99,6 +99,14 @@ public struct IntakeQueue: Sendable {
   public func remove(_ item: ShareIntakeItem, failed: Bool = false) throws {
     try coordinated(file(item, failed)) { try FileManager.default.removeItem(at: $0) }
   }
+  // Keep damaged data for recovery, but acknowledge each notice only once.
+  public func acknowledgeDamage() throws {
+    let dir = folder(true)
+    for url in try FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)
+      where url.pathExtension == "damaged" {
+      try FileManager.default.moveItem(at: url, to: url.appendingPathExtension("seen"))
+    }
+  }
   public func quarantinedCount() throws -> Int {
     let dir = folder(true)
     guard FileManager.default.fileExists(atPath: dir.path) else { return 0 }
