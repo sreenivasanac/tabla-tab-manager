@@ -46,6 +46,7 @@ import TablaSync
   var showPreview = false
   var showUnlock = false
   var busy = false
+  var damaged = 0
   var failed = [ShareIntakeItem]()
   var undo: (String, () -> Void)?
   var last: Date?
@@ -78,16 +79,19 @@ import TablaSync
   }
   func refresh() {
     retry?.cancel()
+    var intakeFailure: Error?
     do {
       if !showPreview, let link = try queue.takeShare() {
         shareLink = link
         showPreview = true
       }
+    } catch { intakeFailure = error }
+    do {
       try store.drain(queue)
       failed = try queue.items(failed: true)
+      damaged = try queue.quarantinedCount()
     } catch {
-      message = error.localizedDescription
-      return
+      intakeFailure = error
     }
     if busy {
       again = true
@@ -102,7 +106,7 @@ import TablaSync
           refresh()
         }
       }
-      var problem: Error?
+      var problem: Error? = intakeFailure
       let key = try? Vault.read("library-key")
       if store.origin != nil {
         status = "Syncing"
@@ -123,7 +127,9 @@ import TablaSync
           ? "Sync locked. Enter your passphrase or recovery key." : problem.localizedDescription
         let retryable: Bool
         var requestedDelay: Int?
-        if case Issue.http(let code) = problem {
+        if case Issue.waiting = problem {
+          retryable = true
+        } else if case Issue.http(let code) = problem {
           retryable = code == 429 || code >= 500
         } else if case Issue.retryAfter(let seconds) = problem {
           requestedDelay = seconds

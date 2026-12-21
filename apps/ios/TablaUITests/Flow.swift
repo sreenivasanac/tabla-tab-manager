@@ -27,7 +27,9 @@ import XCTest
     app.buttons["Settings"].tap()
     let field = app.textFields["origin"]
     XCTAssertTrue(field.waitForExistence(timeout: 5))
-    field.tap(withNumberOfTaps: 3, numberOfTouches: 1)
+    let original = try XCTUnwrap(field.value as? String)
+    field.coordinate(withNormalizedOffset: CGVector(dx: 0.97, dy: 0.5)).tap()
+    field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: original.utf16.count))
     field.typeText("http://127.0.0.1:18746")
     XCTAssertEqual(field.value as? String, "http://127.0.0.1:18746")
     let token = app.secureTextFields["token"]
@@ -37,6 +39,14 @@ import XCTest
     XCTAssertTrue(app.staticTexts["Synced"].waitForExistence(timeout: 12))
     shot("Connected")
     app.terminate()
+  }
+  func testSafariReady() {
+    let safari = XCUIApplication(bundleIdentifier: "com.apple.mobilesafari")
+    safari.activate()
+    let health = safari.webViews.staticTexts.matching(
+      NSPredicate(format: "label CONTAINS 'schemaVersion'")
+    ).firstMatch
+    XCTAssertTrue(health.waitForExistence(timeout: 20))
   }
   func testOfflineShare() throws {
     continueAfterFailure = false
@@ -96,6 +106,49 @@ import XCTest
     shot("Undo")
     app.buttons["Undo"].tap()
     XCTAssertTrue(tab.waitForExistence(timeout: 4))
+  }
+  func testLockedAndFailed() {
+    continueAfterFailure = false
+    for mode in ["Dark", "Light"] {
+      app.launchArguments = ["-mode", mode]
+      app.launch()
+      XCTAssertTrue(app.buttons["Locked"].waitForExistence(timeout: 15))
+      XCTAssertTrue(app.buttons["Retry"].waitForExistence(timeout: 5))
+      shot("Locked and intake " + mode)
+      app.buttons["Locked"].tap()
+      XCTAssertTrue(app.navigationBars["Unlock sync"].waitForExistence(timeout: 5))
+      shot("Unlock " + mode)
+      app.buttons["Cancel"].tap()
+      app.buttons["Settings"].firstMatch.tap()
+      XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
+      shot("Settings " + mode)
+      app.buttons["Search"].firstMatch.tap()
+      XCTAssertTrue(app.navigationBars["Search"].waitForExistence(timeout: 5))
+      XCTAssertTrue(app.buttons["Archived"].exists)
+      shot("Search " + mode)
+      app.terminate()
+    }
+  }
+  func testPreviewAndDesktop() {
+    continueAfterFailure = false
+    app.launch()
+    XCTAssertTrue(app.buttons["Import into Tabla"].waitForExistence(timeout: 12))
+    shot("Preview")
+    app.buttons["Done"].tap()
+    XCTAssertTrue(app.buttons["Synced"].waitForExistence(timeout: 12))
+    app.buttons.matching(NSPredicate(format: "label CONTAINS 'Reading together'")).firstMatch.tap()
+    let desktop = app.buttons.matching(
+      NSPredicate(format: "label CONTAINS 'Opens on desktop only'")
+    ).firstMatch
+    XCTAssertTrue(desktop.waitForExistence(timeout: 6))
+    desktop.tap()
+    XCTAssertTrue(desktop.isHittable)
+    shot("Desktop")
+    app.buttons["Space options"].firstMatch.tap()
+    app.buttons["Share space…"].firstMatch.tap()
+    XCTAssertTrue(app.buttons["Create link"].waitForExistence(timeout: 5))
+    shot("Create")
+    app.terminate()
   }
   func testLight() {
     app.launch()

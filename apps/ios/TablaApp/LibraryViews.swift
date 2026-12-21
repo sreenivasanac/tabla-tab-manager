@@ -16,7 +16,7 @@ struct Spaces: View {
     let rows = index.spaces.filter {
       !$0.archived && (filter == "All" || $0.spaceKind == filter.lowercased())
     }
-    let groups = Dictionary(grouping: rows, by: { $0.groupTitle ?? "Spaces" })
+    let groups = Dictionary(grouping: rows, by: { $0.groupId ?? "" })
     List {
       Picker("Filter", selection: $filter) {
         ForEach(["All", "Work", "Knowledge"], id: \.self) { Text($0) }
@@ -27,6 +27,10 @@ struct Spaces: View {
         } label: {
           Label(phone.message, systemImage: phone.store.locked ? "lock" : "arrow.clockwise")
         }.listRowBackground(cell)
+      }
+      if phone.damaged > 0 {
+        Text("Tabla set aside \(phone.damaged) damaged saves. Share those pages again.")
+          .listRowBackground(cell)
       }
       ForEach(phone.failed) { item in
         Section {
@@ -55,7 +59,7 @@ struct Spaces: View {
             if !collapsed.insert(name).inserted { collapsed.remove(name) }
           } label: {
             HStack {
-              Text(name).bold()
+              Text(list.first?.groupTitle ?? "Spaces").bold()
               Text("\(list.count)").foregroundStyle(.secondary)
               Spacer()
               Image(systemName: collapsed.contains(name) ? "chevron.right" : "chevron.down")
@@ -77,7 +81,10 @@ struct Spaces: View {
           }
         }
         ToolbarItem(placement: .primaryAction) {
-          Button("New Space", systemImage: "plus") { adding = true }
+          Menu("Add", systemImage: "plus") {
+            Button("New Space") { adding = true }
+            Button("Open share link") { phone.showPreview = true }
+          }
         }
       }.sheet(isPresented: $adding) { EditSpace(phone: phone) }
   }
@@ -92,6 +99,7 @@ struct Spaces: View {
 }
 struct SpaceRow: View {
   let phone: Phone, s: Destination
+  @State var rename = false
   @Environment(\.colorScheme) var scheme
   var body: some View {
     NavigationLink {
@@ -107,12 +115,18 @@ struct SpaceRow: View {
         }
         Text("\(s.tabCount)").foregroundStyle(.secondary)
       }
-    }.swipeActions { if !s.archived { Button("Archive") { phone.remove(.spaces, s.id) } } }
+    }.swipeActions {
+      if !s.archived { Button("Archive") { phone.remove(.spaces, s.id) } }
+      Button("Rename") { rename = true }
+    }.sheet(isPresented: $rename) {
+      EditSpace(phone: phone, space: phone.library.spaces().first { $0.id == s.id })
+    }
   }
 }
 struct EditSpace: View {
   let phone: Phone
   var space: Space?
+  @State var original: Space?
   @State var name = ""
   @State var kind = "work"
   @State var color = "blue"
@@ -136,13 +150,8 @@ struct EditSpace: View {
         ToolbarItem(placement: .confirmationAction) {
           Button("Save") {
             phone.change {
-              if let space {
-                try phone.store.patch(
-                  .spaces, space.id,
-                  [
-                    "title": .string(name), "color": .string(color), "spaceKind": .string(kind),
-                    "spaceKindSource": "user",
-                  ])
+              if let original {
+                try phone.store.updateSpace(original, name: name, color: color, kind: kind)
               } else {
                 try phone.store.create(name, color: color, kind: kind)
               }
@@ -152,7 +161,8 @@ struct EditSpace: View {
         }
       }
     }.onAppear {
-      if let space {
+      if original == nil, let space {
+        original = space
         name = space.title
         kind = space.spaceKind
         color = space.color
@@ -269,6 +279,7 @@ struct LinkRow: View {
         }
       }.buttonStyle(.plain)
       Menu("Link actions", systemImage: "ellipsis") {
+        if web, let url = URL(string: tab.url) { Link("Open in Safari", destination: url) }
         Button("Copy link") { UIPasteboard.general.string = tab.url }
         Menu("Move to") {
           ForEach(phone.library.spaces(includeArchived: false), id: \.id) { s in

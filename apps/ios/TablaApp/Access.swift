@@ -41,6 +41,7 @@ enum Vault {
     }
     defer { url.stopAccessingSecurityScopedResource() }
     defaults?.set(try url.bookmarkData(options: []), forKey: name)
+    defaults?.set(true, forKey: "plainFolderConfirmed")
   }
   static func run(store: Store, key: Data?) throws -> String? {
     guard let data = defaults?.data(forKey: name) else { return nil }
@@ -52,7 +53,8 @@ enum Vault {
     }
     defer { url.stopAccessingSecurityScopedResource() }
     if stale { defaults?.set(try url.bookmarkData(options: []), forKey: name) }
-    try store.folder(url, key: key)
+    try store.folder(
+      url, key: key, allowPlainFolder: defaults?.bool(forKey: "plainFolderConfirmed") == true)
     return url.lastPathComponent
   }
 }

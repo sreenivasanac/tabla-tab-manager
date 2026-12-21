@@ -26,7 +26,7 @@ struct Settings: View {
             try Vault.save(server.origin, Data(token.utf8))
             try phone.store.configure(server)
             var hosts = FolderAccess.defaults?.stringArray(forKey: "shareHostHistory") ?? []
-            if let host = URL(string: origin)?.host, !hosts.contains(host) {
+            if let host = URL(string: server.origin)?.host, !hosts.contains(host) {
               hosts.append(host)
               FolderAccess.defaults?.set(hosts, forKey: "shareHostHistory")
             }
@@ -53,7 +53,10 @@ struct Settings: View {
         }
       }.listRowBackground(cell)
       Section("iCloud Drive folder") {
-        Button("Choose folder…") { choosing = true }
+        Text(
+          "Mac folders store readable copies even when server encryption is on. Choose a private folder."
+        )
+        Button("Choose unencrypted folder…") { choosing = true }
         if !phone.folder.isEmpty {
           Text(phone.folder)
           Button("Disconnect folder") {
@@ -63,7 +66,10 @@ struct Settings: View {
         }
       }.listRowBackground(cell)
       Section("End-to-end encryption") {
-        Text(phone.store.locked ? "Locked" : phone.store.encrypted ? "Unlocked" : "Off")
+        Text(
+          phone.store.locked
+            ? "Paused · Another device has encryption on"
+            : phone.store.encrypted ? "Unlocked" : "Off")
         if phone.store.locked { Button("Unlock…") { phone.showUnlock = true } }
       }.listRowBackground(cell)
       Section("Share links") {
@@ -72,7 +78,9 @@ struct Settings: View {
         ForEach(shares) { share in
           HStack {
             VStack(alignment: .leading) {
-              Text(String(share.token.prefix(8)))
+              Text(
+                UserDefaults.standard.string(forKey: "shareTitle." + share.token) ?? "Shared Space")
+              Text(String(share.token.prefix(8))).font(.caption)
               if let expiry = share.expiresAt {
                 Text("Expires \(Date(timeIntervalSince1970:Double(expiry)/1000),style:.date)").font(
                   .caption)
@@ -159,6 +167,7 @@ struct ShareView: View {
   @State var link = ""
   @State var busy = false
   @State var error = ""
+  @State var retryAt = Date.distantPast
   @State var needsCode = false
   @State var preview: TablaSync.Preview?
   @Environment(\.dismiss) var dismiss
@@ -195,8 +204,12 @@ struct ShareView: View {
           } else {
             SecureField("Paste a Tabla link", text: $link).textInputAutocapitalization(.never)
           }
-          Button(needsCode ? "Unlock" : "Open") { run() }.disabled(
-            busy || link.isEmpty || (needsCode && code.isEmpty))
+          TimelineView(.periodic(from: .now, by: 1)) { context in
+            let seconds = Int(ceil(retryAt.timeIntervalSince(context.date)))
+            if seconds > 0 { Text("Try again in \(seconds) seconds.") }
+            Button(needsCode ? "Unlock" : "Open") { run() }.disabled(
+              seconds > 0 || busy || link.isEmpty || (needsCode && code.isEmpty))
+          }
         }
         if busy { ProgressView() }
         if !error.isEmpty { Text(error).foregroundStyle(.red) }
@@ -211,6 +224,7 @@ struct ShareView: View {
     }
   }
   func run() {
+    guard Date() >= retryAt, !busy else { return }
     busy = true
     error = ""
     Task {
@@ -219,10 +233,15 @@ struct ShareView: View {
         if let space {
           link = try await phone.server().share(
             space, tabs: phone.library.tabs(of: space.id), days: days, passcode: code)
+          if let token = URL(string: link)?.lastPathComponent {
+            UserDefaults.standard.set(space.title, forKey: "shareTitle." + token)
+          }
         } else {
           preview = try await Server.preview(link, passcode: code)
           needsCode = preview == nil
         }
+      } catch Issue.retryAfter(let delay) {
+        retryAt = Date().addingTimeInterval(Double(delay))
       } catch { self.error = error.localizedDescription }
     }
   }

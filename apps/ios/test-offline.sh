@@ -43,8 +43,7 @@ start_server
 TABLA_TEST_PORT=$PORT swift test --package-path packages/tabla-swift --filter roundTrip
 stage Connect test
 xcrun simctl openurl "$device" "$PUBLIC_BASE_URL/healthz"
-# Let Safari render the page before taking its origin offline.
-sleep 4
+stage SafariReady
 stop_server
 if curl -fsS "$PUBLIC_BASE_URL/healthz" >/dev/null 2>&1; then exit 1; fi
 stage OfflineShare
@@ -53,3 +52,22 @@ stage Reconnect
 TABLA_VERIFY_PHONE=1 swift test --package-path packages/tabla-swift --filter verifyPhoneFromSecondDevice
 stage Undo
 stage Light
+group=$(xcrun simctl get_app_container "$device" com.pragnyalabs.tabla.ios group.com.pragnyalabs.tabla)
+TABLA_UI_GROUP="$group" TABLA_VERIFY_PHONE=1 swift test --package-path packages/tabla-swift --filter verifyPhoneFromSecondDevice
+test -f "$group/pending-share.json"
+stage PreviewAndDesktop
+# Xcode may reinstall the app between stages and change its container path.
+group=$(xcrun simctl get_app_container "$device" com.pragnyalabs.tabla.ios group.com.pragnyalabs.tabla)
+data=$(xcrun simctl get_app_container "$device" com.pragnyalabs.tabla.ios data)
+test ! -e "$group/pending-share.json"
+for file in "$data/Library/Application Support/phone.json" "$group/spaces-index.json"; do
+  test -s "$file"
+  if grep -q '#k=' "$file"; then
+    echo "A share key reached the library or extension index." >&2
+    exit 1
+  else
+    test "$?" -eq 1
+  fi
+done
+TABLA_UI_GROUP="$group" TABLA_UI_LOCK=1 TABLA_VERIFY_PHONE=1 swift test --package-path packages/tabla-swift --filter verifyPhoneFromSecondDevice
+stage LockedAndFailed
