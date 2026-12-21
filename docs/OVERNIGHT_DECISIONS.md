@@ -328,6 +328,18 @@ Xcode built the app, Share Extension and UI tests with ad hoc Simulator signing.
 - The extra Knip scan reported 22 existing unused exports. They remain in place. The generated extension encryption sequences and Knip configuration came from project memory.
 - No physical phone, second physical device, iOS 26 runtime, production account, real iCloud Drive propagation or device provisioning was tested. Folder tests used local directories. The full Chromium suite was outside this run.
 
+### Review round 1, 21 December 2026
+
+The iPhone now sets damaged intake records aside and leaves temporarily protected files in place for the next drain. A failed intake pass no longer prevents server sync. Server encryption stays separate from Mac folder sync. The Mac reader accepts plain records, so choose a private folder using **Choose unencrypted folder** to allow readable copies. Existing encrypted folder files stop the write with an explanation. A missing cloud download no longer holds up available peers.
+
+Across the staged runs, 80 shared Swift tests passed, including the three local server checks. The Mac suites passed 67 tests, Rust passed 27, and TypeScript passed 64 schema and 455 extension tests with the live Kosha test skipped. The iOS 27.3 Simulator connected to a local Rust server and waited for Safari to display the health response. With the server stopped and Tabla terminated, the extension saved the page. The independent Swift client found exactly one copy after reconnect and two pulls.
+
+The preview test used a separately staged handoff file and a desktop-only tab. After launch the handoff was gone and neither the library nor the Space index contained a share key. The phone can display the title for links it creates locally. Links created elsewhere have only the public metadata available from the server.
+
+[Desktop-only tab](screenshots/ios/desktop-light.png) · [Undo](screenshots/ios/undo-dark.png) · [Create a link](screenshots/ios/create-light.png) · [Preview](screenshots/ios/preview-light.png)
+
+Physical devices, live iCloud Drive, the production account and iOS 26 remain unverified. The rate-limit checks used HTTP response fixtures.
+
 ---
 
 ## 8. Morning Checklist & What Was Not Tested
