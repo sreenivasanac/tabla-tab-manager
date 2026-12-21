@@ -193,6 +193,7 @@ struct Root: View {
             undo.1()
           }
         }.padding().background(.regularMaterial, in: Capsule()).padding(.bottom, 82)
+          .tint(Palette.color(colors[7]))
       }
     }
     .sheet(isPresented: $phone.showPreview, onDismiss: { phone.shareLink = "" }) {
