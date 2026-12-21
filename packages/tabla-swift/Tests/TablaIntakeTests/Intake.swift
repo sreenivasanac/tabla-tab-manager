@@ -83,3 +83,15 @@ let fixtures = URL(filePath: #filePath).deletingLastPathComponent().appending(
   #expect(try q.takeShare() == "https://tabla.pragnyalabs.com/s/second#k=b")
   #expect(try q.takeShare() == nil)
 }
+// An unreadable file (locked data protection) is not damage: keep its links for the next try.
+@Test func unreadableHandoffKeepsWaitingLinks() throws {
+  let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+  let q = IntakeQueue(root: root)
+  try q.handoff("https://tabla.pragnyalabs.com/s/first#k=a")
+  let file = root.appending(path: "pending-share.json")
+  try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: file.path)
+  #expect(throws: (any Error).self) { try q.takeShare() }
+  #expect(throws: (any Error).self) { try q.handoff("https://tabla.pragnyalabs.com/s/second#k=b") }
+  try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+  #expect(try q.takeShare() == "https://tabla.pragnyalabs.com/s/first#k=a")
+}

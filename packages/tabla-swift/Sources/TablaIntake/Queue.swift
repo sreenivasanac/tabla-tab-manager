@@ -142,10 +142,13 @@ public struct IntakeQueue: Sendable {
   }
   // Share links wait in one file as a list, oldest first, so a second share made before Tabla
   // opens does not replace the first. A single string is the older one-link format.
-  private func links(_ u: URL) throws -> [String] {
+  // Read errors throw (a protected file can be unreadable for now); only bytes that were read
+  // but do not decode count as damage, which returns nil.
+  private func links(_ u: URL) throws -> [String]? {
     guard FileManager.default.fileExists(atPath: u.path) else { return [] }
     let bytes = try Data(contentsOf: u)
-    return try (try? JSON.decode([String].self, from: bytes)) ?? [JSON.decode(String.self, from: bytes)]
+    return (try? JSON.decode([String].self, from: bytes))
+      ?? (try? JSON.decode(String.self, from: bytes)).map { [$0] }
   }
   private func write(_ links: [String], _ u: URL) throws {
     guard !links.isEmpty else { return try FileManager.default.removeItem(at: u) }
@@ -160,15 +163,15 @@ public struct IntakeQueue: Sendable {
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     try coordinated(pending) { u in
       // A damaged file cannot be read back, so the new link starts a fresh list.
-      let waiting = (try? links(u)) ?? []
+      let waiting = try links(u) ?? []
       try write(waiting.contains(link) ? waiting : waiting + [link], u)
-      guard try links(u).contains(link) else { throw CocoaError(.fileWriteUnknown) }
+      guard try links(u)?.contains(link) == true else { throw CocoaError(.fileWriteUnknown) }
     }
   }
   public func takeShare() throws -> String? {
     guard FileManager.default.fileExists(atPath: pending.path) else { return nil }
     return try coordinated(pending) { u in
-      guard let waiting = try? links(u) else {
+      guard let waiting = try links(u) else {
         try FileManager.default.removeItem(at: u)
         throw CocoaError(.fileReadCorruptFile)
       }
