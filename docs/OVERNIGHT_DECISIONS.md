@@ -357,6 +357,16 @@ The iPhone 17 Simulator on iOS 27.3 passed three cold launches with Search visib
 
 The checks covered 101 shared Swift tests across staged runs, 67 Mac tests, 27 Rust tests, 63 schema tests and 455 extension tests. The live Kosha test was skipped. This round used a local server and Simulator. Physical hardware, iOS 26, production sync and real iCloud transfers remain unverified.
 
+### Final check, 21 December 2026
+
+- **Remove library from this iPhone** now also disconnects the iCloud folder: it clears the folder bookmark and the plaintext-folder consent and deletes the server token. The store refuses folder sync until a folder is picked again. Before this, the next refresh read the removed records back from the folder's readable files. A new Swift test reproduced that (it failed before the fix) and passes now.
+- Settings shows "Saved in Keychain" only for the server address whose token is in the Keychain. Dismissing the damaged-save notice works before any failed save exists. "Pick another Space" stays left-aligned at the largest text size, and taps anywhere in its row open the menu.
+- The app icon PNG was already committed in 017a002. CodeRabbit's PNG path filter hid it from the review.
+- Folder sync still merges readable rows before checking the plaintext-folder consent. The app saves that consent with every folder pick, so the order only matters for a direct call to the store.
+- Tests: 104 shared Swift tests passed with 5 opt-in tests skipped. The three local-server checks and the full-size timing check then passed one at a time. 67 Mac, 27 Rust, 63 schema and 455 extension tests also passed (one live Kosha test skipped), and type checking was clean. A second extension run, made while the Simulator suite loaded the Mac, failed five timing and snapshot tests; all five passed when rerun on their own. The Simulator build of the app and Share Extension had no warnings. `test-offline.sh` passed all nine stages twice on a new iPhone 17 Simulator on iOS 27.3, the second time on the final code: Connect, SafariReady, OfflineShare, Reconnect, Undo, Light, ShareDelivery, PreviewAndDesktop and LockedAndFailed. In that run Safari saved a page while Tabla was terminated and the server was stopped. After relaunch the link was in the chosen Space, and after reconnect a second Swift client found exactly one copy.
+- Rechecked by hand in the Simulator with a seeded desktop library: archived and temporary Spaces were missing from the Share Extension picker, Move to, Pick another Space and Search's default scope. They appeared only under Search's Archived scope. The Space detail header wraps at the largest text size, and the Theme label follows the accent after switching Light and Dark.
+- Still unverified: a physical iPhone, iOS 26, sync with the production server, real iCloud Drive propagation between a Mac and an iPhone, and the Remove-library button itself on a phone with an encrypted library and a connected folder (the store test covers the logic).
+
 ---
 
 ## 8. Morning Checklist & What Was Not Tested
